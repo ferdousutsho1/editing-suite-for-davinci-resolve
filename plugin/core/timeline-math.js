@@ -14,4 +14,45 @@ const APPEND_END_INCLUSIVE = false;
 // TimelineItem GetEnd() is exclusive: GetEnd() - GetStart() === GetDuration() (59 - 0 === 59; 160 - 100 === 60).
 const ITEM_END_EXCLUSIVE = true;
 
-module.exports = { MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, ITEM_END_EXCLUSIVE };
+// Timeline mark range from Resolve's GetMarkInOut() result. Null unless both video marks are set.
+function markRange(markInOut) {
+  const v = markInOut && markInOut.video;
+  if (!v || typeof v.in !== 'number' || typeof v.out !== 'number') return null;
+  return { in: v.in, out: v.out, durationFrames: v.out - v.in + (MARK_OUT_INCLUSIVE ? 1 : 0) };
+}
+
+const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
+
+// Which part of the source clip fills the marked range, in source-clip frames.
+function sourceRange({ offsetSec, durationTlFrames, tlFps, clipFps, clipFrames }) {
+  if (!validFps(tlFps) || !validFps(clipFps)) throw new Error('BAD_FPS');
+  const startFrame = Math.round(offsetSec * clipFps);
+  if (startFrame >= clipFrames) throw new Error('OFFSET_PAST_END');
+  const want = Math.round((durationTlFrames * clipFps) / tlFps);
+  const srcFrames = Math.min(want, clipFrames - startFrame);
+  return {
+    startFrame,
+    endFrame: startFrame + srcFrames - (APPEND_END_INCLUSIVE ? 1 : 0),
+    srcFrames,
+    placedTlFrames: Math.round((srcFrames * tlFps) / clipFps),
+    shortBySec: Math.round(((want - srcFrames) / clipFps) * 10) / 10,
+  };
+}
+
+// Lowest track >= 2 with nothing overlapping [recStart, recEnd); tracks[0] is track 1 and never used.
+// If every existing track is busy (or only track 1 exists), a new track is needed.
+function pickTrack(tracks, recStart, recEnd) {
+  const overlaps = (item) => {
+    const itemEnd = ITEM_END_EXCLUSIVE ? item.end : item.end + 1;
+    return item.start < recEnd && itemEnd > recStart;
+  };
+  for (let i = 1; i < tracks.length; i++) {
+    if (!tracks[i].some(overlaps)) return { trackIndex: i + 1, needsNewTrack: false };
+  }
+  return { trackIndex: Math.max(tracks.length, 1) + 1, needsNewTrack: true };
+}
+
+module.exports = {
+  MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, ITEM_END_EXCLUSIVE,
+  markRange, sourceRange, pickTrack,
+};

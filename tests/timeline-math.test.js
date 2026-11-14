@@ -1,0 +1,80 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { MARK_OUT_INCLUSIVE, markRange, sourceRange, pickTrack } = require('../plugin/core/timeline-math');
+
+test('markRange: duration follows the measured out-mark convention', () => {
+  const r = markRange({ video: { in: 100, out: 219 } });
+  assert.equal(r.in, 100);
+  assert.equal(r.out, 219);
+  assert.equal(r.durationFrames, 120 - (MARK_OUT_INCLUSIVE ? 0 : 1));
+});
+
+test('markRange: null without both in and out', () => {
+  assert.equal(markRange({ video: { in: 100 } }), null);
+  assert.equal(markRange({}), null);
+});
+
+test('sourceRange: mixed fps 24 tl / 30 clip', () => {
+  const r = sourceRange({ offsetSec: 2, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 3000 });
+  assert.equal(r.startFrame, 60);
+  assert.equal(r.srcFrames, 150);
+  assert.equal(r.placedTlFrames, 120);
+  assert.equal(r.shortBySec, 0);
+});
+
+test('sourceRange: 23.976 tl / 29.97 clip', () => {
+  const r = sourceRange({ offsetSec: 0, durationTlFrames: 48, tlFps: 23.976, clipFps: 29.97, clipFrames: 3000 });
+  assert.equal(r.srcFrames, 60);
+});
+
+test('sourceRange: clip runs out', () => {
+  const r = sourceRange({ offsetSec: 8, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 300 });
+  assert.equal(r.startFrame, 240);
+  assert.equal(r.srcFrames, 60);
+  assert.equal(r.placedTlFrames, 48);
+  assert.equal(r.shortBySec, 3);
+});
+
+test('sourceRange: offset past end throws', () => {
+  assert.throws(
+    () => sourceRange({ offsetSec: 10, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 300 }),
+    /OFFSET_PAST_END/
+  );
+});
+
+test('sourceRange: bad fps throws BAD_FPS', () => {
+  const base = { offsetSec: 0, durationTlFrames: 120, clipFrames: 300 };
+  assert.throws(() => sourceRange({ ...base, tlFps: 0, clipFps: 30 }), /BAD_FPS/);
+  assert.throws(() => sourceRange({ ...base, tlFps: 24, clipFps: NaN }), /BAD_FPS/);
+  assert.throws(() => sourceRange({ ...base, tlFps: undefined, clipFps: 30 }), /BAD_FPS/);
+});
+
+test('sourceRange: endFrame follows the append convention', () => {
+  const { APPEND_END_INCLUSIVE } = require('../plugin/core/timeline-math');
+  const r = sourceRange({ offsetSec: 0, durationTlFrames: 60, tlFps: 30, clipFps: 30, clipFrames: 300 });
+  assert.equal(r.endFrame, r.startFrame + r.srcFrames - (APPEND_END_INCLUSIVE ? 1 : 0));
+});
+
+test('pickTrack: only V1 exists, so a new track 2 is needed', () => {
+  assert.deepEqual(pickTrack([[{ start: 0, end: 1000 }]], 100, 200), { trackIndex: 2, needsNewTrack: true });
+});
+
+test('pickTrack: skips an overlapping track and takes the next empty one', () => {
+  assert.deepEqual(
+    pickTrack([[{ start: 0, end: 1000 }], [{ start: 50, end: 150 }], []], 100, 200),
+    { trackIndex: 3, needsNewTrack: false }
+  );
+});
+
+test('pickTrack: touching items do not overlap', () => {
+  assert.deepEqual(
+    pickTrack([[{ start: 0, end: 1000 }], [{ start: 0, end: 100 }]], 100, 200),
+    { trackIndex: 2, needsNewTrack: false }
+  );
+});
+
+test('pickTrack: V1 is never used even when empty', () => {
+  assert.deepEqual(pickTrack([[]], 100, 200), { trackIndex: 2, needsNewTrack: true });
+});
