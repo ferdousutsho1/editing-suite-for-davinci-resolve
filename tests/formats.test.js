@@ -10,7 +10,7 @@ const audio = (id, acodec, abr) => ({ format_id: id, vcodec: 'none', acodec, wid
 const info = {
   formats: [
     video('137', 'avc1.640028', 1920, 1080, 4000),
-    video('399', 'av01.0.08M.08', 1920, 1080, 2500),
+    video('399', 'av01.0.08M.08', 1920, 1080, 5000),
     video('401', 'av01.0.12M.08', 3840, 2160, 12000),
     video('313', 'vp9', 3840, 2160, 15000),
     video('271', 'vp9', 2560, 1440, 8000),
@@ -38,7 +38,7 @@ test('qualityOptions availability and converts', () => {
   assert.equal(by(1080).label, '1080p');
 });
 
-test('pickFormats 1080 prefers H.264', () => assert.deepEqual(pickFormats(info, 1080), {
+test('pickFormats 1080 prefers H.264 even when AV1 has higher tbr', () => assert.deepEqual(pickFormats(info, 1080), {
   formatSpec: '137+140', height: 1080, codec: 'avc1', transcode: { video: false, audio: false },
 }));
 
@@ -83,3 +83,51 @@ test('null dimensions and storyboards are ignored', () => {
   ] };
   assert.equal(qualityOptions(n).some((o) => o.available), false);
 });
+
+const one = (w, h) => ({ formats: [video('v', 'avc1.640028', w, h, 3000), audio('140', 'mp4a.40.2', 129)] });
+
+test('letterboxed and non-16:9 content keeps its nominal tier', () => {
+  for (const [w, h, q] of [[1920, 804, 1080], [1920, 1038, 1080], [1440, 1080, 1080], [1280, 536, 720]]) {
+    const i = one(w, h);
+    assert.equal(qualityOptions(i).find((o) => o.key === q).available, true, `${w}x${h}`);
+    const p = pickFormats(i, q);
+    assert.equal(p.height, q, `${w}x${h}`);
+    assert.equal(p.formatSpec, 'v+140');
+  }
+});
+
+test('vertical 1080x1920 still lands in 1080', () => assert.equal(pickFormats(one(1080, 1920), 'best').height, 1080));
+
+test('only a non-standard height: standards unavailable, best falls back to it', () => {
+  const i = one(640, 360);
+  const opts = qualityOptions(i);
+  assert.deepEqual(opts.filter((o) => o.key !== 'best').map((o) => o.available), [false, false, false, false, false]);
+  assert.equal(opts.find((o) => o.key === 'best').label, 'Best (360p)');
+  assert.equal(opts.find((o) => o.key === 'best').available, true);
+  assert.equal(pickFormats(i, 'best').height, 360);
+});
+
+test('audio ranking: skips DRC, prefers language_preference and original track', () => {
+  const a = (id, extra) => ({ format_id: id, vcodec: 'none', acodec: 'mp4a.40.2', abr: 129, ...extra });
+  const i = { formats: [
+    video('137', 'avc1.640028', 1920, 1080, 4000),
+    a('140-0', { language_preference: -1, format_note: 'English (United States) - dubbed-auto' }),
+    a('140-1', { language_preference: 10, format_note: 'Japanese original (default)' }),
+    a('140-drc', { language_preference: 10, abr: 130, format_note: 'Japanese original (default), DRC' }),
+  ] };
+  assert.equal(pickFormats(i, 1080).formatSpec, '137+140-1');
+});
+
+test('audio ranking also applies within the non-AAC fallback', () => {
+  const o = (id, extra) => ({ format_id: id, vcodec: 'none', acodec: 'opus', abr: 160, ...extra });
+  const i = { formats: [
+    video('137', 'avc1.640028', 1920, 1080, 4000),
+    o('251-0', { language_preference: -1 }),
+    o('251-1', { language_preference: 10, abr: 100 }),
+  ] };
+  const p = pickFormats(i, 1080);
+  assert.equal(p.formatSpec, '137+251-1');
+  assert.equal(p.transcode.audio, true);
+});
+
+test('numeric-string quality is coerced', () => assert.equal(pickFormats(info, '1080').formatSpec, '137+140'));

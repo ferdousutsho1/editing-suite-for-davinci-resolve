@@ -23,6 +23,13 @@ function formatsOf(info) {
   return list.filter((f) => f && f.format_id != null && f.ext !== 'mhtml');
 }
 
+const STANDARD = QUALITIES.filter((q) => q !== 'best');
+
+// Effective height: the short side, or the 16:9 height implied by the long side
+// when that is larger (letterboxed / 4:3 / vertical content keeps its nominal tier).
+const effectiveHeight = (w, h) => Math.max(Math.min(w, h), Math.round(Math.max(w, h) * 9 / 16));
+const bucketOf = (eff) => STANDARD.find((q) => Math.abs(eff - q) <= 0.05 * q) || null;
+
 // Streams that carry video, with known dimensions and a codec family we can handle.
 function videoCandidates(info) {
   const out = [];
@@ -30,7 +37,8 @@ function videoCandidates(info) {
     if (!present(f.vcodec) || !(f.width > 0) || !(f.height > 0)) continue;
     const family = familyOf(f.vcodec);
     if (!family) continue;
-    out.push({ f, family, height: Math.min(f.width, f.height), hasAudio: present(f.acodec) });
+    const eff = effectiveHeight(f.width, f.height);
+    out.push({ f, family, eff, bucket: bucketOf(eff), hasAudio: present(f.acodec) });
   }
   return out;
 }
@@ -42,11 +50,10 @@ function audioCandidates(info) {
 const bitrate = (f) => num(f.tbr);
 const isAac = (f) => present(f.acodec) && String(f.acodec).toLowerCase().startsWith('mp4a');
 
-// Best candidate at a height: codec preference, video-only over combined, then highest tbr.
-function chooseVideo(cands, height) {
-  const atHeight = cands.filter((c) => c.height === height);
+// Best candidate among `pool`: codec preference, video-only over combined, then highest tbr.
+function chooseVideo(pool) {
   for (const family of FAMILIES) {
-    let inFamily = atHeight.filter((c) => c.family === family);
+    let inFamily = pool.filter((c) => c.family === family);
     if (!inFamily.length) continue;
     const videoOnly = inFamily.filter((c) => !c.hasAudio);
     if (videoOnly.length) inFamily = videoOnly;
@@ -55,33 +62,55 @@ function chooseVideo(cands, height) {
   return null;
 }
 
+// Resolve a quality key to { height, chosen }. Standard picks report the bucket;
+// 'best' with no standard bucket falls back to the tallest effective height.
+function resolve(cands, quality) {
+  if (quality === 'best') {
+    const buckets = cands.map((c) => c.bucket).filter(Boolean);
+    if (buckets.length) {
+      const height = Math.max(...buckets);
+      return { height, chosen: chooseVideo(cands.filter((c) => c.bucket === height)) };
+    }
+    if (!cands.length) return { height: 0, chosen: null };
+    const height = Math.max(...cands.map((c) => c.eff));
+    return { height, chosen: chooseVideo(cands.filter((c) => c.eff === height)) };
+  }
+  const chosen = STANDARD.includes(quality) ? chooseVideo(cands.filter((c) => c.bucket === quality)) : null;
+  return { height: quality, chosen };
+}
+
+// Audio ranking: non-DRC, higher language_preference, original/default track, higher bitrate.
+const isDrc = (f) => /-drc/i.test(String(f.format_id)) || /drc/i.test(String(f.format_note || ''));
+const isOriginal = (f) => /original|default/i.test(String(f.format_note || ''));
+const langPref = (f) => (typeof f.language_preference === 'number' ? f.language_preference : -1);
+const audioBitrate = (f) => num(f.abr) || bitrate(f);
+const audioScore = (f) => [isDrc(f) ? 0 : 1, langPref(f), isOriginal(f) ? 1 : 0, audioBitrate(f)];
+function betterAudio(a, b) {
+  const sa = audioScore(a);
+  const sb = audioScore(b);
+  for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) return sb[i] > sa[i] ? b : a;
+  return a;
+}
+
 function chooseAudio(info) {
   const cands = audioCandidates(info);
   if (!cands.length) return null;
-  const abr = (f) => num(f.abr) || bitrate(f);
   const pool = cands.some(isAac) ? cands.filter(isAac) : cands;
-  return pool.reduce((a, b) => (abr(b) > abr(a) ? b : a));
-}
-
-function bestHeight(cands) {
-  return cands.reduce((m, c) => Math.max(m, c.height), 0);
+  return pool.reduce(betterAudio);
 }
 
 function qualityOptions(info) {
   const cands = videoCandidates(info);
-  const top = bestHeight(cands);
   return QUALITIES.map((key) => {
-    const height = key === 'best' ? top : key;
-    const chosen = height ? chooseVideo(cands, height) : null;
-    const label = key === 'best' ? (top ? `Best (${top}p)` : 'Best') : `${key}p`;
+    const { height, chosen } = resolve(cands, key);
+    const label = key === 'best' ? (chosen ? `Best (${height}p)` : 'Best') : `${key}p`;
     return { key, label, available: !!chosen, converts: !!chosen && chosen.family.codec === 'vp9' };
   });
 }
 
 function pickFormats(info, quality) {
-  const cands = videoCandidates(info);
-  const height = quality === 'best' ? bestHeight(cands) : quality;
-  const chosen = height ? chooseVideo(cands, height) : null;
+  const q = typeof quality === 'string' && /^\d+$/.test(quality) ? Number(quality) : quality;
+  const { height, chosen } = resolve(videoCandidates(info), q);
   if (!chosen) throw new Error('QUALITY_UNAVAILABLE');
 
   const codec = chosen.family.codec;
@@ -92,7 +121,7 @@ function pickFormats(info, quality) {
   if (chosen.hasAudio) {
     return {
       formatSpec: String(video.format_id),
-      height: chosen.height,
+      height,
       codec,
       transcode: { video: transcodeVideo, audio: !isAac(video) },
     };
@@ -101,7 +130,7 @@ function pickFormats(info, quality) {
   const audio = chooseAudio(info);
   return {
     formatSpec: audio ? `${video.format_id}+${audio.format_id}` : String(video.format_id),
-    height: chosen.height,
+    height,
     codec,
     transcode: { video: transcodeVideo, audio: audio ? !isAac(audio) : false },
   };
