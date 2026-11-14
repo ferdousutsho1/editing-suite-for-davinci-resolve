@@ -68,6 +68,9 @@
 
   // The live line under the preview card. kind: marks | no-marks | disconnected.
   function statusFor(ctx) {
+    if (ctx && ctx.timedOut) {
+      return { kind: 'disconnected', text: 'Resolve not responding — downloads still work' };
+    }
     if (!ctx || !ctx.connected) {
       return { kind: 'disconnected', text: 'Resolve not connected — downloads still work' };
     }
@@ -175,6 +178,43 @@
     return /update|outdated|unable to extract|nsig|signature|sign in to confirm|http error 403|refused/i.test(String(message || ''));
   }
 
+  // Resolves like `promise`, or rejects with Error('TIMEOUT') after `ms`.
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error('TIMEOUT')); }, ms);
+      Promise.resolve(promise).then(
+        function (v) { clearTimeout(timer); resolve(v); },
+        function (e) { clearTimeout(timer); reject(e); });
+    });
+  }
+
+  // Per-key in-flight guard for buttons that start work (re-place, download).
+  // run(key, fn) calls fn() unless that key is busy, and returns its promise
+  // (or null when it was ignored). The key stays busy until the promise settles
+  // and at least minMs has passed, so a fast IPC round trip still swallows the
+  // second click of a double-click.
+  function createInFlight(minMs) {
+    var busy = Object.create(null);
+    var hold = typeof minMs === 'number' ? minMs : 0;
+    return {
+      busy: function (key) { return !!busy[key]; },
+      run: function (key, fn) {
+        if (busy[key]) return null;
+        busy[key] = true;
+        var started = Date.now();
+        var release = function () {
+          var left = hold - (Date.now() - started);
+          if (left > 0) setTimeout(function () { delete busy[key]; }, left);
+          else delete busy[key];
+        };
+        var p;
+        try { p = Promise.resolve(fn()); } catch (err) { p = Promise.reject(err); }
+        p.then(release, release);
+        return p;
+      },
+    };
+  }
+
   var api = {
     timecode: timecode,
     clock: clock,
@@ -188,6 +228,8 @@
     progressStep: progressStep,
     createProgressTracker: createProgressTracker,
     suggestsUpdate: suggestsUpdate,
+    withTimeout: withTimeout,
+    createInFlight: createInFlight,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ClipGrabberFormat = api;

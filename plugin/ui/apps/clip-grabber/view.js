@@ -12,42 +12,19 @@
   var h = Shell.h;
   var POLL_MS = 1500;
   var BAD_LINK = "That doesn't look like a video link.";
-
-  // Shared state for the app's parts: settings, Resolve context, job extras.
-  function createStore(suite) {
-    var state = { settings: null, ctx: null, dest: null, jobExtras: new Map() };
-    var subs = [];
-    function set(patch) {
-      Object.assign(state, patch);
-      subs.slice().forEach(function (fn) {
-        try { fn(state, patch); } catch (err) { console.error(err); }
-      });
-    }
-    return {
-      state: state,
-      set: set,
-      subscribe: function (fn) {
-        subs.push(fn);
-        return function () { subs = subs.filter(function (f) { return f !== fn; }); };
-      },
-      refreshSettings: function () {
-        return suite.settings.get().then(function (s) { set({ settings: s }); return s; });
-      },
-      updateSettings: function (patch) {
-        return suite.settings.update(patch).then(function (s) { set({ settings: s }); return s; });
-      },
-    };
-  }
+  var CTX_TIMEOUT_MS = 5000; // a hung Resolve call must not freeze the status line
+  var CLICK_HOLD_MS = 700; // swallow the second click of a double-click
 
   function mountMain(root, suite, store) {
     var disposers = [];
     var current = null; // last successful probe {meta, options, normalized}
     var selected = null; // quality key
-    var busy = false;
     var probeSeq = 0;
     var clipboard = null; // {url, startSec} offered by the paste chip
     var ctxInFlight = false;
+    var ctxSeq = 0;
     var destSeq = 0;
+    var inflight = F.createInFlight(CLICK_HOLD_MS);
 
     // ---- Header ---------------------------------------------------------
     var ctxDot = h('span', { class: 'ctx-dot', 'aria-hidden': 'true' });
@@ -300,7 +277,7 @@
         startInput.setAttribute('aria-invalid', bad ? 'true' : 'false');
         startError.textContent = bad ? offset.error : '';
       }
-      var ok = !!current && card.classList.contains('card--ready') && selected != null && !bad && !busy;
+      var ok = !!current && card.classList.contains('card--ready') && selected != null && !bad && !inflight.busy('grab');
       btnDownload.disabled = !ok;
       btnImport.disabled = !ok;
     }
@@ -435,20 +412,27 @@
       if (statusText.textContent !== st.text) statusText.textContent = st.text;
       var connected = ctx && ctx.connected && ctx.projectName != null;
       ctxDot.className = 'ctx-dot' + (connected ? ' is-ok' : ' is-off');
-      ctxProject.textContent = connected ? ctx.projectName : ctx && ctx.connected ? 'No project open' : 'Resolve not connected';
+      ctxProject.textContent = connected ? ctx.projectName
+        : ctx && ctx.timedOut ? 'Resolve not responding'
+        : ctx && ctx.connected ? 'No project open' : 'Resolve not connected';
       ctxSep.hidden = !connected;
       ctxTimeline.hidden = !connected;
       ctxTimeline.textContent = connected ? (ctx.timeline ? ctx.timeline.name : 'No timeline') : '';
     }
 
+    // Raced against a timeout so ctxInFlight always resets; a late answer from
+    // an older call never overwrites a newer one.
     function refreshCtx() {
       if (ctxInFlight) return;
       ctxInFlight = true;
-      suite.resolve.context().then(function (ctx) {
-        store.set({ ctx: ctx });
+      var seq = ++ctxSeq;
+      F.withTimeout(suite.resolve.context(), CTX_TIMEOUT_MS).then(function (ctx) {
+        if (seq === ctxSeq) store.set({ ctx: ctx });
       }, function (err) {
-        console.error('resolve.context failed', err);
-        store.set({ ctx: { connected: false } });
+        if (seq !== ctxSeq) return;
+        var timedOut = err && err.message === 'TIMEOUT';
+        if (!timedOut) console.error('resolve.context failed', err);
+        store.set({ ctx: { connected: false, timedOut: timedOut } });
       }).then(function () { ctxInFlight = false; });
     }
 
@@ -479,23 +463,24 @@
     // ---- Download -------------------------------------------------------
     function grab(importToResolve) {
       var offset = readOffset();
-      if (!current || selected == null || typeof offset !== 'number' || busy) return;
+      if (!current || selected == null || typeof offset !== 'number') return;
       var res = current;
       var opt = res.options.find(function (o) { return o.key === selected; });
-      busy = true;
+      var p = inflight.run('grab', function () {
+        return suite.grabber.enqueue({ url: res.normalized.url, quality: selected, offsetSec: offset, importToResolve: importToResolve });
+      });
+      if (!p) return;
       updateButtons();
-      suite.grabber.enqueue({ url: res.normalized.url, quality: selected, offsetSec: offset, importToResolve: importToResolve })
-        .then(function (id) {
-          store.state.jobExtras.set(id, {
-            videoId: res.normalized.videoId || res.meta.id,
-            qualityLabel: opt ? opt.label : String(selected),
-            offsetSec: offset,
-          });
-          queueView.render();
-        }, function (err) {
-          Shell.toast("Couldn't start the download: " + Shell.errorText(err), { kind: 'error' });
-        })
-        .then(function () { busy = false; updateButtons(); });
+      p.then(function (id) {
+        // Only for the row label until the job reports its height.
+        store.state.jobExtras.set(id, { qualityLabel: opt ? opt.label : String(selected) });
+        queueView.render();
+      }, function (err) {
+        Shell.toast("Couldn't start the download: " + Shell.errorText(err), { kind: 'error' });
+      });
+      // Re-enable once the guard lets go (after the hold window).
+      setTimeout(updateButtons, CLICK_HOLD_MS + 20);
+      p.then(updateButtons, updateButtons);
     }
     btnDownload.addEventListener('click', function () { grab(false); });
     btnImport.addEventListener('click', function () { grab(true); });
@@ -518,7 +503,7 @@
   var activeStore = null;
 
   function mount(el, suite) {
-    var store = createStore(suite);
+    var store = CG.createStore(suite);
     activeStore = store;
     var unmountInner = null;
     var disposed = false;
@@ -552,7 +537,7 @@
     icon: 'grab',
     mount: mount,
     settings: function (el, suite) {
-      return CG.mountSettings(el, suite, activeStore || createStore(suite));
+      return CG.mountSettings(el, suite, activeStore || CG.createStore(suite));
     },
   });
 })();

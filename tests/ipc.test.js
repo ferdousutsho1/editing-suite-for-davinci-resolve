@@ -16,7 +16,7 @@ const INFO = {
 };
 const URL1 = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 
-function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '', openPathResult = '' } = {}) {
+function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '', openPathResult = '', run, tools, versionTimeoutMs } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
   const added = [];
@@ -71,7 +71,9 @@ function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, 
   registerClipGrabberIpc(ipcMain, {
     bridge, settings, queue, ytdlp,
     installYtDlp: async () => 'x', updateYtDlp: async () => 'ok',
-    getTools: () => ({ ytdlp: 'C:/yt-dlp.exe', ffmpeg: null, node: null }),
+    getTools: () => tools || { ytdlp: 'C:/yt-dlp.exe', ffmpeg: null, node: null },
+    run: run || (async () => ({ code: 0, stdout: '2026.11.02\n', stderr: '' })),
+    versionTimeoutMs,
     refreshTools: async () => {},
     localBinDir: 'C:/bin',
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: ['D:/pick'] }) },
@@ -375,4 +377,46 @@ test('shell:revealFolder creates the destination folder and opens it', async () 
 test('shell:revealFolder rejects with the openPath error message', async () => {
   const { call } = setup({ openPathResult: 'Failed to open path' });
   await assert.rejects(call('shell:revealFolder'), { message: 'Failed to open path' });
+});
+
+// ---- R20 yt-dlp version on tools:status
+
+test('tools:status adds ytdlpVersion from `yt-dlp --version`, cached', async () => {
+  const runs = [];
+  const run = async (cmd, args, opts) => { runs.push([cmd, args, !!(opts && opts.signal)]); return { code: 0, stdout: '2026.11.02\r\n', stderr: '' }; };
+  const { call } = setup({ run });
+  const s1 = await call('tools:status');
+  assert.deepEqual(s1, { ytdlp: 'C:/yt-dlp.exe', ffmpeg: null, node: null, ytdlpVersion: '2026.11.02' });
+  await call('tools:status');
+  assert.deepEqual(runs, [['C:/yt-dlp.exe', ['--version'], true]]); // warmed once, then cached
+});
+
+test('tools:status: ytdlpVersion is null when yt-dlp is missing, fails, or hangs past the timeout', async () => {
+  const missing = setup({ tools: { ytdlp: null, ffmpeg: null, node: null }, run: async () => { throw new Error('not called'); } });
+  assert.equal((await missing.call('tools:status')).ytdlpVersion, null);
+  const failing = setup({ run: async () => ({ code: 1, stdout: '', stderr: 'boom' }) });
+  assert.equal((await failing.call('tools:status')).ytdlpVersion, null);
+  const throwing = setup({ run: async () => { throw new Error('ENOENT'); } });
+  assert.equal((await throwing.call('tools:status')).ytdlpVersion, null);
+  let aborted = false;
+  const hanging = setup({
+    versionTimeoutMs: 20,
+    run: (cmd, args, { signal }) => new Promise(() => { signal.addEventListener('abort', () => { aborted = true; }); }),
+  });
+  assert.equal((await hanging.call('tools:status')).ytdlpVersion, null);
+  assert.ok(aborted);
+});
+
+test('tools:updateYtDlp and installYtDlp refresh the cached version', async () => {
+  let version = '2026.11.02';
+  let count = 0;
+  const run = async () => { count++; return { code: 0, stdout: version + '\n', stderr: '' }; };
+  const { call } = setup({ run });
+  assert.equal((await call('tools:status')).ytdlpVersion, '2026.11.02');
+  version = '2026.11.10';
+  assert.equal(await call('tools:updateYtDlp'), 'ok');
+  assert.equal((await call('tools:status')).ytdlpVersion, '2026.11.10');
+  version = '2026.11.12';
+  assert.equal((await call('tools:installYtDlp')).ytdlpVersion, '2026.11.12');
+  assert.equal(count, 3);
 });

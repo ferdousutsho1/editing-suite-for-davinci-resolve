@@ -378,3 +378,10 @@ code, pre { font-family: var(--font-mono); }
   flex-shrink: 0;
 }
 .toast-close:hover { background: var(--line-strong); color: var(--text); }
+
+/* Busy controls keep focus (aria-disabled, not disabled) but look inactive. */
+[aria-busy="true"][aria-disabled="true"],
+.btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}

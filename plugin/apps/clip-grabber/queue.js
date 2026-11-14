@@ -139,6 +139,7 @@ function createQueue(runJob, { now = Date.now } = {}) {
         title: job.title == null ? null : job.title,
         thumbnail: job.thumbnail == null ? null : job.thumbnail,
         videoId: job.videoId == null ? null : job.videoId,
+        offsetSec: typeof job.offsetSec === 'number' && Number.isFinite(job.offsetSec) ? job.offsetSec : 0,
         height: job.cached && job.cached.height != null ? job.cached.height : null,
         timelineId: job.snapshot ? job.snapshot.timelineId ?? null : null,
         timelineName: job.snapshot ? job.snapshot.timelineName ?? null : null,

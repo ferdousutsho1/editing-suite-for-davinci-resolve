@@ -173,6 +173,51 @@ test('createProgressTracker keeps state per job and forgets', () => {
   assert.deepEqual(tr.update('a', 'downloading', 1), { phase: 'downloading', pass: 1, max: 1 });
 });
 
+test('status: a timed-out poll says Resolve is not responding', () => {
+  assert.deepEqual(F.statusFor({ connected: false, timedOut: true }), {
+    kind: 'disconnected', text: 'Resolve not responding — downloads still work',
+  });
+});
+
+test('withTimeout resolves, passes rejections through, and times out', async () => {
+  assert.equal(await F.withTimeout(Promise.resolve(7), 50), 7);
+  await assert.rejects(F.withTimeout(Promise.reject(new Error('boom')), 50), /boom/);
+  await assert.rejects(F.withTimeout(new Promise(() => {}), 10), { message: 'TIMEOUT' });
+});
+
+test('createInFlight ignores a second run while the first is pending', async () => {
+  const g = F.createInFlight(0);
+  let calls = 0;
+  let finish;
+  const fn = () => { calls++; return new Promise((r) => { finish = r; }); };
+  const p1 = g.run('tile:v1:720', fn);
+  assert.ok(p1);
+  assert.equal(g.run('tile:v1:720', fn), null); // double click
+  assert.equal(calls, 1);
+  assert.ok(g.busy('tile:v1:720'));
+  assert.ok(g.run('tile:v2:720', () => Promise.resolve())); // other keys are independent
+  finish('ok');
+  assert.equal(await p1, 'ok');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(!g.busy('tile:v1:720'));
+  assert.ok(g.run('tile:v1:720', fn)); // free again once settled
+  assert.equal(calls, 2);
+});
+
+test('createInFlight holds the key for at least minMs and releases after a rejection', async () => {
+  const g = F.createInFlight(40);
+  const p = g.run('k', () => Promise.reject(new Error('nope')));
+  await assert.rejects(p, /nope/);
+  assert.ok(g.busy('k')); // fast failure, still inside the hold window
+  assert.equal(g.run('k', () => Promise.resolve()), null);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(!g.busy('k'));
+  const thrown = F.createInFlight(0);
+  await assert.rejects(thrown.run('t', () => { throw new Error('sync'); }), /sync/);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(!thrown.busy('t'));
+});
+
 test('suggestsUpdate', () => {
   assert.ok(F.suggestsUpdate('ERROR: [youtube] x: Unable to extract nsig'));
   assert.ok(F.suggestsUpdate('YouTube refused this download (HTTP Error 403)'));

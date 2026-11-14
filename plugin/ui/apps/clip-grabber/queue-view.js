@@ -11,6 +11,7 @@
   var FINISHED = { done: 1, error: 1, cancelled: 1 };
   var RECENT_COUNT = 4;
   var TICK_MS = 30000; // refreshes the "4 min ago" labels
+  var CLICK_HOLD_MS = 700; // swallow the second click of a double-click
 
   function thumbImg(url) {
     if (!url || !/^https:\/\//.test(url)) return null;
@@ -25,6 +26,8 @@
     var prevStatus = new Map();
     var finishedAt = new Map();
     var progress = F.createProgressTracker();
+    var inflight = F.createInFlight(CLICK_HOLD_MS);
+    var placedAgain = new Set(); // job ids whose "Place on" chip already queued a job
     var primed = false; // no toasts for jobs already finished when we mounted
 
     var list = h('div', { class: 'queue-list' });
@@ -39,27 +42,51 @@
       grid);
 
     // ---- Actions --------------------------------------------------------
-    function placeAgain(args, label, timelineName) {
-      return suite.grabber.placeAgain(args).catch(function (err) {
+    // Marks a button busy while its request runs. aria-disabled (not disabled)
+    // keeps keyboard focus on it.
+    function setBusy(el, on) {
+      if (!el) return;
+      if (on) { el.setAttribute('aria-busy', 'true'); el.setAttribute('aria-disabled', 'true'); }
+      else { el.removeAttribute('aria-busy'); el.removeAttribute('aria-disabled'); }
+    }
+
+    // Runs placeAgain at most once at a time per key. Resolves true when a job was queued.
+    function placeAgain(key, el, args, label, timelineName) {
+      var p = inflight.run(key, function () {
+        setBusy(el, true);
+        return suite.grabber.placeAgain(args);
+      });
+      if (!p) return Promise.resolve(false);
+      return p.then(function () { return true; }, function (err) {
         var m = Shell.errorText(err);
         if (m === 'SWITCH_TIMELINE') {
           Shell.toast('Switch to ' + (timelineName || 'that timeline') + ' first, then click again', { kind: 'warn' });
-          return;
+        } else {
+          Shell.toast("Couldn't " + label + ': ' + m, { kind: 'error' });
         }
-        Shell.toast("Couldn't " + label + ': ' + m, { kind: 'error' });
+        return false;
+      }).then(function (ok) {
+        setTimeout(function () { if (!inflight.busy(key)) setBusy(el, false); }, CLICK_HOLD_MS + 20);
+        return ok;
       });
     }
 
     // TIMELINE_CHANGED: place on the timeline the job was meant for, once the
-    // user is back on it (the main process checks expectTimelineId).
-    function placeJobAgain(job) {
-      var extra = store.state.jobExtras.get(job.id) || {};
-      placeAgain({
+    // user is back on it (the main process checks expectTimelineId). Once that
+    // queued a job, the chip stays done so it cannot place the clip twice.
+    function placeJobAgain(job, el) {
+      if (placedAgain.has(job.id)) return;
+      placeAgain('job:' + job.id, el, {
         videoId: job.videoId,
         height: job.height,
-        offsetSec: extra.offsetSec || 0,
+        offsetSec: job.offsetSec || 0,
         expectTimelineId: job.timelineId || undefined,
-      }, 'place the clip', job.timelineName);
+      }, 'place the clip', job.timelineName).then(function (ok) {
+        if (!ok) return;
+        placedAgain.add(job.id);
+        var r = rows.get(job.id);
+        if (r) { r.chipKey = null; render(); }
+      });
     }
 
     function reveal(filePath) {
@@ -152,13 +179,16 @@
       if (FINISHED[job.status]) r.cancel.disabled = false;
 
       var chip = F.resultChip(job, pass);
+      if (chip.action === 'placeAgain' && placedAgain.has(job.id)) {
+        chip = { kind: 'neutral', text: 'Sent to the queue', tooltip: 'A new row places this clip again' };
+      }
       var key = chip.kind + '|' + chip.text + '|' + (chip.tooltip || '');
       if (key !== r.chipKey) {
         r.chipKey = key;
         Shell.clear(r.chipSlot);
         if (chip.action === 'placeAgain') {
           var b = h('button', { class: 'chip chip--action', type: 'button', text: chip.text, title: chip.tooltip });
-          b.addEventListener('click', function () { placeJobAgain(job); });
+          b.addEventListener('click', function () { placeJobAgain(job, b); });
           r.chipSlot.appendChild(b);
         } else {
           r.chipSlot.appendChild(h('span', { class: 'chip chip--' + chip.kind, text: chip.text, title: chip.tooltip || null }));
@@ -222,7 +252,7 @@
       if (placed.reason === 'TIMELINE_CHANGED') {
         Shell.toast('The timeline changed during the download — the clip is in the Media Pool.', {
           kind: 'warn',
-          action: { label: chip.text, onClick: function () { placeJobAgain(job); } },
+          action: { label: chip.text, onClick: function () { placeJobAgain(job, rows.get(job.id) && rows.get(job.id).chipSlot.firstChild); } },
         });
       } else if (placed.reason === 'NO_MARKS') {
         Shell.toast('No In/Out marks — added “' + title + '” to the Media Pool', { kind: 'info' });
@@ -270,7 +300,8 @@
         h('span', { class: 'recent-title', text: e.title || 'Untitled video' }));
         tile.setAttribute('aria-label', 'Import again: ' + (e.title || 'video') + (e.height ? ', ' + e.height + 'p' : ''));
         tile.addEventListener('click', function () {
-          placeAgain({ videoId: e.videoId, height: e.height, offsetSec: opts.offsetFor(e.videoId) }, 'import it again');
+          placeAgain('tile:' + e.videoId + ':' + e.height, tile,
+            { videoId: e.videoId, height: e.height, offsetSec: opts.offsetFor(e.videoId) }, 'import it again');
         });
         tile.addEventListener('contextmenu', function (ev) {
           ev.preventDefault();

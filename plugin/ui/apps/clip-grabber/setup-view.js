@@ -16,6 +16,8 @@
     var installError = null;
     var list = h('ul', { class: 'setup-list' });
     var foot = h('div', { class: 'setup-foot' });
+    var title = h('h1', { id: 'setup-title', class: 'cg-title', tabindex: '-1', text: 'One quick setup' });
+    var cardEl = null;
 
     function badge(ok) {
       return h('span', { class: 'setup-badge ' + (ok ? 'is-ok' : 'is-missing') },
@@ -31,12 +33,17 @@
     }
 
     function render() {
+      // Re-rendering replaces the buttons; keep focus on the equivalent control.
+      var hadFocus = cardEl && (cardEl.contains(document.activeElement) || document.activeElement === document.body);
       Shell.clear(list);
       Shell.clear(foot);
 
       var ytExtra = null;
+      var copy = null;
       if (!tools.ytdlp) {
-        ytExtra = h('button', { class: 'btn btn--md btn--primary', type: 'button', disabled: installing },
+        // aria-disabled while installing (not disabled), so focus stays on it.
+        ytExtra = h('button', { class: 'btn btn--md btn--primary', type: 'button',
+          'aria-disabled': installing ? 'true' : null, 'aria-busy': installing ? 'true' : null },
           installing ? h('span', { class: 'spinner' }) : null, h('span', { text: installing ? 'Installing…' : 'Install' }));
         ytExtra.addEventListener('click', install);
       }
@@ -53,7 +60,7 @@
         tools.node ? 'Used by yt-dlp to read YouTube pages' : 'Optional, but some YouTube videos need it. Install it from nodejs.org.'));
 
       if (!tools.ffmpeg) {
-        var copy = h('button', { class: 'btn btn--sm', type: 'button', text: 'Copy' });
+        copy = h('button', { class: 'btn btn--sm', type: 'button', text: 'Copy' });
         copy.addEventListener('click', function () {
           var done = function () { copy.textContent = 'Copied'; };
           if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -67,6 +74,7 @@
         foot.appendChild(h('p', { class: 'setup-note',
           text: 'If ffmpeg were missing, you would see the command to install it here.' }));
       }
+      if (hadFocus) (ytExtra || copy || title).focus();
     }
 
     function install() {
@@ -93,9 +101,9 @@
     }
 
     el.appendChild(h('div', { class: 'setup-wrap' },
-      h('section', { class: 'setup-card', 'aria-labelledby': 'setup-title' },
+      cardEl = h('section', { class: 'setup-card', 'aria-labelledby': 'setup-title' },
         h('div', { class: 'stack' },
-          h('h1', { id: 'setup-title', class: 'cg-title', text: 'One quick setup' }),
+          title,
           h('p', { class: 'setup-lead', text: 'Clip Grabber uses two free tools to download and convert video. We checked your machine:' })),
         list, foot)));
     render();

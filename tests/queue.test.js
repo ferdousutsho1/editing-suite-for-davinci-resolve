@@ -253,9 +253,10 @@ test('a throwing update listener does not wedge the queue', async () => {
 test('R19: JobState carries videoId, timelineId and timelineName from the job and its snapshot', () => {
   const h = harness();
   const q = createQueue(h.runJob);
-  const id = q.add(job({ videoId: 'v1', snapshot: { timelineId: 'tl-1', timelineName: 'Main', marks: null } }));
+  const id = q.add(job({ videoId: 'v1', offsetSec: 45, snapshot: { timelineId: 'tl-1', timelineName: 'Main', marks: null } }));
   const s = byId(q, id);
   assert.equal(s.videoId, 'v1');
+  assert.equal(s.offsetSec, 45);
   assert.equal(s.height, null);
   assert.equal(s.timelineId, 'tl-1');
   assert.equal(s.timelineName, 'Main');
@@ -263,6 +264,7 @@ test('R19: JobState carries videoId, timelineId and timelineName from the job an
   assert.equal(byId(q, bare).videoId, null);
   assert.equal(byId(q, bare).timelineId, null);
   assert.equal(byId(q, bare).timelineName, null);
+  assert.equal(byId(q, bare).offsetSec, 0);
 });
 
 test('R19: a cached job starts with the cached height', () => {

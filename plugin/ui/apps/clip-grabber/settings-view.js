@@ -16,13 +16,6 @@
     return null;
   }
 
-  function versionFrom(text) {
-    var m = /(\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)/.exec(String(text || ''));
-    return m ? m[1] : null;
-  }
-
-  var lastVersion = null; // remembered from the last update output this session
-
   function mountSettings(el, suite, store) {
     var disposed = false;
     function fail(what) {
@@ -95,10 +88,15 @@
     var ytDesc = h('span', { class: 'toggle-desc', text: 'YouTube changes often — update if downloads start failing.' });
     var ytBtn = h('button', { class: 'btn btn--md', type: 'button', text: 'Update yt-dlp' });
     var ytOut = h('pre', { class: 'tool-output', hidden: true, tabindex: '0', 'aria-label': 'yt-dlp update output' });
-    function setYtTitle(path) {
-      ytTitle.textContent = path ? 'yt-dlp' + (lastVersion ? ' ' + lastVersion : '') : 'yt-dlp — not installed';
+    // tools:status gives the path and `yt-dlp --version` (R20).
+    function setYtTitle(t) {
+      var path = t && t.ytdlp;
+      ytTitle.textContent = path ? 'yt-dlp' + (t.ytdlpVersion ? ' ' + t.ytdlpVersion : '') : 'yt-dlp — not installed';
       ytTitle.title = path || '';
       ytBtn.disabled = !path;
+    }
+    function loadStatus() {
+      return suite.tools.status().then(function (t) { if (!disposed) setYtTitle(t); }, function () {});
     }
     ytBtn.addEventListener('click', function () {
       ytBtn.disabled = true;
@@ -108,8 +106,6 @@
       suite.tools.updateYtDlp().then(function (out) {
         if (disposed) return;
         ytOut.textContent = String(out || '').trim() || 'Done.';
-        lastVersion = versionFrom(out) || lastVersion;
-        setYtTitle(true);
       }, function (err) {
         if (disposed) return;
         ytOut.textContent = 'Update failed: ' + Shell.errorText(err);
@@ -117,9 +113,11 @@
         if (disposed) return;
         ytBtn.disabled = false;
         ytBtn.textContent = 'Update yt-dlp';
+        ytBtn.focus();
+        return loadStatus();
       });
     });
-    suite.tools.status().then(function (t) { if (!disposed) setYtTitle(t && t.ytdlp); }, function () {});
+    loadStatus();
 
     el.appendChild(h('div', { class: 'stack' }, h('label', { for: 'set-quality', class: 'field-label', text: 'Default quality' }), quality));
     el.appendChild(h('div', { class: 'stack' },

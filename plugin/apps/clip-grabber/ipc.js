@@ -7,6 +7,7 @@ const { resolveDestination } = require('../../core/paths');
 
 const PROBE_CACHE_SIZE = 20;
 const INVALID_URL = "That doesn't look like a video link.";
+const VERSION_TIMEOUT_MS = 5000;
 
 // The renderer may only change these, each with a validator that returns the
 // cleaned value or undefined when invalid. History is owned by the service and
@@ -41,13 +42,41 @@ const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 //   bridge, settings, queue, ytdlp ({probe}), installYtDlp, updateYtDlp,
 //   getTools() -> {ytdlp, ffmpeg, node}, refreshTools() -> Promise,
 //   localBinDir, dialog, shell, clipboard, getWindow() -> BrowserWindow|null,
-//   fs ({mkdirSync}; defaults to Node's fs).
+//   fs ({mkdirSync}; defaults to Node's fs), run (core/proc run; used for
+//   `yt-dlp --version`), versionTimeoutMs (default 5000).
 function registerClipGrabberIpc(ipcMain, deps) {
   const {
     bridge, settings, queue, ytdlp, installYtDlp, updateYtDlp,
     getTools, refreshTools, localBinDir, dialog, shell, clipboard, getWindow,
   } = deps;
   const fs = deps.fs || require('fs');
+  const run = deps.run || require('../../core/proc').run;
+  const versionTimeoutMs = deps.versionTimeoutMs != null ? deps.versionTimeoutMs : VERSION_TIMEOUT_MS;
+
+  // `yt-dlp --version`, cached per path (null on failure or timeout). Refreshed
+  // after install and update.
+  let versionCache = { path: null, promise: null };
+  function readYtDlpVersion(ytdlpPath) {
+    const ac = new AbortController();
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => { ac.abort(); resolve(null); }, versionTimeoutMs);
+    });
+    const ask = Promise.resolve()
+      .then(() => run(ytdlpPath, ['--version'], { signal: ac.signal }))
+      .then((r) => (r && r.code === 0 ? String(r.stdout).trim().split(/\r?\n/)[0] || null : null), () => null);
+    return Promise.race([ask, timeout]).finally(() => clearTimeout(timer));
+  }
+  function ytdlpVersion({ refresh = false } = {}) {
+    const tools = getTools();
+    const p = tools && tools.ytdlp;
+    if (!p) return Promise.resolve(null);
+    if (refresh || versionCache.path !== p || !versionCache.promise) {
+      versionCache = { path: p, promise: readYtDlpVersion(p) };
+    }
+    return versionCache.promise;
+  }
+  ytdlpVersion(); // warm the cache so the first tools:status does not wait
 
   // Full yt-dlp info stays in the main process (it is large); Map keeps insertion order.
   const probeCache = new Map();
@@ -192,16 +221,20 @@ function registerClipGrabberIpc(ipcMain, deps) {
     return destinationFor(ctx, settings.get());
   });
 
-  ipcMain.handle('tools:status', () => ({ ...getTools() }));
+  ipcMain.handle('tools:status', async () => ({ ...getTools(), ytdlpVersion: await ytdlpVersion() }));
   ipcMain.handle('tools:installYtDlp', async () => {
     await installYtDlp(localBinDir);
     await refreshTools();
-    return { ...getTools() };
+    return { ...getTools(), ytdlpVersion: await ytdlpVersion({ refresh: true }) };
   });
   ipcMain.handle('tools:updateYtDlp', async () => {
     const tools = getTools();
     if (!tools || !tools.ytdlp) throw new Error('yt-dlp is not installed.');
-    return updateYtDlp(tools.ytdlp);
+    try {
+      return await updateYtDlp(tools.ytdlp);
+    } finally {
+      ytdlpVersion({ refresh: true });
+    }
   });
 
   // Only files this app downloaded: history entries and finished jobs' results.

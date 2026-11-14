@@ -2,7 +2,7 @@
 
 // DEV ONLY. A fake window.suite for previewing the UI in a plain browser
 // (plugin/ui/preview.html). main.js never loads this file.
-// Query params: ?setup=1 (yt-dlp missing), ?ctx=nomarks|off, ?result=changed|short|nomarks.
+// Query params: ?setup=1 (yt-dlp missing), ?ctx=nomarks|off|hang, ?result=changed|short|nomarks.
 // ?result=changed snapshots a timeline other than the current one, so
 // "Place on Edit B" answers SWITCH_TIMELINE.
 (function () {
@@ -26,6 +26,7 @@
       hist('City timelapse dusk', 1440, '2026-11-12T10:00:00Z'), hist('Coffee pour slow motion', 720, '2026-11-11T10:00:00Z')],
   };
   var ctxMode = q.get('ctx');
+  var version = '2026.11.02';
   var context = function () {
     if (ctxMode === 'off') return { connected: false, projectName: null, projectMediaLocation: null, timeline: null };
     return { connected: true, projectName: 'Editing Suite', projectMediaLocation: media, timeline: {
@@ -63,10 +64,10 @@
     }, 250);
   }
 
-  function addJob(title, importToResolve, steps, height) {
+  function addJob(title, importToResolve, steps, height, offsetSec) {
     var changed = q.get('result') === 'changed';
     var job = { id: 'job-' + Date.now() + '-' + jobs.length, title: title, thumbnail: THUMB, status: 'queued', percent: null,
-      speedBps: null, etaSec: null, message: null, result: null, importToResolve: importToResolve,
+      speedBps: null, etaSec: null, message: null, result: null, importToResolve: importToResolve, offsetSec: offsetSec || 0,
       videoId: ID, height: null, timelineId: changed ? 'tl-0' : 'tl-1', timelineName: changed ? 'Edit B' : 'Timeline 1' };
     steps.unshift({ status: 'downloading', height: height });
     jobs.push(job);
@@ -86,7 +87,8 @@
   }
 
   window.suite = {
-    resolve: { context: function () { return wait(30, context()); } },
+    // ?ctx=hang: context() never answers (the UI times out after 5 s).
+    resolve: { context: function () { return ctxMode === 'hang' ? new Promise(function () {}) : wait(30, context()); } },
     grabber: {
       probe: function (url) {
         if (/fail/.test(url)) return wait(600).then(function () { throw new Error("Error invoking remote method 'grabber:probe': Error: ERROR: [youtube] " + ID + ': Unable to extract nsig function code'); });
@@ -105,7 +107,7 @@
       },
       enqueue: function (a) {
         var height = a.quality === 'best' ? 2160 : a.quality;
-        return wait(50, addJob('Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', a.importToResolve, downloadSteps(a.quality === 1440, a.importToResolve), height));
+        return wait(50, addJob('Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', a.importToResolve, downloadSteps(a.quality === 1440, a.importToResolve), height, a.offsetSec));
       },
       cancel: function (id) {
         jobs.forEach(function (j) { if (j.id === id && j.status !== 'done') { j.status = 'cancelled'; j.percent = null; } });
@@ -120,7 +122,7 @@
         if (a.expectTimelineId != null && (!current || current.id !== a.expectTimelineId)) {
           return wait(50).then(function () { throw new Error("Error invoking remote method 'grabber:placeAgain': Error: SWITCH_TIMELINE"); });
         }
-        return wait(50, addJob(e.title, true, [{ status: 'importing' }], e.height));
+        return wait(50, addJob(e.title, true, [{ status: 'importing' }], e.height, a.offsetSec));
       },
       destination: function () {
         var c = context();
@@ -145,9 +147,9 @@
       },
     },
     tools: {
-      status: function () { return wait(10, clone(tools)); },
-      installYtDlp: function () { return wait(1500).then(function () { tools.ytdlp = 'C:\\Users\\USER\\AppData\\Local\\EditingSuite\\bin\\yt-dlp.exe'; return clone(tools); }); },
-      updateYtDlp: function () { return wait(1200, 'Latest version: 2026.11.02 from yt-dlp/yt-dlp\nyt-dlp is up to date (2026.11.02 from yt-dlp/yt-dlp)\n'); },
+      status: function () { return wait(10, Object.assign(clone(tools), { ytdlpVersion: tools.ytdlp ? version : null })); },
+      installYtDlp: function () { return wait(1500).then(function () { tools.ytdlp = 'C:\\Users\\USER\\AppData\\Local\\EditingSuite\\bin\\yt-dlp.exe'; return Object.assign(clone(tools), { ytdlpVersion: version }); }); },
+      updateYtDlp: function () { version = '2026.11.10'; return wait(1200, 'Updating to 2026.11.10 from yt-dlp/yt-dlp\nUpdated yt-dlp to 2026.11.10\n'); },
     },
     shell: {
       reveal: function (p) { console.log('[mock] reveal', p); return wait(10); },
