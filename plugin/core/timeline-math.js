@@ -17,7 +17,7 @@ const ITEM_END_EXCLUSIVE = true;
 // Timeline mark range from Resolve's GetMarkInOut() result. Null unless both video marks are set.
 function markRange(markInOut) {
   const v = markInOut && markInOut.video;
-  if (!v || typeof v.in !== 'number' || typeof v.out !== 'number') return null;
+  if (!v || !Number.isFinite(v.in) || !Number.isFinite(v.out) || v.out < v.in) return null;
   return { in: v.in, out: v.out, durationFrames: v.out - v.in + (MARK_OUT_INCLUSIVE ? 1 : 0) };
 }
 
@@ -26,15 +26,20 @@ const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
 // Which part of the source clip fills the marked range, in source-clip frames.
 function sourceRange({ offsetSec, durationTlFrames, tlFps, clipFps, clipFrames }) {
   if (!validFps(tlFps) || !validFps(clipFps)) throw new Error('BAD_FPS');
+  if (!Number.isFinite(offsetSec) || offsetSec < 0) throw new Error('BAD_INPUT');
+  if (!Number.isFinite(durationTlFrames) || durationTlFrames < 1) throw new Error('BAD_INPUT');
+  if (!Number.isFinite(clipFrames) || clipFrames < 1) throw new Error('BAD_INPUT');
   const startFrame = Math.round(offsetSec * clipFps);
   if (startFrame >= clipFrames) throw new Error('OFFSET_PAST_END');
   const want = Math.round((durationTlFrames * clipFps) / tlFps);
   const srcFrames = Math.min(want, clipFrames - startFrame);
+  const placedTlFrames = Math.round((srcFrames * tlFps) / clipFps);
+  if (srcFrames < 1 || placedTlFrames < 1) throw new Error('EMPTY_RANGE');
   return {
     startFrame,
     endFrame: startFrame + srcFrames - (APPEND_END_INCLUSIVE ? 1 : 0),
     srcFrames,
-    placedTlFrames: Math.round((srcFrames * tlFps) / clipFps),
+    placedTlFrames,
     shortBySec: Math.round(((want - srcFrames) / clipFps) * 10) / 10,
   };
 }
