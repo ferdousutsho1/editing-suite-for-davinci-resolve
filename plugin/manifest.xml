@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BlackmagicDesign>
+    <Plugin>
+        <Id>com.editingsuite.resolve</Id>
+        <Name>Editing Suite</Name>
+        <Version>0.1.0</Version>
+        <Description>Editing Suite - tools for editors inside DaVinci Resolve</Description>
+        <FilePath>main.js</FilePath>
+    </Plugin>
+</BlackmagicDesign>
