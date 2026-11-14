@@ -1,0 +1,4 @@
+node_modules/
+plugin/WorkflowIntegration.node
+*.log
+.superpowers/
