@@ -2,31 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https://*.ytimg.com https://*.ggpht.com data:; style-src 'self'; script-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Editing Suite</title>
-  <style>
-    body { margin: 0; padding: 24px; background: #0f1012; color: #e6e6e6; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
-    h1 { font-size: 18px; font-weight: 600; margin: 0 0 16px; }
-    pre { background: #17181b; border: 1px solid #26282d; border-radius: 6px; padding: 16px; overflow: auto; }
-    button { background: #26282d; color: inherit; border: 1px solid #34373d; border-radius: 4px; padding: 6px 14px; cursor: pointer; }
-  </style>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="shell.css">
+  <link rel="stylesheet" href="apps/clip-grabber/view.css">
 </head>
 <body>
-  <h1>Editing Suite</h1>
-  <p><button id="refresh">Refresh</button></p>
-  <pre id="out">Loading...</pre>
-  <script>
-    async function refresh() {
-      const out = document.getElementById('out');
-      try {
-        out.textContent = JSON.stringify(await window.suite.resolve.context(), null, 2);
-      } catch (err) {
-        out.textContent = 'Error: ' + err;
-      }
-    }
-    document.getElementById('refresh').addEventListener('click', refresh);
-    refresh();
-  </script>
+  <script src="../apps/clip-grabber/url.js"></script>
+  <script src="apps/clip-grabber/format.js"></script>
+  <script src="shell.js"></script>
+  <script src="apps/clip-grabber/queue-view.js"></script>
+  <script src="apps/clip-grabber/settings-view.js"></script>
+  <script src="apps/clip-grabber/setup-view.js"></script>
+  <script src="apps/clip-grabber/view.js"></script>
 </body>
 </html>

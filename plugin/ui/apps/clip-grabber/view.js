@@ -1,0 +1,570 @@
+'use strict';
+
+// Clip Grabber main screen: URL field + paste chip, preview card (quality,
+// Start at, Save to), the live timeline status line and the two download
+// buttons. The queue/recent lists, settings sheet and setup card live in
+// queue-view.js, settings-view.js and setup-view.js. Registers the app.
+(function () {
+  var Shell = globalThis.Shell;
+  var F = globalThis.ClipGrabberFormat;
+  var U = globalThis.ClipGrabberUrl;
+  var CG = (globalThis.ClipGrabber = globalThis.ClipGrabber || {});
+  var h = Shell.h;
+  var POLL_MS = 1500;
+  var BAD_LINK = "That doesn't look like a video link.";
+
+  // Shared state for the app's parts: settings, Resolve context, job extras.
+  function createStore(suite) {
+    var state = { settings: null, ctx: null, jobExtras: new Map() };
+    var subs = [];
+    function set(patch) {
+      Object.assign(state, patch);
+      subs.slice().forEach(function (fn) {
+        try { fn(state, patch); } catch (err) { console.error(err); }
+      });
+    }
+    return {
+      state: state,
+      set: set,
+      subscribe: function (fn) {
+        subs.push(fn);
+        return function () { subs = subs.filter(function (f) { return f !== fn; }); };
+      },
+      refreshSettings: function () {
+        return suite.settings.get().then(function (s) { set({ settings: s }); return s; });
+      },
+      updateSettings: function (patch) {
+        return suite.settings.update(patch).then(function (s) { set({ settings: s }); return s; });
+      },
+      // The history entry for a finished file (history is keyed by path).
+      historyFor: function (filePath) {
+        var hist = (state.settings && state.settings.history) || [];
+        var p = String(filePath || '').toLowerCase();
+        return hist.find(function (e) { return e && e.path && String(e.path).toLowerCase() === p; }) || null;
+      },
+    };
+  }
+
+  function dirOf(p) {
+    return String(p).replace(/[\\/][^\\/]*$/, '');
+  }
+
+  function sameDir(a, b) {
+    var norm = function (s) { return String(s).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase(); };
+    return norm(a) === norm(b);
+  }
+
+  function mountMain(root, suite, store) {
+    var disposers = [];
+    var current = null; // last successful probe {meta, options, normalized}
+    var selected = null; // quality key
+    var busy = false;
+    var probeSeq = 0;
+    var clipboardUrl = null;
+    var ctxInFlight = false;
+    var dest = null;
+
+    // ---- Header ---------------------------------------------------------
+    var ctxDot = h('span', { class: 'ctx-dot', 'aria-hidden': 'true' });
+    var ctxProject = h('span', { class: 'ctx-name' });
+    var ctxSep = h('span', { class: 'ctx-sep', 'aria-hidden': 'true', text: '/' });
+    var ctxTimeline = h('span', { class: 'ctx-name' });
+    var header = h('header', { class: 'cg-header' },
+      h('div', { class: 'cg-heading' },
+        h('h1', { class: 'cg-title', text: 'Clip Grabber' }),
+        h('p', { class: 'cg-sub', text: 'Paste a link, pick a quality, drop it on your timeline.' })),
+      h('div', { class: 'ctx-chip', title: 'Current Resolve project and timeline' }, ctxDot, ctxProject, ctxSep, ctxTimeline));
+
+    // ---- URL field --------------------------------------------------------
+    var urlInput = h('input', {
+      id: 'cg-url',
+      class: 'url-input',
+      type: 'text',
+      placeholder: 'Paste a YouTube link',
+      autocomplete: 'off',
+      spellcheck: 'false',
+    });
+    var pasteChip = h('button', { class: 'paste-chip', type: 'button', hidden: true },
+      Shell.icon('clipboard', 13, 2), h('span', { text: 'Paste link from clipboard' }));
+    var urlRow = h('div', { class: 'url-field' },
+      h('label', { for: 'cg-url', class: 'visually-hidden', text: 'Video link' }),
+      Shell.icon('link', 16), urlInput, pasteChip);
+
+    // ---- Preview card -----------------------------------------------------
+    var card = h('section', { class: 'card', 'aria-label': 'Video preview', 'aria-busy': 'false' });
+
+    // ---- Status line + buttons ---------------------------------------------
+    var statusDot = h('span', { class: 'status-dot', 'aria-hidden': 'true' });
+    var statusText = h('span', { class: 'status-text' });
+    var statusLine = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' }, statusDot, statusText);
+    var btnDownload = h('button', { class: 'btn', type: 'button', text: 'Download', disabled: true,
+      title: 'Save the file only' });
+    var btnImport = h('button', { class: 'btn btn--primary', type: 'button', disabled: true },
+      Shell.icon('download', 15, 2.2), h('span', { text: 'Download & Import' }));
+    var actionRow = h('div', { class: 'action-row' }, statusLine, h('div', { class: 'action-btns' }, btnDownload, btnImport));
+
+    var queueView = CG.createQueueView(suite, store, {
+      offsetFor: function (videoId) {
+        if (!current || (current.normalized.videoId || current.meta.id) !== videoId) return 0;
+        var o = readOffset();
+        return typeof o === 'number' ? o : 0;
+      },
+    });
+    disposers.push(queueView.dispose);
+
+    root.appendChild(h('div', { class: 'cg' }, header, urlRow, card, actionRow, queueView.queueEl, queueView.recentEl));
+
+    // Card parts, rebuilt for each probe.
+    var startInput = null;
+    var startError = null;
+    var destText = null;
+    var destReset = null;
+    var destReveal = null;
+    var radios = [];
+
+    function setCard(kind, data) {
+      Shell.clear(card);
+      card.className = 'card card--' + kind;
+      card.setAttribute('aria-busy', kind === 'loading' ? 'true' : 'false');
+      startInput = startError = destText = destReset = destReveal = null;
+      radios = [];
+      if (kind === 'empty') {
+        card.appendChild(h('div', { class: 'card-empty' },
+          h('span', { class: 'card-empty-icon' }, Shell.icon('film', 22, 1.5)),
+          h('span', { text: 'Paste a video link above to see its preview, qualities and where it will be saved.' })));
+      } else if (kind === 'loading') {
+        card.appendChild(h('div', { class: 'thumb skeleton' }));
+        card.appendChild(h('div', { class: 'card-main' },
+          h('span', { class: 'sk-line sk-line--title skeleton' }),
+          h('span', { class: 'sk-line sk-line--meta skeleton' }),
+          h('span', { class: 'sk-line sk-line--pills skeleton' }),
+          h('span', { class: 'visually-hidden', text: 'Loading video details…' })));
+      } else if (kind === 'error') {
+        renderError(data.message);
+      } else if (kind === 'ready') {
+        renderReady(data);
+      }
+      updateButtons();
+    }
+
+    function renderError(message) {
+      var children = [
+        h('span', { class: 'card-error-icon' }, Shell.icon('alert', 16, 2.2)),
+        h('div', { class: 'card-error-text' },
+          h('strong', { text: "Couldn't read that link" }),
+          h('span', { text: message })),
+      ];
+      if (F.suggestsUpdate(message)) {
+        var upd = h('button', { class: 'btn btn--md', type: 'button', text: 'Update yt-dlp' });
+        upd.addEventListener('click', function () {
+          upd.disabled = true;
+          upd.textContent = 'Updating…';
+          suite.tools.updateYtDlp().then(function () {
+            Shell.toast('yt-dlp updated — trying again', { kind: 'success' });
+            probe(urlInput.value, true);
+          }, function (err) {
+            upd.disabled = false;
+            upd.textContent = 'Update yt-dlp';
+            Shell.toast('Update failed: ' + Shell.errorText(err), { kind: 'error' });
+          });
+        });
+        children.push(upd);
+      }
+      card.appendChild(h('div', { class: 'card-error', role: 'alert' }, children));
+    }
+
+    function thumbFor(meta) {
+      var box = h('div', { class: 'thumb' }, h('span', { class: 'thumb-icon' }, Shell.icon('film', 34, 1.5)));
+      if (meta.thumbnail && /^https:\/\//.test(meta.thumbnail)) {
+        var img = h('img', { alt: '', src: meta.thumbnail, referrerpolicy: 'no-referrer', draggable: 'false' });
+        img.addEventListener('error', function () { img.remove(); });
+        box.appendChild(img);
+      }
+      var d = F.clock(meta.duration);
+      if (d) box.appendChild(h('span', { class: 'thumb-badge', text: d }));
+      return box;
+    }
+
+    function renderReady(res) {
+      var meta = res.meta;
+      var settings = store.state.settings || {};
+      var dur = F.clock(meta.duration);
+      var sub = [meta.channel, dur].filter(Boolean).join(' · ');
+
+      // Quality: the saved default if available, else Best, else the first available.
+      var avail = res.options.filter(function (o) { return o.available; });
+      var pref = res.options.find(function (o) { return o.available && String(o.key) === String(settings.quality); });
+      selected = pref ? pref.key : avail.length ? (avail.find(function (o) { return o.key === 'best'; }) || avail[0]).key : null;
+
+      var group = h('div', { class: 'q-group', role: 'radiogroup', 'aria-labelledby': 'cg-qlabel' });
+      res.options.forEach(function (o) {
+        var btn = h('button', {
+          class: 'q-pill',
+          type: 'button',
+          role: 'radio',
+          'aria-checked': 'false',
+          disabled: !o.available,
+          title: !o.available ? 'Not available for this video' : o.converts ? 'Needs converting from VP9 — takes longer' : null,
+        }, h('span', { text: o.label }), o.converts ? h('span', { class: 'q-tag', text: 'converts' }) : null);
+        btn.addEventListener('click', function () { pick(o.key, false); });
+        btn.addEventListener('keydown', onRadioKey);
+        btn._key = o.key;
+        radios.push(btn);
+        group.appendChild(btn);
+      });
+      if (!avail.length) group.appendChild(h('span', { class: 'hint', text: 'No downloadable quality found for this video.' }));
+
+      startInput = h('input', {
+        id: 'cg-start',
+        class: 'field start-input',
+        type: 'text',
+        inputmode: 'numeric',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        placeholder: '0:00',
+        'aria-describedby': 'cg-start-err',
+        value: res.normalized.startSec != null ? F.clock(res.normalized.startSec) : '',
+      });
+      startInput.addEventListener('input', updateButtons);
+      startInput.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !btnImport.disabled) grab(true); });
+      startError = h('span', { id: 'cg-start-err', class: 'field-error', 'aria-live': 'polite' });
+
+      destText = h('span', { class: 'dest-path' });
+      var change = h('button', { class: 'btn btn--sm', type: 'button', text: 'Change',
+        title: 'Choose a folder for this project' });
+      change.addEventListener('click', changeFolder);
+      destReveal = h('button', { class: 'icon-btn icon-btn--sm', type: 'button', 'aria-label': 'Reveal folder' },
+        Shell.icon('external', 14));
+      destReveal.addEventListener('click', revealFolder);
+      destReset = h('button', { class: 'link-btn', type: 'button', text: 'Reset', hidden: true,
+        title: "Use this project's default folder again" });
+      destReset.addEventListener('click', resetFolder);
+
+      card.appendChild(thumbFor(meta));
+      card.appendChild(h('div', { class: 'card-main' },
+        h('div', { class: 'card-titles' },
+          h('h2', { class: 'card-title', text: meta.title || res.normalized.url }),
+          sub ? h('p', { class: 'card-meta', text: sub }) : null),
+        h('div', { class: 'stack' }, h('span', { id: 'cg-qlabel', class: 'field-label', text: 'Quality' }), group),
+        h('div', { class: 'card-row' },
+          h('div', { class: 'stack' },
+            h('label', { for: 'cg-start', class: 'field-label', text: 'Start at' }), startInput),
+          h('div', { class: 'stack stack--grow' },
+            h('div', { class: 'label-row' }, h('span', { id: 'cg-destlabel', class: 'field-label', text: 'Save to' }), destReset),
+            h('div', { class: 'dest-box', role: 'group', 'aria-labelledby': 'cg-destlabel' },
+              Shell.icon('folder', 14), destText, change, destReveal))),
+        startError));
+      syncRadios();
+      renderDest();
+    }
+
+    // ---- Quality radios -------------------------------------------------
+    function syncRadios() {
+      radios.forEach(function (b) {
+        var on = b._key === selected;
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+        b.tabIndex = on ? 0 : -1;
+      });
+      if (!radios.some(function (b) { return b.tabIndex === 0; })) {
+        var first = radios.find(function (b) { return !b.disabled; });
+        if (first) first.tabIndex = 0;
+      }
+    }
+
+    function pick(key, focus) {
+      if (key === selected) return;
+      selected = key;
+      syncRadios();
+      if (focus) radios.forEach(function (b) { if (b._key === key) b.focus(); });
+      updateButtons();
+      store.updateSettings({ quality: key }).catch(function (err) {
+        Shell.toast("Couldn't save the quality: " + Shell.errorText(err), { kind: 'error' });
+      });
+    }
+
+    function onRadioKey(e) {
+      var dir = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!dir && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      var enabled = radios.filter(function (b) { return !b.disabled; });
+      if (!enabled.length) return;
+      var i = enabled.indexOf(e.currentTarget);
+      var next = e.key === 'Home' ? enabled[0] : e.key === 'End' ? enabled[enabled.length - 1]
+        : enabled[(i + dir + enabled.length) % enabled.length];
+      pick(next._key, true);
+    }
+
+    // ---- Start at -------------------------------------------------------
+    // A number of seconds, or {error}.
+    function readOffset() {
+      if (!startInput) return 0;
+      var text = startInput.value.trim();
+      if (!text) return 0;
+      var s = U.parseTimeInput(text);
+      if (s === null) return { error: 'Use a time like 1:30, 90 or 1m30s.' };
+      var dur = current && current.meta.duration;
+      if (typeof dur === 'number' && dur > 0 && s >= dur) return { error: 'That is past the end of the video (' + F.clock(dur) + ').' };
+      return s;
+    }
+
+    function updateButtons() {
+      var offset = readOffset();
+      var bad = typeof offset !== 'number';
+      if (startInput) {
+        startInput.setAttribute('aria-invalid', bad ? 'true' : 'false');
+        startError.textContent = bad ? offset.error : '';
+      }
+      var ok = !!current && card.classList.contains('card--ready') && selected != null && !bad && !busy;
+      btnDownload.disabled = !ok;
+      btnImport.disabled = !ok;
+    }
+
+    // ---- Save to ----------------------------------------------------------
+    function computeDest() {
+      var s = store.state.settings;
+      var ctx = store.state.ctx || {};
+      if (!s) return null;
+      var project = ctx.projectName;
+      return F.destinationFor({
+        projectName: project,
+        projectMediaLocation: ctx.projectMediaLocation,
+        override: project != null ? s.projectFolders && s.projectFolders[project] : undefined,
+        globalRoot: s.globalRoot,
+        binName: s.binName,
+      });
+    }
+
+    // Newest downloaded file inside the folder (reveal only accepts known files).
+    function fileInDest() {
+      var hist = (store.state.settings && store.state.settings.history) || [];
+      var e = dest && hist.find(function (x) { return x && x.path && sameDir(dirOf(x.path), dest); });
+      return e ? e.path : null;
+    }
+
+    function renderDest() {
+      dest = computeDest();
+      if (!destText) return;
+      destText.textContent = dest || '…';
+      destText.title = dest || '';
+      var s = store.state.settings;
+      var project = store.state.ctx && store.state.ctx.projectName;
+      destReset.hidden = !(s && project != null && s.projectFolders && s.projectFolders[project]);
+      var file = fileInDest();
+      destReveal.disabled = !file;
+      destReveal.title = file ? 'Show in File Explorer' : 'Nothing saved in this folder yet';
+    }
+
+    function changeFolder() {
+      suite.settings.pickFolder().then(function (folder) {
+        if (!folder) return null;
+        return suite.settings.setProjectFolder(folder).then(function () { return store.refreshSettings(); });
+      }).catch(function (err) {
+        var m = Shell.errorText(err);
+        Shell.toast(/no project/i.test(m) ? 'Open a project in Resolve to choose its folder.' : "Couldn't change the folder: " + m, { kind: 'error' });
+      });
+    }
+
+    function resetFolder() {
+      suite.settings.setProjectFolder(null).then(function () { return store.refreshSettings(); }).catch(function (err) {
+        Shell.toast("Couldn't reset the folder: " + Shell.errorText(err), { kind: 'error' });
+      });
+    }
+
+    function revealFolder() {
+      var file = fileInDest();
+      if (!file) return;
+      suite.shell.reveal(file).catch(function (err) {
+        Shell.toast("Couldn't show the folder: " + Shell.errorText(err), { kind: 'error' });
+      });
+    }
+
+    // ---- Probe ----------------------------------------------------------
+    function probe(raw, force) {
+      var text = String(raw || '').trim();
+      if (!text) {
+        probeSeq++;
+        current = null;
+        setCard('empty');
+        return;
+      }
+      var n = U.normalizeUrl(text);
+      if (!n) {
+        probeSeq++;
+        current = null;
+        setCard('error', { message: BAD_LINK });
+        return;
+      }
+      if (!force && current && current.normalized.url === n.url && card.classList.contains('card--ready')) {
+        // Same video: only the start time may have changed.
+        if (n.startSec != null && startInput) { startInput.value = F.clock(n.startSec); updateButtons(); }
+        return;
+      }
+      var seq = ++probeSeq;
+      current = null;
+      setCard('loading');
+      suite.grabber.probe(text).then(function (res) {
+        if (seq !== probeSeq) return;
+        current = res;
+        setCard('ready', res);
+      }, function (err) {
+        if (seq !== probeSeq) return;
+        setCard('error', { message: Shell.errorText(err) });
+      });
+      if (clipboardUrl === n.url) hideChip();
+    }
+
+    urlInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); probe(urlInput.value, true); }
+    });
+    urlInput.addEventListener('paste', function () {
+      setTimeout(function () { probe(urlInput.value, false); }, 0);
+    });
+    urlInput.addEventListener('input', function () {
+      if (!urlInput.value.trim() && current) probe('', false);
+    });
+
+    // ---- Clipboard chip -------------------------------------------------
+    function hideChip() {
+      pasteChip.hidden = true;
+      clipboardUrl = null;
+    }
+
+    function checkClipboard() {
+      var s = store.state.settings;
+      if (!s || !s.watchClipboard) { hideChip(); return; }
+      suite.clipboard.read().then(function (url) {
+        var typed = U.normalizeUrl(urlInput.value);
+        var currentUrl = current ? current.normalized.url : typed ? typed.url : null;
+        if (url && url !== currentUrl) {
+          clipboardUrl = url;
+          pasteChip.hidden = false;
+          pasteChip.title = url;
+        } else {
+          hideChip();
+        }
+      }).catch(function () { hideChip(); });
+    }
+
+    pasteChip.addEventListener('click', function () {
+      var url = clipboardUrl;
+      hideChip();
+      if (!url) return;
+      urlInput.value = url;
+      urlInput.focus();
+      probe(url, false);
+    });
+
+    // ---- Resolve context ------------------------------------------------
+    function renderCtx(ctx) {
+      var st = F.statusFor(ctx);
+      statusLine.className = 'status status--' + st.kind;
+      if (statusText.textContent !== st.text) statusText.textContent = st.text;
+      var connected = ctx && ctx.connected && ctx.projectName != null;
+      ctxDot.className = 'ctx-dot' + (connected ? ' is-ok' : ' is-off');
+      ctxProject.textContent = connected ? ctx.projectName : ctx && ctx.connected ? 'No project open' : 'Resolve not connected';
+      ctxSep.hidden = !connected;
+      ctxTimeline.hidden = !connected;
+      ctxTimeline.textContent = connected ? (ctx.timeline ? ctx.timeline.name : 'No timeline') : '';
+    }
+
+    function refreshCtx() {
+      if (ctxInFlight) return;
+      ctxInFlight = true;
+      suite.resolve.context().then(function (ctx) {
+        store.set({ ctx: ctx });
+      }, function (err) {
+        console.error('resolve.context failed', err);
+        store.set({ ctx: { connected: false } });
+      }).then(function () { ctxInFlight = false; });
+    }
+
+    disposers.push(store.subscribe(function (state, patch) {
+      if ('ctx' in patch) renderCtx(state.ctx);
+      if ('ctx' in patch || 'settings' in patch) renderDest();
+    }));
+
+    var timer = setInterval(function () { if (document.hasFocus()) refreshCtx(); }, POLL_MS);
+    disposers.push(function () { clearInterval(timer); });
+    function onFocus() { refreshCtx(); checkClipboard(); }
+    window.addEventListener('focus', onFocus);
+    disposers.push(function () { window.removeEventListener('focus', onFocus); });
+
+    // ---- Download -------------------------------------------------------
+    function grab(importToResolve) {
+      var offset = readOffset();
+      if (!current || selected == null || typeof offset !== 'number' || busy) return;
+      var res = current;
+      var opt = res.options.find(function (o) { return o.key === selected; });
+      busy = true;
+      updateButtons();
+      suite.grabber.enqueue({ url: res.normalized.url, quality: selected, offsetSec: offset, importToResolve: importToResolve })
+        .then(function (id) {
+          store.state.jobExtras.set(id, {
+            videoId: res.normalized.videoId || res.meta.id,
+            qualityLabel: opt ? opt.label : String(selected),
+            offsetSec: offset,
+          });
+          queueView.render();
+        }, function (err) {
+          Shell.toast("Couldn't start the download: " + Shell.errorText(err), { kind: 'error' });
+        })
+        .then(function () { busy = false; updateButtons(); });
+    }
+    btnDownload.addEventListener('click', function () { grab(false); });
+    btnImport.addEventListener('click', function () { grab(true); });
+
+    // ---- Start ----------------------------------------------------------
+    setCard('empty');
+    renderCtx(null);
+    statusText.textContent = 'Checking Resolve…';
+    refreshCtx();
+    checkClipboard();
+    urlInput.focus();
+
+    return function unmount() {
+      probeSeq++;
+      disposers.forEach(function (d) { try { d(); } catch (err) { console.error(err); } });
+    };
+  }
+
+  var activeStore = null;
+
+  function mount(el, suite) {
+    var store = createStore(suite);
+    activeStore = store;
+    var unmountInner = null;
+    var disposed = false;
+
+    function showMain() {
+      Shell.clear(el);
+      unmountInner = mountMain(el, suite, store);
+    }
+
+    Promise.all([store.refreshSettings(), suite.tools.status()]).then(function (r) {
+      if (disposed) return;
+      var tools = r[1] || {};
+      if (tools.ytdlp && tools.ffmpeg) showMain();
+      else unmountInner = CG.mountSetup(el, suite, tools, function () { if (!disposed) showMain(); });
+    }, function (err) {
+      if (disposed) return;
+      Shell.clear(el);
+      el.appendChild(h('p', { class: 'shell-error', text: 'Clip Grabber could not start: ' + Shell.errorText(err) }));
+    });
+
+    return function () {
+      disposed = true;
+      if (typeof unmountInner === 'function') unmountInner();
+      if (activeStore === store) activeStore = null;
+    };
+  }
+
+  Shell.registerApp({
+    id: 'clip-grabber',
+    name: 'Clip Grabber',
+    icon: 'grab',
+    mount: mount,
+    settings: function (el, suite) {
+      return CG.mountSettings(el, suite, activeStore || createStore(suite));
+    },
+  });
+})();
