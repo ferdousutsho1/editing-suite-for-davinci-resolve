@@ -1,0 +1,145 @@
+'use strict';
+
+const { EventEmitter } = require('events');
+
+const PROGRESS_THROTTLE_MS = 200;
+const KEEP_FINISHED = 50;
+const PHASE_STATUS = { downloading: 'downloading', converting: 'converting', importing: 'importing' };
+const FINISHED = new Set(['done', 'error', 'cancelled']);
+
+// Runs jobs strictly one at a time, in the order they were added.
+// runJob(job, {signal, onProgress}) -> Promise<result>. A rejection whose
+// message is CANCELLED marks the job cancelled; any other rejection is an error.
+// `now` is injectable so the progress throttle can be tested without timers.
+function createQueue(runJob, { now = Date.now } = {}) {
+  const emitter = new EventEmitter();
+  const records = []; // in add order; each {job, state, controller, lastProgressEmit}
+  const idleWaiters = [];
+  let counter = 0;
+  let running = null;
+
+  function list() {
+    return records.map((r) => Object.assign({}, r.state));
+  }
+
+  function emitUpdate() {
+    emitter.emit('update', list());
+  }
+
+  function trimFinished() {
+    let finished = records.filter((r) => FINISHED.has(r.state.status));
+    while (finished.length > KEEP_FINISHED) {
+      records.splice(records.indexOf(finished[0]), 1);
+      finished = finished.slice(1);
+    }
+  }
+
+  function checkIdle() {
+    if (running || records.some((r) => r.state.status === 'queued')) return;
+    while (idleWaiters.length) idleWaiters.shift()();
+  }
+
+  function finish(rec, patch) {
+    Object.assign(rec.state, patch);
+    trimFinished();
+    emitUpdate();
+  }
+
+  function pump() {
+    if (running) return;
+    const rec = records.find((r) => r.state.status === 'queued');
+    if (!rec) { checkIdle(); return; }
+    running = rec;
+    rec.state.status = 'downloading';
+    emitUpdate();
+
+    const onProgress = (p) => {
+      if (running !== rec || !p) return;
+      const status = PHASE_STATUS[p.phase] || rec.state.status;
+      const changed = status !== rec.state.status;
+      rec.state.status = status;
+      rec.state.percent = p.percent == null ? null : p.percent;
+      rec.state.speedBps = p.speedBps == null ? null : p.speedBps;
+      rec.state.etaSec = p.etaSec == null ? null : p.etaSec;
+      if (changed) {
+        emitUpdate();
+        return;
+      }
+      const t = now();
+      if (t - rec.lastProgressEmit >= PROGRESS_THROTTLE_MS) {
+        rec.lastProgressEmit = t;
+        emitUpdate();
+      }
+    };
+
+    let p;
+    try {
+      p = Promise.resolve(runJob(Object.assign({}, rec.job, { id: rec.state.id }), { signal: rec.controller.signal, onProgress }));
+    } catch (err) {
+      p = Promise.reject(err);
+    }
+    p.then(
+      (result) => finish(rec, { status: 'done', result, message: null }),
+      (err) => {
+        const message = err && err.message != null ? err.message : String(err);
+        if (message === 'CANCELLED') finish(rec, { status: 'cancelled', message: null });
+        else finish(rec, { status: 'error', message });
+      },
+    ).then(() => {
+      running = null;
+      pump();
+    });
+  }
+
+  function cancel(id) {
+    const rec = records.find((r) => r.state.id === id);
+    if (!rec) return;
+    if (rec.state.status === 'queued') {
+      finish(rec, { status: 'cancelled' });
+      checkIdle();
+    } else if (rec === running) {
+      // Status flips to 'cancelled' when runJob rejects with CANCELLED.
+      rec.controller.abort();
+    }
+  }
+
+  function cancelAll() {
+    records.slice().forEach((r) => cancel(r.state.id));
+  }
+
+  function add(job) {
+    const id = String(++counter);
+    records.push({
+      job,
+      controller: new AbortController(),
+      lastProgressEmit: -Infinity,
+      state: {
+        id,
+        title: job.title == null ? null : job.title,
+        thumbnail: job.thumbnail == null ? null : job.thumbnail,
+        status: 'queued',
+        percent: null,
+        speedBps: null,
+        etaSec: null,
+        message: null,
+        result: null,
+      },
+    });
+    emitUpdate();
+    pump();
+    return id;
+  }
+
+  function activeCount() {
+    return records.filter((r) => !FINISHED.has(r.state.status)).length;
+  }
+
+  function whenIdle() {
+    if (!running && !records.some((r) => r.state.status === 'queued')) return Promise.resolve();
+    return new Promise((resolve) => idleWaiters.push(resolve));
+  }
+
+  return Object.assign(emitter, { add, cancel, cancelAll, activeCount, list, whenIdle });
+}
+
+module.exports = { createQueue };
