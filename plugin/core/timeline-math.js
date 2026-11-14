@@ -21,8 +21,6 @@ function markRange(markInOut) {
   return { in: v.in, out: v.out, durationFrames: v.out - v.in + (MARK_OUT_INCLUSIVE ? 1 : 0) };
 }
 
-const FLOOR_EPSILON = 1e-6;
-
 const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
 
 // Which part of the source clip fills the marked range, in source-clip frames.
@@ -33,12 +31,14 @@ function sourceRange({ offsetSec, durationTlFrames, tlFps, clipFps, clipFrames }
   if (!Number.isFinite(clipFrames) || clipFrames < 1) throw new Error('BAD_INPUT');
   const startFrame = Math.round(offsetSec * clipFps);
   if (startFrame >= clipFrames) throw new Error('OFFSET_PAST_END');
-  // Floor, not round: the placed clip must never run past the Out mark. The
-  // small epsilon keeps exact ratios (48 frames at 23.976 -> 60 at 29.97)
-  // from losing a frame to floating point.
-  const want = Math.floor((durationTlFrames * clipFps) / tlFps + FLOOR_EPSILON);
+  // Largest source-frame count whose rounded placed length does not exceed the
+  // mark. Rounding first fills near-equal rates exactly (120 tl frames of
+  // 23.976 on a 24 fps timeline -> 120, not floor(119.88) = 119); the loop then
+  // backs off any count that would still round past the Out mark.
+  let want = Math.round((durationTlFrames * clipFps) / tlFps);
+  while (want > 0 && Math.round((want * tlFps) / clipFps) > durationTlFrames) want--;
   const srcFrames = Math.min(want, clipFrames - startFrame);
-  // srcFrames covers at most durationTlFrames, so this rounds to <= it.
+  // want never rounds past durationTlFrames; the min() only guards the clip-end clamp.
   const placedTlFrames = Math.min(durationTlFrames, Math.round((srcFrames * tlFps) / clipFps));
   if (srcFrames < 1 || placedTlFrames < 1) throw new Error('EMPTY_RANGE');
   return {

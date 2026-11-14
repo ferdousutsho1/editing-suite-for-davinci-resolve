@@ -119,22 +119,67 @@ test('sourceRange: invalid non-fps inputs throw BAD_INPUT', () => {
 // ---- one-frame overshoot (final review minor #16)
 
 test('sourceRange: 25 fps timeline / 24 fps source never places past the marked range', () => {
-  for (const durationTlFrames of [2, 13, 24, 25, 26, 49, 120, 125, 1001]) {
+  // Resolve places by source frames and rounds, so placed timeline length is the contract.
+  for (const durationTlFrames of [1, 2, 13, 24, 25, 26, 49, 120, 125, 1001]) {
     const r = sourceRange({ offsetSec: 0, durationTlFrames, tlFps: 25, clipFps: 24, clipFrames: 100000 });
     assert.ok(r.placedTlFrames <= durationTlFrames, `${durationTlFrames}: placed ${r.placedTlFrames}`);
-    assert.ok((r.srcFrames * 25) / 24 <= durationTlFrames + 1e-9, `${durationTlFrames}: source covers ${(r.srcFrames * 25) / 24}`);
+    assert.ok(r.placedTlFrames >= durationTlFrames - Math.ceil(25 / 24), `${durationTlFrames}: placed ${r.placedTlFrames}`);
   }
-  // A 1-frame range cannot hold one whole 24 fps frame (1.04 timeline frames): EMPTY_RANGE, not an overshoot.
-  assert.throws(() => sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: 25, clipFps: 24, clipFrames: 100000 }), /EMPTY_RANGE/);
-  // 120 tl frames at 25 = 4.8 s = 115.2 source frames: 115, not 116 (116 would run 0.33 frames past Out).
+  // One source frame (1.04 timeline frames) now fills a 1-frame range exactly.
+  const one = sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: 25, clipFps: 24, clipFrames: 100000 });
+  assert.equal(one.srcFrames, 1);
+  assert.equal(one.placedTlFrames, 1);
+  // 120 tl frames at 25 = 4.8 s = 115.2 source frames: 115 places 120.
   assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 25, clipFps: 24, clipFrames: 100000 }).srcFrames, 115);
 });
 
-test('sourceRange: exact ratios are not floored down by floating point', () => {
+test('sourceRange: exact ratios are not lost to floating point; srcFrames fits the R22 definition', () => {
   assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 48, tlFps: 23.976, clipFps: 29.97, clipFrames: 3000 }).srcFrames, 60);
   assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 3000 }).srcFrames, 150);
   for (const d of [1, 7, 100, 1000, 12345]) {
     assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps: 29.97, clipFps: 29.97, clipFrames: 1e6 }).srcFrames, d);
-    assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps: 23.976, clipFps: 59.94, clipFrames: 1e6 }).srcFrames, d * 2.5 | 0);
+    const tl = 23.976, clip = 59.94;
+    const src = sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps: tl, clipFps: clip, clipFrames: 1e6 }).srcFrames;
+    assert.ok(Math.round((src * tl) / clip) <= d, `${d}: ${src} frames place past the mark`);
+    assert.ok(Math.abs(src - (d * clip) / tl) <= 0.5 + 1e-6, `${d}: ${src} is not the nearest count`);
+  }
+  // tl 23.976 / clip 59.94 at d=1: 3 source frames place 1, 4 would place 2.
+  const tl = 23.976, clip = 59.94;
+  const src = sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: tl, clipFps: clip, clipFrames: 1e6 }).srcFrames;
+  assert.equal(src, 3);
+  assert.ok(Math.round((src * tl) / clip) <= 1);
+  assert.ok(Math.round(((src + 1) * tl) / clip) > 1);
+});
+
+// ---- R22: near-equal frame rates fill the mark exactly, still without overshoot
+
+test('sourceRange: 23.976 clip on a 24 fps timeline fills a 120-frame mark exactly', () => {
+  const r = sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 24, clipFps: 23.976, clipFrames: 100000 });
+  assert.equal(r.srcFrames, 120);
+  assert.equal(r.placedTlFrames, 120);
+});
+
+test('sourceRange: 29.97 clip on a 30 fps timeline fills a 300-frame mark exactly', () => {
+  const r = sourceRange({ offsetSec: 0, durationTlFrames: 300, tlFps: 30, clipFps: 29.97, clipFrames: 100000 });
+  assert.equal(r.placedTlFrames, 300);
+});
+
+test('sourceRange: sweep over common frame-rate pairings never overshoots and falls short by less than one source frame', () => {
+  const rates = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+  for (const tlFps of rates) {
+    for (const clipFps of rates) {
+      for (const durationTlFrames of [1, 2, 13, 120, 1000]) {
+        const label = `tl ${tlFps} / clip ${clipFps} / ${durationTlFrames} frames`;
+        let r;
+        try {
+          r = sourceRange({ offsetSec: 0, durationTlFrames, tlFps, clipFps, clipFrames: 1e6 });
+        } catch (e) {
+          assert.equal(e.message, 'EMPTY_RANGE', `${label}: unexpected error ${e.message}`);
+          continue;
+        }
+        assert.ok(r.placedTlFrames <= durationTlFrames, `${label}: placed ${r.placedTlFrames}`);
+        assert.ok(r.placedTlFrames >= durationTlFrames - Math.ceil(tlFps / clipFps), `${label}: placed ${r.placedTlFrames}`);
+      }
+    }
   }
 });
