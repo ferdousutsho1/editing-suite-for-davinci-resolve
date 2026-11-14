@@ -81,7 +81,11 @@ function createSettings(dir, defaults) {
       return clone(state);
     },
     addHistory(entry) {
-      state = normalize(Object.assign({}, state, { history: [clone(entry)].concat(state.history) }));
+      // A re-import of the same file moves to the top instead of duplicating.
+      const same = (h) => h && h.videoId === entry.videoId && h.height === entry.height
+        && String(h.path).toLowerCase() === String(entry.path).toLowerCase();
+      const rest = state.history.filter((h) => !same(h));
+      state = normalize(Object.assign({}, state, { history: [clone(entry)].concat(rest) }));
       save();
       return clone(state);
     },

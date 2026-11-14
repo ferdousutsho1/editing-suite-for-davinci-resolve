@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const { EventEmitter } = require('events');
 
 const PROGRESS_THROTTLE_MS = 200;
@@ -15,15 +16,20 @@ function createQueue(runJob, { now = Date.now } = {}) {
   const emitter = new EventEmitter();
   const records = []; // in add order; each {job, state, controller, lastProgressEmit}
   const idleWaiters = [];
-  let counter = 0;
   let running = null;
 
   function list() {
     return records.map((r) => Object.assign({}, r.state));
   }
 
+  // A listener that throws (e.g. an IPC send to a destroyed window) must not
+  // stop the queue from advancing.
   function emitUpdate() {
-    emitter.emit('update', list());
+    try {
+      emitter.emit('update', list());
+    } catch (err) {
+      console.error('queue update listener failed:', err);
+    }
   }
 
   function trimFinished() {
@@ -41,6 +47,7 @@ function createQueue(runJob, { now = Date.now } = {}) {
 
   function finish(rec, patch) {
     Object.assign(rec.state, patch);
+    rec.job = null; // do not retain the (large) job/info for finished entries
     trimFinished();
     emitUpdate();
   }
@@ -78,17 +85,22 @@ function createQueue(runJob, { now = Date.now } = {}) {
     } catch (err) {
       p = Promise.reject(err);
     }
+    const settle = (patch) => {
+      try {
+        finish(rec, patch);
+      } finally {
+        running = null;
+        pump();
+      }
+    };
     p.then(
-      (result) => finish(rec, { status: 'done', result, message: null }),
+      (result) => settle({ status: 'done', result, message: null }),
       (err) => {
         const message = err && err.message != null ? err.message : String(err);
-        if (message === 'CANCELLED') finish(rec, { status: 'cancelled', message: null });
-        else finish(rec, { status: 'error', message });
+        if (message === 'CANCELLED') settle({ status: 'cancelled', message: null });
+        else settle({ status: 'error', message });
       },
-    ).then(() => {
-      running = null;
-      pump();
-    });
+    );
   }
 
   function cancel(id) {
@@ -108,7 +120,7 @@ function createQueue(runJob, { now = Date.now } = {}) {
   }
 
   function add(job) {
-    const id = String(++counter);
+    const id = crypto.randomUUID();
     records.push({
       job,
       controller: new AbortController(),

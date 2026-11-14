@@ -30,6 +30,7 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
     } catch (err) {
       // YouTube refusals are often transient (a stale signature); try once more.
       if (err && typeof err.message === 'string' && err.message.startsWith(REFUSED_PREFIX)) {
+        throwIfAborted(opts.signal);
         return ytdlp.download(args, tools, opts);
       }
       throw err;
@@ -97,6 +98,7 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
       emit({ phase: 'importing' });
       const item = await bridge.importFile(filePath, { binName: state.binName, comment: job.url });
       if (job.snapshot && job.snapshot.marks) {
+        throwIfAborted(signal);
         placed = await bridge.placeClip(item, job.snapshot, {
           bringAudio: state.bringAudio,
           offsetSec: job.offsetSec,

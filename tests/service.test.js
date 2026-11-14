@@ -281,3 +281,22 @@ test('an already-aborted signal throws CANCELLED before any work', async () => {
   await assert.rejects(() => service.runJob(makeJob(), { signal: ac.signal }), /CANCELLED/);
   assert.equal(calls.download.length, 0);
 });
+
+test('abort during importFile: CANCELLED and placeClip is not called', async () => {
+  const ac = new AbortController();
+  const { service, calls } = setup({
+    importImpl: async (p) => { ac.abort(); return { item: p }; },
+  });
+  await assert.rejects(() => service.runJob(makeJob(), { signal: ac.signal }), /CANCELLED/);
+  assert.equal(calls.importFile.length, 1);
+  assert.equal(calls.placeClip.length, 0);
+});
+
+test('abort during a refused download: no R11 retry, CANCELLED', async () => {
+  const ac = new AbortController();
+  const { service, calls } = setup({
+    downloadImpl: async () => { ac.abort(); throw new Error(REFUSED); },
+  });
+  await assert.rejects(() => service.runJob(makeJob(), { signal: ac.signal }), /CANCELLED/);
+  assert.equal(calls.download.length, 1);
+});

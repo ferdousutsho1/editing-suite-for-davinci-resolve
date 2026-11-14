@@ -93,3 +93,22 @@ test('history keeps newest 200, newest first', () => withDir((dir) => {
   assert.equal(h[0].videoId, 'v204');
   assert.equal(h[199].videoId, 'v5');
 }));
+
+test('addHistory moves a re-imported item to the top instead of duplicating it', () => withDir((dir) => {
+  const s = createSettings(dir, defaults);
+  const a = Object.assign(entry(1), { height: 1080, path: 'D:\Media\a.mp4' });
+  const b = Object.assign(entry(2), { height: 1080, path: 'D:\Media\b.mp4' });
+  s.addHistory(a);
+  s.addHistory(b);
+  // Same videoId, height and path (case-insensitive): replaces the old entry.
+  s.addHistory(Object.assign({}, a, { path: 'd:\media\A.MP4', at: 'later' }));
+  const h = createSettings(dir, defaults).get().history;
+  assert.equal(h.length, 2);
+  assert.equal(h[0].videoId, 'v1');
+  assert.equal(h[0].at, 'later');
+  assert.equal(h[1].videoId, 'v2');
+  // A different height or path is a different item.
+  s.addHistory(Object.assign({}, a, { height: 720 }));
+  s.addHistory(Object.assign({}, a, { path: 'D:\Other\a.mp4' }));
+  assert.equal(s.get().history.length, 4);
+}));

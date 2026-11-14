@@ -230,3 +230,20 @@ test('list() returns copies, not live state', () => {
   q.list()[0].status = 'hacked';
   assert.equal(byId(q, a).status, 'downloading');
 });
+
+test('a throwing update listener does not wedge the queue', async () => {
+  const origError = console.error;
+  console.error = () => {};
+  try {
+    const q = createQueue(async () => ({ ok: true }));
+    q.on('update', () => { throw new Error('window destroyed'); });
+    const a = q.add(job());
+    const b = q.add(job());
+    await q.whenIdle();
+    assert.equal(byId(q, a).status, 'done');
+    assert.equal(byId(q, b).status, 'done');
+    assert.equal(q.activeCount(), 0);
+  } finally {
+    console.error = origError;
+  }
+});
