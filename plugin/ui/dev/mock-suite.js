@@ -3,6 +3,8 @@
 // DEV ONLY. A fake window.suite for previewing the UI in a plain browser
 // (plugin/ui/preview.html). main.js never loads this file.
 // Query params: ?setup=1 (yt-dlp missing), ?ctx=nomarks|off, ?result=changed|short|nomarks.
+// ?result=changed snapshots a timeline other than the current one, so
+// "Place on Edit B" answers SWITCH_TIMELINE.
 (function () {
   var q = new URLSearchParams(location.search);
   var wait = function (ms, v) { return new Promise(function (r) { setTimeout(function () { r(v); }, ms); }); };
@@ -61,9 +63,12 @@
     }, 250);
   }
 
-  function addJob(title, importToResolve, steps) {
+  function addJob(title, importToResolve, steps, height) {
+    var changed = q.get('result') === 'changed';
     var job = { id: 'job-' + Date.now() + '-' + jobs.length, title: title, thumbnail: THUMB, status: 'queued', percent: null,
-      speedBps: null, etaSec: null, message: null, result: null, importToResolve: importToResolve };
+      speedBps: null, etaSec: null, message: null, result: null, importToResolve: importToResolve,
+      videoId: ID, height: null, timelineId: changed ? 'tl-0' : 'tl-1', timelineName: changed ? 'Edit B' : 'Timeline 1' };
+    steps.unshift({ status: 'downloading', height: height });
     jobs.push(job);
     emit();
     setTimeout(function () { run(job, steps); }, 300);
@@ -99,7 +104,8 @@
         });
       },
       enqueue: function (a) {
-        return wait(50, addJob('Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', a.importToResolve, downloadSteps(a.quality === 1440, a.importToResolve)));
+        var height = a.quality === 'best' ? 2160 : a.quality;
+        return wait(50, addJob('Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', a.importToResolve, downloadSteps(a.quality === 1440, a.importToResolve), height));
       },
       cancel: function (id) {
         jobs.forEach(function (j) { if (j.id === id && j.status !== 'done') { j.status = 'cancelled'; j.percent = null; } });
@@ -110,7 +116,18 @@
       placeAgain: function (a) {
         var e = settings.history.find(function (x) { return x.videoId === a.videoId && x.height === a.height; });
         if (!e) return Promise.reject(new Error('That download is no longer in your history.'));
-        return wait(50, addJob(e.title, true, [{ status: 'downloading', percent: null }, { status: 'importing' }]));
+        var current = context().timeline;
+        if (a.expectTimelineId != null && (!current || current.id !== a.expectTimelineId)) {
+          return wait(50).then(function () { throw new Error("Error invoking remote method 'grabber:placeAgain': Error: SWITCH_TIMELINE"); });
+        }
+        return wait(50, addJob(e.title, true, [{ status: 'importing' }], e.height));
+      },
+      destination: function () {
+        var c = context();
+        var over = settings.projectFolders[c.projectName];
+        var path = over || (c.projectMediaLocation ? c.projectMediaLocation + '\\' + settings.binName
+          : settings.globalRoot + '\\' + (c.projectName || 'clip'));
+        return wait(10, { path: path, overridden: !!over });
       },
       onJobs: function (cb) { listeners.push(cb); return function () { listeners = listeners.filter(function (f) { return f !== cb; }); }; },
     },
@@ -132,7 +149,10 @@
       installYtDlp: function () { return wait(1500).then(function () { tools.ytdlp = 'C:\\Users\\USER\\AppData\\Local\\EditingSuite\\bin\\yt-dlp.exe'; return clone(tools); }); },
       updateYtDlp: function () { return wait(1200, 'Latest version: 2026.11.02 from yt-dlp/yt-dlp\nyt-dlp is up to date (2026.11.02 from yt-dlp/yt-dlp)\n'); },
     },
-    shell: { reveal: function (p) { console.log('[mock] reveal', p); return wait(10); } },
-    clipboard: { read: function () { return wait(10, settings.watchClipboard ? 'https://www.youtube.com/watch?v=' + ID : null); } },
+    shell: {
+      reveal: function (p) { console.log('[mock] reveal', p); return wait(10); },
+      revealFolder: function () { return window.suite.grabber.destination().then(function (d) { console.log('[mock] open folder', d.path); }); },
+    },
+    clipboard: { read: function () { return wait(10, settings.watchClipboard ? { url: 'https://www.youtube.com/watch?v=' + ID, startSec: 45 } : null); } },
   };
 })();

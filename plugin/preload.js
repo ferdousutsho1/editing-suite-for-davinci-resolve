@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('suite', {
     cancel: invoke('grabber:cancel'),
     list: invoke('grabber:list'),
     placeAgain: invoke('grabber:placeAgain'),
+    destination: invoke('grabber:destination'),
     // Subscribes to job list updates; returns an unsubscribe function.
     onJobs: (callback) => {
       const listener = (_event, jobs) => callback(jobs);
@@ -35,6 +36,7 @@ contextBridge.exposeInMainWorld('suite', {
   },
   shell: {
     reveal: invoke('shell:reveal'),
+    revealFolder: invoke('shell:revealFolder'),
   },
   clipboard: {
     read: invoke('clipboard:read'),

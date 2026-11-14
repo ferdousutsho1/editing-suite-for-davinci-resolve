@@ -15,7 +15,7 @@
 
   // Shared state for the app's parts: settings, Resolve context, job extras.
   function createStore(suite) {
-    var state = { settings: null, ctx: null, jobExtras: new Map() };
+    var state = { settings: null, ctx: null, dest: null, jobExtras: new Map() };
     var subs = [];
     function set(patch) {
       Object.assign(state, patch);
@@ -36,22 +36,7 @@
       updateSettings: function (patch) {
         return suite.settings.update(patch).then(function (s) { set({ settings: s }); return s; });
       },
-      // The history entry for a finished file (history is keyed by path).
-      historyFor: function (filePath) {
-        var hist = (state.settings && state.settings.history) || [];
-        var p = String(filePath || '').toLowerCase();
-        return hist.find(function (e) { return e && e.path && String(e.path).toLowerCase() === p; }) || null;
-      },
     };
-  }
-
-  function dirOf(p) {
-    return String(p).replace(/[\\/][^\\/]*$/, '');
-  }
-
-  function sameDir(a, b) {
-    var norm = function (s) { return String(s).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase(); };
-    return norm(a) === norm(b);
   }
 
   function mountMain(root, suite, store) {
@@ -60,9 +45,9 @@
     var selected = null; // quality key
     var busy = false;
     var probeSeq = 0;
-    var clipboardUrl = null;
+    var clipboard = null; // {url, startSec} offered by the paste chip
     var ctxInFlight = false;
-    var dest = null;
+    var destSeq = 0;
 
     // ---- Header ---------------------------------------------------------
     var ctxDot = h('span', { class: 'ctx-dot', 'aria-hidden': 'true' });
@@ -233,7 +218,8 @@
       var change = h('button', { class: 'btn btn--sm', type: 'button', text: 'Change',
         title: 'Choose a folder for this project' });
       change.addEventListener('click', changeFolder);
-      destReveal = h('button', { class: 'icon-btn icon-btn--sm', type: 'button', 'aria-label': 'Reveal folder' },
+      destReveal = h('button', { class: 'icon-btn icon-btn--sm', type: 'button', 'aria-label': 'Reveal folder',
+        title: 'Open in File Explorer' },
         Shell.icon('external', 14));
       destReveal.addEventListener('click', revealFolder);
       destReset = h('button', { class: 'link-btn', type: 'button', text: 'Reset', hidden: true,
@@ -320,44 +306,31 @@
     }
 
     // ---- Save to ----------------------------------------------------------
-    function computeDest() {
-      var s = store.state.settings;
-      var ctx = store.state.ctx || {};
-      if (!s) return null;
-      var project = ctx.projectName;
-      return F.destinationFor({
-        projectName: project,
-        projectMediaLocation: ctx.projectMediaLocation,
-        override: project != null ? s.projectFolders && s.projectFolders[project] : undefined,
-        globalRoot: s.globalRoot,
-        binName: s.binName,
+    // The main process resolves the folder (grabber:destination); this only shows it.
+    function refreshDest() {
+      var seq = ++destSeq;
+      return suite.grabber.destination().then(function (d) {
+        if (seq === destSeq) store.set({ dest: d });
+      }, function (err) {
+        console.error('grabber.destination failed', err);
       });
     }
 
-    // Newest downloaded file inside the folder (reveal only accepts known files).
-    function fileInDest() {
-      var hist = (store.state.settings && store.state.settings.history) || [];
-      var e = dest && hist.find(function (x) { return x && x.path && sameDir(dirOf(x.path), dest); });
-      return e ? e.path : null;
-    }
-
     function renderDest() {
-      dest = computeDest();
       if (!destText) return;
-      destText.textContent = dest || '…';
-      destText.title = dest || '';
-      var s = store.state.settings;
-      var project = store.state.ctx && store.state.ctx.projectName;
-      destReset.hidden = !(s && project != null && s.projectFolders && s.projectFolders[project]);
-      var file = fileInDest();
-      destReveal.disabled = !file;
-      destReveal.title = file ? 'Show in File Explorer' : 'Nothing saved in this folder yet';
+      var d = store.state.dest;
+      destText.textContent = d ? d.path : '…';
+      destText.title = d ? d.path : '';
+      destReset.hidden = !(d && d.overridden);
     }
 
     function changeFolder() {
       suite.settings.pickFolder().then(function (folder) {
         if (!folder) return null;
-        return suite.settings.setProjectFolder(folder).then(function () { return store.refreshSettings(); });
+        return suite.settings.setProjectFolder(folder).then(function (dir) {
+          store.set({ dest: { path: dir, overridden: true } });
+          return refreshDest();
+        });
       }).catch(function (err) {
         var m = Shell.errorText(err);
         Shell.toast(/no project/i.test(m) ? 'Open a project in Resolve to choose its folder.' : "Couldn't change the folder: " + m, { kind: 'error' });
@@ -365,16 +338,14 @@
     }
 
     function resetFolder() {
-      suite.settings.setProjectFolder(null).then(function () { return store.refreshSettings(); }).catch(function (err) {
+      suite.settings.setProjectFolder(null).then(refreshDest).catch(function (err) {
         Shell.toast("Couldn't reset the folder: " + Shell.errorText(err), { kind: 'error' });
       });
     }
 
     function revealFolder() {
-      var file = fileInDest();
-      if (!file) return;
-      suite.shell.reveal(file).catch(function (err) {
-        Shell.toast("Couldn't show the folder: " + Shell.errorText(err), { kind: 'error' });
+      suite.shell.revealFolder().catch(function (err) {
+        Shell.toast("Couldn't open the folder: " + Shell.errorText(err), { kind: 'error' });
       });
     }
 
@@ -410,7 +381,7 @@
         if (seq !== probeSeq) return;
         setCard('error', { message: Shell.errorText(err) });
       });
-      if (clipboardUrl === n.url) hideChip();
+      if (clipboard && clipboard.url === n.url) hideChip();
     }
 
     urlInput.addEventListener('keydown', function (e) {
@@ -426,19 +397,19 @@
     // ---- Clipboard chip -------------------------------------------------
     function hideChip() {
       pasteChip.hidden = true;
-      clipboardUrl = null;
+      clipboard = null;
     }
 
     function checkClipboard() {
       var s = store.state.settings;
       if (!s || !s.watchClipboard) { hideChip(); return; }
-      suite.clipboard.read().then(function (url) {
+      suite.clipboard.read().then(function (clip) {
         var typed = U.normalizeUrl(urlInput.value);
         var currentUrl = current ? current.normalized.url : typed ? typed.url : null;
-        if (url && url !== currentUrl) {
-          clipboardUrl = url;
+        if (clip && clip.url && clip.url !== currentUrl) {
+          clipboard = clip;
           pasteChip.hidden = false;
-          pasteChip.title = url;
+          pasteChip.title = clip.url;
         } else {
           hideChip();
         }
@@ -446,12 +417,15 @@
     }
 
     pasteChip.addEventListener('click', function () {
-      var url = clipboardUrl;
+      var clip = clipboard;
       hideChip();
-      if (!url) return;
-      urlInput.value = url;
+      if (!clip) return;
+      // Keep the copied link's start time: the probe pre-fills "Start at" from &t=.
+      var text = clip.url;
+      if (clip.startSec != null) text += (text.indexOf('?') === -1 ? '?' : '&') + 't=' + clip.startSec;
+      urlInput.value = text;
       urlInput.focus();
-      probe(url, false);
+      probe(text, false);
     });
 
     // ---- Resolve context ------------------------------------------------
@@ -478,9 +452,22 @@
       }).then(function () { ctxInFlight = false; });
     }
 
+    var destKey = null;
+    var settingsKey = null;
     disposers.push(store.subscribe(function (state, patch) {
-      if ('ctx' in patch) renderCtx(state.ctx);
-      if ('ctx' in patch || 'settings' in patch) renderDest();
+      if ('ctx' in patch) {
+        renderCtx(state.ctx);
+        // A project switch (or a new media location) changes where files go.
+        var c = state.ctx || {};
+        var key = JSON.stringify([c.connected, c.projectName, c.projectMediaLocation]);
+        if (key !== destKey) { destKey = key; refreshDest(); }
+      }
+      if ('settings' in patch) {
+        var s = state.settings || {};
+        var skey = JSON.stringify([s.globalRoot, s.binName, s.projectFolders]);
+        if (skey !== settingsKey) { settingsKey = skey; refreshDest(); }
+      }
+      if ('dest' in patch) renderDest();
     }));
 
     var timer = setInterval(function () { if (document.hasFocus()) refreshCtx(); }, POLL_MS);
@@ -518,6 +505,7 @@
     renderCtx(null);
     statusText.textContent = 'Checking Resolve…';
     refreshCtx();
+    refreshDest();
     checkClipboard();
     urlInput.focus();
 

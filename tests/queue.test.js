@@ -247,3 +247,45 @@ test('a throwing update listener does not wedge the queue', async () => {
     console.error = origError;
   }
 });
+
+// ---- R19 job identity and timeline on JobState
+
+test('R19: JobState carries videoId, timelineId and timelineName from the job and its snapshot', () => {
+  const h = harness();
+  const q = createQueue(h.runJob);
+  const id = q.add(job({ videoId: 'v1', snapshot: { timelineId: 'tl-1', timelineName: 'Main', marks: null } }));
+  const s = byId(q, id);
+  assert.equal(s.videoId, 'v1');
+  assert.equal(s.height, null);
+  assert.equal(s.timelineId, 'tl-1');
+  assert.equal(s.timelineName, 'Main');
+  const bare = q.add(job());
+  assert.equal(byId(q, bare).videoId, null);
+  assert.equal(byId(q, bare).timelineId, null);
+  assert.equal(byId(q, bare).timelineName, null);
+});
+
+test('R19: a cached job starts with the cached height', () => {
+  const q = createQueue(harness().runJob);
+  const id = q.add(job({ videoId: 'v1', cached: { path: 'x.mp4', height: 720 } }));
+  assert.equal(byId(q, id).height, 720);
+});
+
+test('R19: a height-only progress event sets height without clearing progress, and emits', () => {
+  let t = 1000;
+  const h = harness();
+  const q = createQueue(h.runJob, { now: () => t });
+  const updates = [];
+  q.on('update', (l) => updates.push(l));
+  const id = q.add(job());
+  const p = h.calls[0].ctx.onProgress;
+  p({ phase: 'downloading', percent: 10, speedBps: 5, etaSec: 3 });
+  const before = updates.length;
+  p({ phase: 'downloading', height: 1080 });
+  assert.equal(updates.length, before + 1); // not throttled away
+  const s = byId(q, id);
+  assert.equal(s.height, 1080);
+  assert.equal(s.percent, 10);
+  assert.equal(s.speedBps, 5);
+  h.calls[0].d.resolve({ path: 'x' });
+});

@@ -40,12 +40,14 @@ const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 // Registers every IPC channel the renderer uses. All collaborators are injected:
 //   bridge, settings, queue, ytdlp ({probe}), installYtDlp, updateYtDlp,
 //   getTools() -> {ytdlp, ffmpeg, node}, refreshTools() -> Promise,
-//   localBinDir, dialog, shell, clipboard, getWindow() -> BrowserWindow|null.
+//   localBinDir, dialog, shell, clipboard, getWindow() -> BrowserWindow|null,
+//   fs ({mkdirSync}; defaults to Node's fs).
 function registerClipGrabberIpc(ipcMain, deps) {
   const {
     bridge, settings, queue, ytdlp, installYtDlp, updateYtDlp,
     getTools, refreshTools, localBinDir, dialog, shell, clipboard, getWindow,
   } = deps;
+  const fs = deps.fs || require('fs');
 
   // Full yt-dlp info stays in the main process (it is large); Map keeps insertion order.
   const probeCache = new Map();
@@ -71,11 +73,13 @@ function registerClipGrabberIpc(ipcMain, deps) {
     return info;
   }
 
+  const overrideFor = (ctx, state) => (ctx.projectName == null ? undefined : state.projectFolders[ctx.projectName]);
+
   function destinationFor(ctx, state) {
     return resolveDestination({
       projectName: ctx.projectName,
       projectMediaLocation: ctx.projectMediaLocation,
-      override: ctx.projectName == null ? undefined : state.projectFolders[ctx.projectName],
+      override: overrideFor(ctx, state),
       globalRoot: state.globalRoot,
       binName: state.binName,
     });
@@ -139,11 +143,15 @@ function registerClipGrabberIpc(ipcMain, deps) {
   ipcMain.handle('grabber:list', () => queue.list());
 
   // Re-import or place a previous download; the newest matching history entry wins.
+  // With expectTimelineId, the current timeline must be that one (SWITCH_TIMELINE otherwise).
   ipcMain.handle('grabber:placeAgain', async (_e, args) => {
-    const { videoId, height, offsetSec } = args || {};
+    const { videoId, height, offsetSec, expectTimelineId } = args || {};
     const entry = settings.get().history.find((h) => h && h.videoId === videoId && h.height === height);
     if (!entry) throw new Error('That download is no longer in your history.');
     const { snapshot, destDir } = await captureTarget();
+    if (expectTimelineId != null && (!snapshot || snapshot.timelineId !== expectTimelineId)) {
+      throw new Error('SWITCH_TIMELINE');
+    }
     return queue.add({
       url: entry.url,
       videoId: entry.videoId,
@@ -157,6 +165,14 @@ function registerClipGrabberIpc(ipcMain, deps) {
       snapshot,
     });
   });
+
+  // Where a download would go right now, and whether it is this project's override.
+  async function currentDestination() {
+    const ctx = await bridge.getContext();
+    const state = settings.get();
+    return { path: destinationFor(ctx, state), overridden: !!overrideFor(ctx, state) };
+  }
+  ipcMain.handle('grabber:destination', () => currentDestination());
 
   ipcMain.handle('settings:get', () => settings.get());
   ipcMain.handle('settings:update', (_e, patch) => settings.update(validateSettingsPatch(patch)));
@@ -197,10 +213,17 @@ function registerClipGrabberIpc(ipcMain, deps) {
     if (typeof target !== 'string' || !target || isUnc(target) || !knownFile(target)) throw new Error('Unknown file');
     shell.showItemInFolder(path.resolve(target));
   });
+  // Opens the current destination folder, creating it first so it always opens.
+  ipcMain.handle('shell:revealFolder', async () => {
+    const { path: dir } = await currentDestination();
+    fs.mkdirSync(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    if (err) throw new Error(err);
+  });
   ipcMain.handle('clipboard:read', () => {
     if (!settings.get().watchClipboard) return null;
     const n = normalizeUrl(clipboard.readText());
-    return n ? n.url : null;
+    return n ? { url: n.url, startSec: n.startSec } : null;
   });
 
   queue.on('update', (jobs) => {

@@ -62,6 +62,15 @@ function createQueue(runJob, { now = Date.now } = {}) {
 
     const onProgress = (p) => {
       if (running !== rec || !p) return;
+      // The service reports the chosen height once, before any download progress.
+      if (p.height != null) {
+        rec.state.height = p.height;
+        if (p.percent === undefined && p.speedBps === undefined && p.etaSec === undefined) {
+          rec.state.status = PHASE_STATUS[p.phase] || rec.state.status;
+          emitUpdate();
+          return;
+        }
+      }
       const status = PHASE_STATUS[p.phase] || rec.state.status;
       const changed = status !== rec.state.status;
       rec.state.status = status;
@@ -129,6 +138,10 @@ function createQueue(runJob, { now = Date.now } = {}) {
         id,
         title: job.title == null ? null : job.title,
         thumbnail: job.thumbnail == null ? null : job.thumbnail,
+        videoId: job.videoId == null ? null : job.videoId,
+        height: job.cached && job.cached.height != null ? job.cached.height : null,
+        timelineId: job.snapshot ? job.snapshot.timelineId ?? null : null,
+        timelineName: job.snapshot ? job.snapshot.timelineName ?? null : null,
         status: 'queued',
         percent: null,
         speedBps: null,

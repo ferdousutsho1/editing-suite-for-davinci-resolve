@@ -24,7 +24,7 @@
     var rows = new Map(); // id -> row parts
     var prevStatus = new Map();
     var finishedAt = new Map();
-    var clamp = F.createProgressClamp();
+    var progress = F.createProgressTracker();
     var primed = false; // no toasts for jobs already finished when we mounted
 
     var list = h('div', { class: 'queue-list' });
@@ -39,20 +39,27 @@
       grid);
 
     // ---- Actions --------------------------------------------------------
-    function placeAgain(args, label) {
+    function placeAgain(args, label, timelineName) {
       return suite.grabber.placeAgain(args).catch(function (err) {
-        Shell.toast("Couldn't " + label + ': ' + Shell.errorText(err), { kind: 'error' });
+        var m = Shell.errorText(err);
+        if (m === 'SWITCH_TIMELINE') {
+          Shell.toast('Switch to ' + (timelineName || 'that timeline') + ' first, then click again', { kind: 'warn' });
+          return;
+        }
+        Shell.toast("Couldn't " + label + ': ' + m, { kind: 'error' });
       });
     }
 
+    // TIMELINE_CHANGED: place on the timeline the job was meant for, once the
+    // user is back on it (the main process checks expectTimelineId).
     function placeJobAgain(job) {
       var extra = store.state.jobExtras.get(job.id) || {};
-      var entry = store.historyFor(job.result && job.result.path);
-      if (!entry) {
-        Shell.toast('That download is no longer in your history.', { kind: 'error' });
-        return;
-      }
-      placeAgain({ videoId: entry.videoId, height: entry.height, offsetSec: extra.offsetSec || 0 }, 'place the clip');
+      placeAgain({
+        videoId: job.videoId,
+        height: job.height,
+        offsetSec: extra.offsetSec || 0,
+        expectTimelineId: job.timelineId || undefined,
+      }, 'place the clip', job.timelineName);
     }
 
     function reveal(filePath) {
@@ -84,7 +91,12 @@
       r.id = job.id;
       r.thumbUrl = undefined;
       r.chipKey = null;
+      r.pass = 1;
       return r;
+    }
+
+    function qualityText(job, extra) {
+      return job.height ? job.height + 'p' : extra.qualityLabel || null;
     }
 
     function metaText(job, extra, pct) {
@@ -96,9 +108,9 @@
       }
       if (s === 'converting') return job.percent != null ? Math.floor(job.percent) + '% · converting for Resolve' : 'Converting for Resolve';
       if (s === 'importing') return 'Importing into Resolve';
-      if (s === 'queued') return extra.qualityLabel || '';
+      if (s === 'queued') return qualityText(job, extra) || '';
       var when = finishedAt.has(job.id) ? F.ago(finishedAt.get(job.id), Date.now()) : null;
-      return [extra.qualityLabel, when].filter(Boolean).join(' · ');
+      return [qualityText(job, extra), when].filter(Boolean).join(' · ');
     }
 
     function updateRow(r, job) {
@@ -113,12 +125,22 @@
       }
 
       var active = !!ACTIVE[job.status];
-      var pct = active ? clamp.value(job.id, job.status, job.percent) : null;
+      var st = active ? progress.update(job.id, job.status, job.percent) : null;
+      var pct = st ? st.max : null;
+      var pass = st ? st.pass : 1;
       r.bar.hidden = !active;
       r.bar.setAttribute('aria-label', 'Progress: ' + title);
       if (active) {
         var indeterminate = pct == null;
         r.bar.classList.toggle('is-indeterminate', indeterminate);
+        if (pass !== r.pass) {
+          // A new pass jumps back without animating backwards.
+          r.pass = pass;
+          r.fill.style.transition = 'none';
+          r.fill.style.width = indeterminate ? '' : pct + '%';
+          void r.fill.offsetWidth;
+          r.fill.style.transition = '';
+        }
         r.fill.style.width = indeterminate ? '' : pct + '%';
         if (indeterminate) r.bar.removeAttribute('aria-valuenow');
         else r.bar.setAttribute('aria-valuenow', String(Math.round(pct)));
@@ -129,7 +151,7 @@
       r.cancel.hidden = !!FINISHED[job.status];
       if (FINISHED[job.status]) r.cancel.disabled = false;
 
-      var chip = F.resultChip(job);
+      var chip = F.resultChip(job, pass);
       var key = chip.kind + '|' + chip.text + '|' + (chip.tooltip || '');
       if (key !== r.chipKey) {
         r.chipKey = key;
@@ -162,7 +184,7 @@
         updateRow(r, job);
       });
       rows.forEach(function (r, id) {
-        if (!seen.has(id)) { r.el.remove(); rows.delete(id); clamp.forget(id); }
+        if (!seen.has(id)) { r.el.remove(); rows.delete(id); progress.forget(id); }
       });
       // Re-append only when the order changed, so focus inside a row survives.
       var want = order.map(function (j) { return rows.get(j.id).el; });

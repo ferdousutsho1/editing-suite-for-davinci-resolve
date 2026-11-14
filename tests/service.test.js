@@ -87,7 +87,22 @@ test('ytdlp progress is forwarded unchanged', async () => {
     downloadImpl: async (args, tools, opts) => { opts.onProgress(p1); return args.destPath; },
   });
   await service.runJob(makeJob({ importToResolve: false }), { onProgress: (p) => calls.progress.push(p) });
-  assert.deepEqual(calls.progress, [p1]);
+  assert.deepEqual(calls.progress, [{ phase: 'downloading', height: 1080 }, p1]);
+});
+
+test('R19: the chosen height is reported once, before downloading', async () => {
+  const { service, calls } = setup();
+  await service.runJob(makeJob({ quality: 'best' }), { onProgress: (p) => calls.progress.push(p) });
+  assert.deepEqual(calls.progress[0], { phase: 'downloading', height: 1440 });
+  assert.equal(calls.progress.filter((p) => 'height' in p).length, 1);
+});
+
+test('R19: a cached job reports the cached height', async () => {
+  const existing = new Set([FILE]);
+  const history = [{ videoId: 'abc', height: 1080, path: FILE }];
+  const { service, calls } = setup({ history, existing });
+  await service.runJob(makeJob({ cached: { path: FILE, height: 1080 }, info: undefined }), { onProgress: (p) => calls.progress.push(p) });
+  assert.deepEqual(calls.progress[0], { phase: 'downloading', height: 1080 });
 });
 
 test('bringAudio from settings is passed to placeClip', async () => {

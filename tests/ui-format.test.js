@@ -112,7 +112,8 @@ test('result chips', () => {
   assert.equal(changed.kind, 'action');
   assert.equal(changed.action, 'placeAgain');
   assert.equal(changed.text, 'Place on timeline');
-  assert.equal(F.resultChip(done({ placed: false, reason: 'TIMELINE_CHANGED', timelineName: 'Edit 2' })).text, 'Place on Edit 2');
+  const named = { ...done({ placed: false, reason: 'TIMELINE_CHANGED' }), timelineName: 'Edit 2' };
+  assert.equal(F.resultChip(named).text, 'Place on Edit 2'); // from JobState (R19)
   assert.equal(F.resultChip(done({ placed: false, reason: 'OFFSET_PAST_END' })).text, 'Start is past the end');
   const other = F.resultChip(done({ placed: false, reason: 'APPEND_FAILED' }));
   assert.equal(other.text, 'In Media Pool');
@@ -123,35 +124,53 @@ test('result chips', () => {
   assert.equal(F.resultChip({ status: 'queued' }).text, 'Queued');
 });
 
-test('progress clamp never goes back within a phase and resets on a new phase', () => {
-  const c = F.createProgressClamp();
-  assert.equal(c.value('a', 'downloading', 10), 10);
-  assert.equal(c.value('a', 'downloading', 60), 60);
-  assert.equal(c.value('a', 'downloading', 3), 60); // audio stream restarts at 0
-  assert.equal(c.value('a', 'downloading', null), 60);
-  assert.equal(c.value('a', 'downloading', 120), 100);
-  assert.equal(c.value('a', 'converting', 5), 5);
-  assert.equal(c.value('b', 'downloading', 1), 1); // per job
-  c.forget('a');
-  assert.equal(c.value('a', 'converting', 2), 2);
+test('progressStep never goes back within a phase and resets on a new phase', () => {
+  let st = F.progressStep(null, 'downloading', 10);
+  assert.deepEqual(st, { phase: 'downloading', pass: 1, max: 10 });
+  st = F.progressStep(st, 'downloading', 60);
+  assert.equal(st.max, 60);
+  st = F.progressStep(st, 'downloading', 45); // a jitter of 15 points: held
+  assert.deepEqual(st, { phase: 'downloading', pass: 1, max: 60 });
+  st = F.progressStep(st, 'downloading', 30); // exactly 30 below: still the same pass
+  assert.deepEqual(st, { phase: 'downloading', pass: 1, max: 60 });
+  st = F.progressStep(st, 'downloading', null);
+  assert.equal(st.max, 60);
+  st = F.progressStep(st, 'downloading', 120);
+  assert.equal(st.max, 100);
+  st = F.progressStep(st, 'converting', 5);
+  assert.deepEqual(st, { phase: 'converting', pass: 1, max: 5 });
+  st = F.progressStep(st, 'converting', 0); // big drops outside downloading are held
+  assert.deepEqual(st, { phase: 'converting', pass: 1, max: 5 });
 });
 
-test('destinationFor mirrors core/paths.resolveDestination', () => {
-  const { resolveDestination } = require('../plugin/core/paths');
-  const join = path.win32.join;
-  const cases = [
-    { override: 'D:\\Footage', projectName: 'P', globalRoot: 'C:\\R', binName: 'B' },
-    { projectMediaLocation: 'C:\\Media\\', projectName: 'P', globalRoot: 'C:\\R', binName: 'YouTube B-Roll' },
-    { projectMediaLocation: 'C:/Media', projectName: 'P', globalRoot: 'C:\\R' },
-    { projectName: 'My: Project?', globalRoot: 'C:\\Users\\me\\Documents\\Editing Suite\\Downloads', binName: 'B' },
-    { projectName: null, globalRoot: 'C:\\R', binName: 'B' },
-    { projectName: 'CON', globalRoot: 'C:\\R' },
-  ];
-  for (const c of cases) {
-    const got = F.destinationFor(c);
-    if (process.platform === 'win32') assert.equal(got, resolveDestination(c), JSON.stringify(c));
-    else assert.equal(got, c.override || (c.projectMediaLocation ? join(c.projectMediaLocation, c.binName || 'YouTube B-Roll') : join(c.globalRoot, F.sanitizeFilename(c.projectName))));
-  }
+test('progressStep: a drop of more than 30 points while downloading starts a new pass', () => {
+  let st = F.progressStep(null, 'downloading', 0);
+  st = F.progressStep(st, 'downloading', 100);
+  st = F.progressStep(st, 'downloading', 2); // audio stream restarts
+  assert.deepEqual(st, { phase: 'downloading', pass: 2, max: 2 });
+  st = F.progressStep(st, 'downloading', 50);
+  assert.deepEqual(st, { phase: 'downloading', pass: 2, max: 50 });
+  st = F.progressStep(st, 'downloading', 10);
+  assert.equal(st.pass, 3);
+  // A drop from a null max is not a new pass.
+  st = F.progressStep(F.progressStep(null, 'downloading', null), 'downloading', 3);
+  assert.deepEqual(st, { phase: 'downloading', pass: 1, max: 3 });
+});
+
+test('downloadLabel and the downloading chip show the pass', () => {
+  assert.equal(F.downloadLabel(1), 'Downloading');
+  assert.equal(F.downloadLabel(2), 'Downloading 2/2');
+  assert.equal(F.resultChip({ status: 'downloading' }).text, 'Downloading');
+  assert.equal(F.resultChip({ status: 'downloading' }, 2).text, 'Downloading 2/2');
+});
+
+test('createProgressTracker keeps state per job and forgets', () => {
+  const tr = F.createProgressTracker();
+  tr.update('a', 'downloading', 90);
+  assert.equal(tr.update('a', 'downloading', 5).pass, 2);
+  assert.equal(tr.update('b', 'downloading', 5).pass, 1);
+  tr.forget('a');
+  assert.deepEqual(tr.update('a', 'downloading', 1), { phase: 'downloading', pass: 1, max: 1 });
 });
 
 test('suggestsUpdate', () => {

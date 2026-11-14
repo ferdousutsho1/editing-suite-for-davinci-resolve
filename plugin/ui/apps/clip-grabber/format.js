@@ -1,8 +1,8 @@
 'use strict';
 
 // Pure display formatting for the Clip Grabber screen: timecode, speed/ETA,
-// the timeline status line, result chips, the progress clamp and the
-// download-folder preview. No DOM, no Node-only APIs.
+// the timeline status line, result chips and download progress passes.
+// No DOM, no Node-only APIs.
 //
 // Loads as CommonJS (node tests) or as a plain <script>, where it attaches
 // globalThis.ClipGrabberFormat. Same pattern as apps/clip-grabber/url.js.
@@ -97,12 +97,19 @@
     APPEND_FAILED: 'Resolve did not accept the clip on the timeline',
   };
 
+  // "Downloading" for the first pass; "Downloading 2/2" once yt-dlp starts a
+  // second stream (audio after video). The total is not known up front.
+  function downloadLabel(pass) {
+    return pass > 1 ? 'Downloading ' + pass + '/' + pass : 'Downloading';
+  }
+
   // Chip for a queue row. kind: neutral | active | ok | warn | bad | action.
-  // `action: 'placeAgain'` means the chip is a button.
-  function resultChip(job) {
+  // `action: 'placeAgain'` means the chip is a button. `pass` is the download
+  // pass from progressStep (optional).
+  function resultChip(job, pass) {
     var s = job && job.status;
     if (s === 'queued') return { kind: 'neutral', text: 'Queued' };
-    if (s === 'downloading') return { kind: 'active', text: 'Downloading' };
+    if (s === 'downloading') return { kind: 'active', text: downloadLabel(pass || 1) };
     if (s === 'converting') return { kind: 'active', text: 'Converting' };
     if (s === 'importing') return { kind: 'active', text: 'Importing' };
     if (s === 'cancelled') return { kind: 'neutral', text: 'Cancelled' };
@@ -118,13 +125,15 @@
     switch (placed.reason) {
       case 'NO_MARKS':
         return { kind: 'neutral', text: 'In Media Pool', tooltip: REASONS.NO_MARKS };
-      case 'TIMELINE_CHANGED':
+      case 'TIMELINE_CHANGED': {
+        var name = job.timelineName || placed.timelineName;
         return {
           kind: 'action',
           action: 'placeAgain',
-          text: placed.timelineName ? 'Place on ' + placed.timelineName : 'Place on timeline',
-          tooltip: REASONS.TIMELINE_CHANGED + '. Places it on the current timeline at its In/Out.',
+          text: name ? 'Place on ' + name : 'Place on timeline',
+          tooltip: REASONS.TIMELINE_CHANGED + '. Switch back to it, then click to place the clip at its In/Out.',
         };
+      }
       case 'OFFSET_PAST_END':
         return { kind: 'warn', text: 'Start is past the end', tooltip: 'In Media Pool. ' + REASONS.OFFSET_PAST_END };
       default:
@@ -132,51 +141,33 @@
     }
   }
 
-  // yt-dlp's percent restarts for each stream and can jump. The bar never
-  // moves backwards within one job+phase; a new phase starts from its own value.
-  function createProgressClamp() {
+  // One progress update for one job. prev is the last returned state (or null).
+  // Returns {phase, pass, max}: `max` is what the bar shows.
+  // - A new phase (downloading -> converting -> importing) starts over at pass 1.
+  // - Within a phase the bar never moves backwards...
+  // - ...except in 'downloading', where a drop of more than 30 points below the
+  //   max means yt-dlp started its next stream: a new pass, starting from there.
+  var NEW_PASS_DROP = 30;
+  function progressStep(prev, phase, percent) {
+    var p = typeof percent === 'number' && isFinite(percent) ? Math.min(100, Math.max(0, percent)) : null;
+    if (!prev || prev.phase !== phase) return { phase: phase, pass: 1, max: p };
+    if (p === null) return prev;
+    if (phase === 'downloading' && prev.max !== null && prev.max - p > NEW_PASS_DROP) {
+      return { phase: phase, pass: prev.pass + 1, max: p };
+    }
+    return { phase: phase, pass: prev.pass, max: prev.max === null || p > prev.max ? p : prev.max };
+  }
+
+  // progressStep per job id.
+  function createProgressTracker() {
     var seen = Object.create(null);
     return {
-      value: function (id, phase, percent) {
-        var rec = seen[id];
-        var p = typeof percent === 'number' && isFinite(percent) ? Math.min(100, Math.max(0, percent)) : null;
-        if (!rec || rec.phase !== phase) {
-          rec = seen[id] = { phase: phase, max: p };
-          return p;
-        }
-        if (p !== null && (rec.max === null || p > rec.max)) rec.max = p;
-        return rec.max;
+      update: function (id, phase, percent) {
+        seen[id] = progressStep(seen[id] || null, phase, percent);
+        return seen[id];
       },
       forget: function (id) { delete seen[id]; },
     };
-  }
-
-  // Mirrors core/paths.js (sanitizeFilename + resolveDestination) for display
-  // only; the main process decides the real folder. Windows paths.
-  var RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-  // eslint-disable-next-line no-control-regex
-  var ILLEGAL = /[<>:"/\\|?*\u0000-\u001f]/g;
-  function stripTrailing(s) { return s.replace(/[. ]+$/, ''); }
-  function sanitizeFilename(name) {
-    var s = String(name == null ? '' : name).replace(ILLEGAL, ' ').replace(/\s+/g, ' ').trim();
-    s = stripTrailing(s);
-    if (RESERVED.test(s)) s = '_' + s;
-    if (s.length > 120) {
-      s = s.slice(0, 120);
-      var last = s.charCodeAt(s.length - 1);
-      if (last >= 0xd800 && last <= 0xdbff) s = s.slice(0, -1);
-      s = stripTrailing(s);
-    }
-    return s || 'clip';
-  }
-  function joinWin(dir, name) {
-    var d = String(dir).replace(/\//g, '\\').replace(/\\+$/, '');
-    return d + '\\' + name;
-  }
-  function destinationFor(o) {
-    if (o.override) return o.override;
-    if (o.projectMediaLocation) return joinWin(o.projectMediaLocation, o.binName || 'YouTube B-Roll');
-    return joinWin(o.globalRoot, sanitizeFilename(o.projectName));
   }
 
   // Probe errors that usually mean yt-dlp is out of date.
@@ -193,9 +184,9 @@
     trackLabel: trackLabel,
     statusFor: statusFor,
     resultChip: resultChip,
-    createProgressClamp: createProgressClamp,
-    sanitizeFilename: sanitizeFilename,
-    destinationFor: destinationFor,
+    downloadLabel: downloadLabel,
+    progressStep: progressStep,
+    createProgressTracker: createProgressTracker,
     suggestsUpdate: suggestsUpdate,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

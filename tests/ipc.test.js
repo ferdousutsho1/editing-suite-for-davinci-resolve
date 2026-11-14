@@ -16,7 +16,7 @@ const INFO = {
 };
 const URL1 = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 
-function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '' } = {}) {
+function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '', openPathResult = '' } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
   const added = [];
@@ -65,6 +65,8 @@ function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, 
   };
   const sent = [];
   const revealed = [];
+  const opened = [];
+  const mkdirs = [];
   const win = { isDestroyed: () => false, webContents: { send: (...a) => sent.push(a) } };
   registerClipGrabberIpc(ipcMain, {
     bridge, settings, queue, ytdlp,
@@ -73,12 +75,13 @@ function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, 
     refreshTools: async () => {},
     localBinDir: 'C:/bin',
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: ['D:/pick'] }) },
-    shell: { showItemInFolder: (p) => revealed.push(p) },
+    shell: { showItemInFolder: (p) => revealed.push(p), openPath: async (p) => { opened.push(p); return openPathResult; } },
+    fs: { mkdirSync: (p, o) => mkdirs.push([p, o]) },
     clipboard: { readText: () => clipText },
     getWindow: () => win,
   });
   const call = async (ch, ...args) => handlers[ch](null, ...args);
-  return { call, added, probes, queue, updates, sent, win, handlers, revealed, folderSets };
+  return { call, added, probes, queue, updates, sent, win, handlers, revealed, folderSets, opened, mkdirs };
 }
 
 test('grabber:probe returns meta, options and normalized, not the full info', async () => {
@@ -182,6 +185,23 @@ test('placeAgain uses the newest matching history entry with a fresh snapshot', 
   assert.equal(job.info, undefined);
 });
 
+const H720 = [{ videoId: 'v1', height: 720, path: 'D:/new.mp4', url: 'https://www.youtube.com/watch?v=v1', title: 'T', channel: 'C', thumbnail: 'th' }];
+
+test('placeAgain with expectTimelineId places when the current timeline matches', async () => {
+  const { call, added } = setup({ state: { history: H720 } });
+  assert.equal(await call('grabber:placeAgain', { videoId: 'v1', height: 720, expectTimelineId: 'tl-1' }), 'job-1');
+  assert.equal(added[0].snapshot.timelineId, 'tl-1');
+});
+
+test('placeAgain rejects SWITCH_TIMELINE when another timeline (or none) is current', async () => {
+  const other = setup({ state: { history: H720 } });
+  await assert.rejects(other.call('grabber:placeAgain', { videoId: 'v1', height: 720, expectTimelineId: 'tl-9' }), { message: 'SWITCH_TIMELINE' });
+  assert.equal(other.added.length, 0);
+  const none = setup({ state: { history: H720 }, ctx: { connected: true, projectName: 'My Proj', projectMediaLocation: null, timeline: null } });
+  await assert.rejects(none.call('grabber:placeAgain', { videoId: 'v1', height: 720, expectTimelineId: 'tl-1' }), { message: 'SWITCH_TIMELINE' });
+  assert.equal(none.added.length, 0);
+});
+
 test('placeAgain rejects when nothing in history matches', async () => {
   const { call } = setup();
   await assert.rejects(call('grabber:placeAgain', { videoId: 'nope', height: 720 }), /history/);
@@ -277,9 +297,11 @@ test('settings:update rejects bad values with Invalid setting: <key>', async () 
   assert.equal(updates.length, 0);
 });
 
-test('clipboard:read returns a normalized URL only when watchClipboard is on', async () => {
+test('clipboard:read returns {url, startSec} only when watchClipboard is on', async () => {
   const on = setup({ clipText: ' youtu.be/dQw4w9WgXcQ?t=5 ' });
-  assert.equal(await on.call('clipboard:read'), URL1);
+  assert.deepEqual(await on.call('clipboard:read'), { url: URL1, startSec: 5 });
+  const noT = setup({ clipText: URL1 });
+  assert.deepEqual(await noT.call('clipboard:read'), { url: URL1, startSec: null });
   const text = setup({ clipText: 'hello world' });
   assert.equal(await text.call('clipboard:read'), null);
   const off = setup({ clipText: URL1, state: { watchClipboard: false } });
@@ -319,4 +341,38 @@ test('setProjectFolder rejects when no project is open', async () => {
   });
   await assert.rejects(call('settings:setProjectFolder', win('F:', 'Shots')), { message: 'No project open' });
   assert.equal(folderSets.length, 0);
+});
+
+// ---- R19 grabber:destination and shell:revealFolder
+
+test('grabber:destination returns the resolved folder and whether it is overridden', async () => {
+  const media = setup();
+  assert.deepEqual(await media.call('grabber:destination'), { path: path.join('E:/Media', 'YouTube B-Roll'), overridden: false });
+  const folder = win('F:', 'Shots');
+  const over = setup({ state: { projectFolders: { 'My Proj': folder } } });
+  assert.deepEqual(await over.call('grabber:destination'), { path: folder, overridden: true });
+  const noProject = setup({ ctx: { connected: false, projectName: null, projectMediaLocation: null, timeline: null } });
+  assert.deepEqual(await noProject.call('grabber:destination'), { path: path.join('D:/Downloads', 'clip'), overridden: false });
+});
+
+test('grabber:destination follows setProjectFolder', async () => {
+  const { call } = setup();
+  const folder = win('F:', 'Shots');
+  await call('settings:setProjectFolder', folder);
+  assert.deepEqual(await call('grabber:destination'), { path: folder, overridden: true });
+  await call('settings:setProjectFolder', null);
+  assert.equal((await call('grabber:destination')).overridden, false);
+});
+
+test('shell:revealFolder creates the destination folder and opens it', async () => {
+  const { call, opened, mkdirs } = setup();
+  const dir = path.join('E:/Media', 'YouTube B-Roll');
+  await call('shell:revealFolder', 'ignored-argument');
+  assert.deepEqual(mkdirs, [[dir, { recursive: true }]]);
+  assert.deepEqual(opened, [dir]);
+});
+
+test('shell:revealFolder rejects with the openPath error message', async () => {
+  const { call } = setup({ openPathResult: 'Failed to open path' });
+  await assert.rejects(call('shell:revealFolder'), { message: 'Failed to open path' });
 });

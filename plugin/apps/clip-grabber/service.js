@@ -57,6 +57,7 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
       fs.existsSync,
     );
     if (job.cached && plan.action === 'download') throw new Error('FILE_MISSING');
+    emit({ phase: 'downloading', height }); // lets the queue show it and place it again later
 
     // 2. Get the file into destDir.
     let filePath;
