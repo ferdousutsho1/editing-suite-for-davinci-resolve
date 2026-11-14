@@ -36,6 +36,24 @@ function validateSettingsPatch(patch) {
   return out;
 }
 
+// Only the fields the UI meta and formats.js read are kept.
+const INFO_FIELDS = ['id', 'title', 'channel', 'uploader', 'thumbnail', 'duration', 'webpage_url'];
+const FORMAT_FIELDS = [
+  'format_id', 'ext', 'vcodec', 'acodec', 'width', 'height', 'tbr', 'abr',
+  'format_note', 'language_preference', 'dynamic_range',
+];
+function pickFields(obj, fields) {
+  const out = {};
+  for (const k of fields) if (obj[k] !== undefined) out[k] = obj[k];
+  return out;
+}
+function stripInfo(info) {
+  const src = info || {};
+  const out = pickFields(src, INFO_FIELDS);
+  out.formats = Array.isArray(src.formats) ? src.formats.filter(Boolean).map((f) => pickFields(f, FORMAT_FIELDS)) : [];
+  return out;
+}
+
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 
@@ -81,7 +99,8 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   }
   ytdlpVersion(); // warm the cache so the first tools:status does not wait
 
-  // Full yt-dlp info stays in the main process (it is large); Map keeps insertion order.
+  // A stripped copy of the yt-dlp info stays in the main process (the full -J
+  // output can be megabytes); Map keeps insertion order.
   const probeCache = new Map();
 
   function remember(key, info) {
@@ -96,11 +115,11 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     return normalized;
   }
 
-  async function infoFor(normalized) {
-    if (probeCache.has(normalized.url)) return probeCache.get(normalized.url);
+  async function infoFor(normalized, { force = false } = {}) {
+    if (!force && probeCache.has(normalized.url)) return probeCache.get(normalized.url);
     const tools = getTools();
     if (!tools || !tools.ytdlp) throw new Error('yt-dlp was not found. Install it from the settings.');
-    const info = await ytdlp.probe(normalized.url, tools);
+    const info = stripInfo(await ytdlp.probe(normalized.url, tools));
     remember(normalized.url, info);
     return info;
   }
@@ -133,9 +152,10 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
 
   ipcMain.handle('resolve:context', () => bridge.getContext());
 
-  ipcMain.handle('grabber:probe', async (_e, url) => {
+  // opts.force (the user pressed Enter on a link) reads the video again.
+  ipcMain.handle('grabber:probe', async (_e, url, opts) => {
     const normalized = parseUrl(url);
-    const info = await infoFor(normalized);
+    const info = await infoFor(normalized, { force: !!(opts && opts.force === true) });
     return {
       meta: {
         id: info.id != null ? info.id : normalized.videoId,
@@ -268,4 +288,4 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   });
 }
 
-module.exports = { registerClipGrabberIpc };
+module.exports = { registerClipGrabberIpc, stripInfo };

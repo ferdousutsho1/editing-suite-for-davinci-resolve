@@ -14,6 +14,7 @@ const {
   buildDownloadArgs,
   buildTranscodeArgs,
   friendlyError,
+  errorCode,
   probe,
   download,
 } = yt;
@@ -98,17 +99,129 @@ test('friendlyError', () => {
   assert.equal(typeof friendlyError(''), 'string');
 });
 
-test('probe parses -J output and passes the signal through', async () => {
+test('probe parses -J output and aborts with the caller signal', async () => {
   let seen;
   const run = async (cmd, args, opts) => {
-    seen = { cmd, args, opts };
+    seen = { cmd, args, opts, before: opts.signal.aborted };
     return { code: 0, stdout: '{"id":"abc","formats":[]}', stderr: '' };
   };
   const ac = new AbortController();
   const info = await probe('U', { ytdlp: 'Y.exe', node: null }, { signal: ac.signal, run });
   assert.equal(info.id, 'abc');
   assert.equal(seen.cmd, 'Y.exe');
-  assert.equal(seen.opts.signal, ac.signal);
+  assert.equal(seen.before, false);
+  // A cancel while yt-dlp runs reaches the process.
+  const ac2 = new AbortController();
+  let during;
+  const run2 = async (cmd, args, opts) => { ac2.abort(); during = opts.signal.aborted; throw new Error('CANCELLED'); };
+  await assert.rejects(probe('U', { ytdlp: 'Y.exe' }, { signal: ac2.signal, run: run2 }), /CANCELLED/);
+  assert.equal(during, true);
+});
+
+test('probe gives up after its timeout and kills yt-dlp', async () => {
+  let aborted = false;
+  const run = (cmd, args, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => { aborted = true; reject(new Error('CANCELLED')); });
+  });
+  await assert.rejects(probe('U', { ytdlp: 'Y.exe' }, { run, timeoutMs: 20 }), /took too long/);
+  assert.equal(aborted, true);
+});
+
+test('probe: a caller cancel stays CANCELLED, not a timeout', async () => {
+  const ac = new AbortController();
+  const run = (cmd, args, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('CANCELLED')));
+    setTimeout(() => ac.abort(), 5);
+  });
+  await assert.rejects(probe('U', { ytdlp: 'Y.exe' }, { run, signal: ac.signal, timeoutMs: 1000 }), /^Error: CANCELLED$/);
+});
+
+test('probe and download args include --ignore-config', () => {
+  assert.ok(buildProbeArgs('U', {}).includes('--ignore-config'));
+  assert.ok(buildDownloadArgs({ url: 'U', formatSpec: 'f', tmpDir: 'T', baseName: 'B' }, {}).includes('--ignore-config'));
+});
+
+test('errorCode classifies yt-dlp stderr', () => {
+  assert.equal(errorCode('ERROR: unable to download video data: HTTP Error 403: Forbidden'), 'HTTP_403');
+  assert.equal(errorCode('ERROR: [youtube] x: Requested format is not available. Use --list-formats'), 'FORMAT_UNAVAILABLE');
+  assert.equal(errorCode('ERROR: [youtube] x: Sign in to confirm you are not a bot'), 'SIGN_IN');
+  assert.equal(errorCode('ERROR: [youtube] x: Video unavailable'), 'VIDEO_UNAVAILABLE');
+  assert.equal(errorCode('something else'), null);
+});
+
+test('download errors carry a code', async () => {
+  const { base, tmpDir, destPath } = scratch();
+  const run = async () => ({ code: 1, stdout: '', stderr: 'ERROR: HTTP Error 403: Forbidden' });
+  await assert.rejects(
+    download({ url: 'U', formatSpec: 'f', transcode: { video: false, audio: false }, destPath, tmpDir }, { ytdlp: 'Y.exe' }, { run }),
+    (e) => e.code === 'HTTP_403' && /refused/.test(e.message),
+  );
+  const run2 = async () => ({ code: 1, stdout: '', stderr: 'ERROR: Requested format is not available' });
+  await assert.rejects(
+    download({ url: 'U', formatSpec: 'f', transcode: { video: false, audio: false }, destPath, tmpDir }, { ytdlp: 'Y.exe' }, { run: run2 }),
+    (e) => e.code === 'FORMAT_UNAVAILABLE',
+  );
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('probe errors carry a code', async () => {
+  const run = async () => ({ code: 1, stdout: '', stderr: 'ERROR: [youtube] x: Video unavailable' });
+  await assert.rejects(probe('U', { ytdlp: 'Y.exe' }, { run }), (e) => e.code === 'VIDEO_UNAVAILABLE');
+});
+
+test('download removes the empty .editingsuite-tmp folder after the job folder', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-test-'));
+  const parent = path.join(base, '.editingsuite-tmp');
+  const tmpDir = path.join(parent, 'job1');
+  const destPath = path.join(base, 'clip.mp4');
+  const run = async (cmd, args, { onLine }) => {
+    const file = path.join(tmpDir, 'media.mp4');
+    fs.writeFileSync(file, 'video');
+    onLine(file);
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  await download({ url: 'U', formatSpec: 'f', transcode: { video: false, audio: false }, destPath, tmpDir }, { ytdlp: 'Y.exe' }, { run });
+  assert.equal(fs.existsSync(parent), false);
+  // Another job's folder keeps it.
+  const other = path.join(parent, 'job2');
+  fs.mkdirSync(other, { recursive: true });
+  await download({ url: 'U', formatSpec: 'f', transcode: { video: false, audio: false }, destPath: path.join(base, 'b.mp4'), tmpDir }, { ytdlp: 'Y.exe' }, { run });
+  assert.equal(fs.existsSync(other), true);
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('download never overwrites or deletes a file that was already at destPath', async () => {
+  const { base, tmpDir, destPath } = scratch();
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(destPath, 'theirs');
+  let ran = 0;
+  const run = async () => { ran++; return { code: 1, stdout: '', stderr: 'boom' }; };
+  await assert.rejects(
+    download({ url: 'U', formatSpec: 'f', transcode: { video: true, audio: false }, destPath, tmpDir }, { ytdlp: 'Y.exe', ffmpeg: 'F.exe' }, { run }),
+    (e) => e.code === 'DEST_EXISTS',
+  );
+  assert.equal(ran, 0);
+  assert.equal(fs.readFileSync(destPath, 'utf8'), 'theirs');
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('a failed transcode removes the partial output this job created', async () => {
+  const { base, tmpDir, destPath } = scratch();
+  const run = async (cmd, args, { onLine }) => {
+    if (cmd === 'Y.exe') {
+      const file = path.join(tmpDir, 'media.mp4');
+      fs.writeFileSync(file, 'src');
+      onLine(file);
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    fs.writeFileSync(args[args.length - 1], 'partial');
+    return { code: 1, stdout: '', stderr: 'encode failed' };
+  };
+  await assert.rejects(download(
+    { url: 'U', formatSpec: 'f', transcode: { video: true, audio: false }, destPath, tmpDir },
+    { ytdlp: 'Y.exe', ffmpeg: 'F.exe' }, { run, encoder: 'libx264' }));
+  assert.equal(fs.existsSync(destPath), false);
+  fs.rmSync(base, { recursive: true, force: true });
 });
 
 test('probe throws a friendly error on failure', async () => {

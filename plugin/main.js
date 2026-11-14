@@ -136,6 +136,7 @@ app.whenReady().then(async () => {
     fs: { existsSync: fs.existsSync, mkdirSync: fs.mkdirSync, copyFile: fs.promises.copyFile },
     tools,
     encoder: async () => detectEncoder(tools.ffmpeg), // memoized per ffmpeg path inside tools.js
+    probe: (url, opts) => ytdlp.probe(url, tools, opts), // fresh info for the one re-pick after FORMAT_UNAVAILABLE
   });
   queue = createQueue((job, opts) => service.runJob(job, opts));
 

@@ -57,7 +57,7 @@
         tools.ffmpeg ? tools.ffmpeg : 'Joins and converts video. Install it with the command below.'));
       list.appendChild(item(!!tools.node,
         tools.node ? 'Node.js — found' : 'Node.js — not found',
-        tools.node ? 'Used by yt-dlp to read YouTube pages' : 'Optional, but some YouTube videos need it. Install it from nodejs.org.'));
+        tools.node ? 'Used by yt-dlp to read YouTube pages' : 'Recommended: some YouTube videos need it. Install it from nodejs.org, then restart DaVinci Resolve.'));
 
       if (!tools.ffmpeg) {
         copy = h('button', { class: 'btn btn--sm', type: 'button', text: 'Copy' });
@@ -68,7 +68,7 @@
           }
         });
         foot.appendChild(h('p', { class: 'setup-note' },
-          'Install ffmpeg by running this in a terminal, then close and reopen this window:'));
+          'Install ffmpeg by running this in a terminal, then restart DaVinci Resolve (it reads PATH only when it starts):'));
         foot.appendChild(h('div', { class: 'cmd-row' }, h('code', { class: 'cmd', text: FFMPEG_CMD }), copy));
       } else {
         foot.appendChild(h('p', { class: 'setup-note',

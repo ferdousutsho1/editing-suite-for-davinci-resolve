@@ -107,7 +107,7 @@ function createQueue(runJob, { now = Date.now } = {}) {
       (err) => {
         const message = err && err.message != null ? err.message : String(err);
         if (message === 'CANCELLED') settle({ status: 'cancelled', message: null });
-        else settle({ status: 'error', message });
+        else settle({ status: 'error', message, code: err && typeof err.code === 'string' ? err.code : null });
       },
     );
   }
@@ -136,6 +136,7 @@ function createQueue(runJob, { now = Date.now } = {}) {
       lastProgressEmit: -Infinity,
       state: {
         id,
+        url: job.url == null ? null : job.url,
         title: job.title == null ? null : job.title,
         thumbnail: job.thumbnail == null ? null : job.thumbnail,
         videoId: job.videoId == null ? null : job.videoId,
@@ -148,6 +149,7 @@ function createQueue(runJob, { now = Date.now } = {}) {
         speedBps: null,
         etaSec: null,
         message: null,
+        code: null, // error code, e.g. FILE_MISSING (the UI offers "Download again")
         result: null,
       },
     });

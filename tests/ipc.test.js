@@ -20,7 +20,7 @@ const INFO = {
 };
 const URL1 = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 
-function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '', openPathResult = '', run, tools, versionTimeoutMs } = {}) {
+function setup({ probeInfo, ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '', openPathResult = '', run, tools, versionTimeoutMs } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
   const added = [];
@@ -64,7 +64,7 @@ function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, 
       probes.push(url);
       if (probeDelay) await new Promise((r) => setTimeout(r, 20));
       if (afterProbe) afterProbe();
-      return INFO;
+      return probeInfo || INFO;
     },
   };
   const sent = [];
@@ -138,7 +138,7 @@ test('enqueue snapshots the timeline and picks destDir from the project media lo
   assert.equal(job.title, 'Big Buck Bunny');
   assert.equal(job.offsetSec, 30);
   assert.equal(job.quality, 720);
-  assert.equal(job.info, INFO);
+  assert.deepEqual(job.info, INFO); // INFO only has fields the cache keeps
 });
 
 test('enqueue: per-project override wins over the media location', async () => {
@@ -437,4 +437,38 @@ test('every channel rejects a sender that is not the plugin UI', async () => {
     await assert.rejects(async () => handlers[ch](null), { message: 'Blocked IPC from an unknown sender' }, ch);
   }
   assert.equal(added.length, 0);
+});
+
+// ---- probe cache (final review minor #13)
+
+test('the probe cache keeps only what format selection needs', async () => {
+  const full = {
+    ...INFO,
+    uploader: 'Blender Foundation',
+    webpage_url: URL1,
+    description: 'x'.repeat(10000),
+    automatic_captions: { en: [{ url: 'u' }] },
+    thumbnails: [{ url: 't' }],
+    formats: [
+      { ...INFO.formats[0], url: 'https://googlevideo/...', http_headers: { a: 1 }, fragments: [1, 2, 3], dynamic_range: 'SDR' },
+      { format_id: '251', vcodec: 'none', acodec: 'opus', abr: 160, tbr: 160, ext: 'webm', format_note: 'medium, original (default)', language_preference: 10, url: 'u' },
+    ],
+  };
+  const { call, added } = setup({ probeInfo: full });
+  await call('grabber:enqueue', { url: URL1, quality: 1080, offsetSec: 0, importToResolve: true });
+  const info = added[0].info;
+  assert.deepEqual(Object.keys(info).sort(), ['channel', 'duration', 'formats', 'id', 'thumbnail', 'title', 'uploader', 'webpage_url']);
+  assert.deepEqual(info.formats[0], { ...INFO.formats[0], dynamic_range: 'SDR' });
+  assert.deepEqual(info.formats[1], { format_id: '251', vcodec: 'none', acodec: 'opus', abr: 160, tbr: 160, ext: 'webm', format_note: 'medium, original (default)', language_preference: 10 });
+});
+
+test('grabber:probe with {force: true} bypasses the cache', async () => {
+  const { call, probes } = setup();
+  await call('grabber:probe', URL1);
+  await call('grabber:probe', URL1);
+  assert.equal(probes.length, 1);
+  await call('grabber:probe', URL1, { force: true });
+  assert.equal(probes.length, 2);
+  await call('grabber:enqueue', { url: URL1, quality: 720, offsetSec: 0, importToResolve: false });
+  assert.equal(probes.length, 2, 'the forced result is cached for enqueue');
 });

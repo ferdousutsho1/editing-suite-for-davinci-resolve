@@ -352,7 +352,8 @@
       var seq = ++probeSeq;
       current = null;
       setCard('loading');
-      suite.grabber.probe(text).then(function (res) {
+      // force (Enter, or retry after an update) reads the video again instead of the main-side cache.
+      suite.grabber.probe(text, force ? { force: true } : undefined).then(function (res) {
         if (seq !== probeSeq) return;
         current = res;
         setCard('ready', res);
@@ -380,9 +381,13 @@
       var types = dt && dt.types ? Array.prototype.slice.call(dt.types) : [];
       return types.indexOf('text/uri-list') !== -1 || types.indexOf('text/plain') !== -1;
     }
+    // Drops on the settings sheet (or anything layered over the main view) are ignored.
+    function overSheet(e) {
+      return !!(e.target && e.target.closest && e.target.closest('.sheet-layer'));
+    }
     function onDragOver(e) {
       e.preventDefault();
-      if (!carriesText(e.dataTransfer)) return;
+      if (overSheet(e) || !carriesText(e.dataTransfer)) return;
       e.dataTransfer.dropEffect = 'copy';
       urlRow.classList.add('is-drop');
     }
@@ -393,7 +398,7 @@
       e.preventDefault();
       urlRow.classList.remove('is-drop');
       var dt = e.dataTransfer;
-      if (!dt) return;
+      if (!dt || overSheet(e)) return;
       var text = F.droppedText(dt.getData('text/uri-list'), dt.getData('text/plain'));
       if (!text) return;
       urlInput.value = text;

@@ -10,9 +10,13 @@ const PROGRESS_TEMPLATE =
   'download:ES|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s';
 
 const BASE_NAME = 'media';
+// Per-job temp folders live in <destDir>/.editingsuite-tmp/<job id>.
+const TMP_PARENT = '.editingsuite-tmp';
+const PROBE_TIMEOUT_MS = 60000;
 
 function commonArgs(tools) {
-  const args = ['--no-playlist', '--no-warnings'];
+  // --ignore-config: a user's yt-dlp.conf must not change formats, paths or output.
+  const args = ['--ignore-config', '--no-playlist', '--no-warnings'];
   if (tools && tools.node) args.push('--js-runtimes', `node:${tools.node}`);
   return args;
 }
@@ -80,22 +84,68 @@ function parseProgressLine(line) {
 
 const UPDATE_HINT = 'Try "Update yt-dlp" in Settings.';
 
-function friendlyError(stderr) {
+// What kind of failure yt-dlp reported: 'HTTP_403' | 'FORMAT_UNAVAILABLE' |
+// 'SIGN_IN' | 'VIDEO_UNAVAILABLE' | null. The service retries on HTTP_403 only.
+function errorCode(stderr) {
   const text = String(stderr || '');
-  if (/Sign in to confirm/i.test(text)) {
-    return 'YouTube wants a sign-in for this video (age-restricted or bot check).';
-  }
-  if (/HTTP Error 403|Requested format is not available/i.test(text)) {
-    return `YouTube refused this download. ${UPDATE_HINT}`;
-  }
-  if (/Video unavailable/i.test(text)) return 'This video is unavailable.';
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (/Sign in to confirm/i.test(text)) return 'SIGN_IN';
+  if (/HTTP Error 403/i.test(text)) return 'HTTP_403';
+  if (/Requested format is not available/i.test(text)) return 'FORMAT_UNAVAILABLE';
+  if (/Video unavailable/i.test(text)) return 'VIDEO_UNAVAILABLE';
+  return null;
+}
+
+const MESSAGES = {
+  SIGN_IN: 'YouTube wants a sign-in for this video (age-restricted or bot check).',
+  HTTP_403: `YouTube refused this download. ${UPDATE_HINT}`,
+  FORMAT_UNAVAILABLE: `YouTube no longer offers that format. ${UPDATE_HINT}`,
+  VIDEO_UNAVAILABLE: 'This video is unavailable.',
+};
+
+function friendlyError(stderr) {
+  const code = errorCode(stderr);
+  if (code) return MESSAGES[code];
+  const lines = String(stderr || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return lines.length ? lines[lines.length - 1] : 'The download failed for an unknown reason.';
 }
 
-async function probe(url, tools, { signal, run = proc.run } = {}) {
-  const r = await run(tools.ytdlp, buildProbeArgs(url, tools), { signal });
-  if (r.code !== 0) throw new Error(friendlyError(r.stderr));
+// An Error with the friendly message, and errorCode() as .code when known.
+function ytdlpError(stderr) {
+  const err = new Error(friendlyError(stderr));
+  const code = errorCode(stderr);
+  if (code) err.code = code;
+  return err;
+}
+
+function destExistsError() {
+  const err = new Error('A file with that name is already in the folder.');
+  err.code = 'DEST_EXISTS';
+  return err;
+}
+
+// A probe that hangs (network, a stuck extractor) is killed after timeoutMs.
+async function probe(url, tools, { signal, run = proc.run, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (signal) {
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs);
+  let r;
+  try {
+    r = await run(tools.ytdlp, buildProbeArgs(url, tools), { signal: ac.signal });
+  } catch (err) {
+    if (timedOut && !(signal && signal.aborted)) {
+      throw new Error('Reading the video took too long (over a minute). Check your connection and try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+  if (r.code !== 0) throw ytdlpError(r.stderr);
   try {
     return JSON.parse(r.stdout);
   } catch {
@@ -133,7 +183,11 @@ async function download(
   if (needsTranscode && !tools.ffmpeg) {
     throw new Error('ffmpeg was not found. Install it with: winget install Gyan.FFmpeg');
   }
-  let wroteDest = false;
+  // Never overwrite (or later delete) a file this job did not create. The
+  // service treats an existing destPath as already downloaded, so this only
+  // trips on a race.
+  if (fs.existsSync(destPath)) throw destExistsError();
+  let wroteDest = false; // true while destPath holds this job's unfinished output
   try {
     fs.mkdirSync(tmpDir, { recursive: true });
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -148,11 +202,12 @@ async function download(
         else if (line.trim() && !line.startsWith('[')) printed = line.trim();
       },
     });
-    if (r.code !== 0) throw new Error(friendlyError(r.stderr));
+    if (r.code !== 0) throw ytdlpError(r.stderr);
 
     let source = printed && fs.existsSync(printed) ? printed : findFinishedFile(tmpDir);
     if (!source) throw new Error('The download finished but no file was produced.');
 
+    if (fs.existsSync(destPath)) throw destExistsError(); // appeared while downloading
     if (needsTranscode) {
       emit({ phase: 'converting', percent: null, speedBps: null, etaSec: null });
       wroteDest = true;
@@ -179,6 +234,11 @@ async function download(
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     } catch { /* best effort */ }
+    // Then the shared temp parent, once no other job uses it (rmdir only removes an empty folder).
+    const parent = path.dirname(tmpDir);
+    if (path.basename(parent) === TMP_PARENT) {
+      try { fs.rmdirSync(parent); } catch { /* not empty, or locked */ }
+    }
   }
 }
 
@@ -190,6 +250,7 @@ module.exports = {
   videoEncodeArgs,
   parseProgressLine,
   friendlyError,
+  errorCode,
   probe,
   download,
 };

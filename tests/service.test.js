@@ -16,6 +16,9 @@ const info = {
 };
 
 const REFUSED = 'YouTube refused this download. Try "Update yt-dlp" in Settings.';
+const refused = () => Object.assign(new Error(REFUSED), { code: 'HTTP_403' });
+const NO_FORMAT = 'YouTube no longer offers that format. Try "Update yt-dlp" in Settings.';
+const noFormat = () => Object.assign(new Error(NO_FORMAT), { code: 'FORMAT_UNAVAILABLE' });
 const DEST = path.join('D:', 'proj', 'media');
 const OTHER = path.join('D:', 'other');
 const FILE = path.join(DEST, 'My Clip [abc] 1080p.mp4');
@@ -59,7 +62,8 @@ function setup({ history = [], existing = new Set(), downloadImpl, importImpl, e
     copyFile: async (from, to) => { calls.copyFile.push([from, to]); },
   };
   const tools = { ytdlp: 'yt-dlp.exe', ffmpeg: 'ffmpeg.exe' };
-  const service = createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder });
+  const probe = probeImpl ? async (url, opts) => { calls.probe.push([url, opts]); return probeImpl(url, opts); } : undefined;
+  const service = createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, probe });
   return { service, calls, tools };
 }
 
@@ -215,7 +219,7 @@ test('cached job (R2): file gone throws FILE_MISSING and nothing downloads or im
   const { service, calls } = setup({ history: hist, existing: new Set() });
   await assert.rejects(
     () => service.runJob(makeJob({ info: null, cached: { path: hist[0].path, height: 720 } }), {}),
-    (e) => e.message === 'FILE_MISSING',
+    (e) => e.code === 'FILE_MISSING' && e.message === 'The saved file was moved or deleted. Download it again?',
   );
   assert.equal(calls.download.length, 0);
   assert.equal(calls.importFile.length, 0);
@@ -224,13 +228,14 @@ test('cached job (R2): file gone throws FILE_MISSING and nothing downloads or im
 
 test('quality unavailable surfaces QUALITY_UNAVAILABLE', async () => {
   const { service } = setup();
-  await assert.rejects(() => service.runJob(makeJob({ quality: 2160 }), {}), /QUALITY_UNAVAILABLE/);
+  await assert.rejects(() => service.runJob(makeJob({ quality: 2160 }), {}),
+    (e) => e.code === 'QUALITY_UNAVAILABLE' && e.message === "That quality isn't available for this video.");
 });
 
 test('R11: retries once when YouTube refused the download', async () => {
   const { service, calls } = setup({
     downloadImpl: async (args, t, o, n) => {
-      if (n === 1) throw new Error(REFUSED);
+      if (n === 1) throw refused();
       return args.destPath;
     },
   });
@@ -241,7 +246,7 @@ test('R11: retries once when YouTube refused the download', async () => {
 
 test('R11: retries only once', async () => {
   const { service, calls } = setup({
-    downloadImpl: async () => { throw new Error(REFUSED); },
+    downloadImpl: async () => { throw refused(); },
   });
   await assert.rejects(() => service.runJob(makeJob(), {}), /YouTube refused this download/);
   assert.equal(calls.download.length, 2);
@@ -311,7 +316,7 @@ test('abort during importFile: CANCELLED and placeClip is not called', async () 
 test('abort during a refused download: no R11 retry, CANCELLED', async () => {
   const ac = new AbortController();
   const { service, calls } = setup({
-    downloadImpl: async () => { ac.abort(); throw new Error(REFUSED); },
+    downloadImpl: async () => { ac.abort(); throw refused(); },
   });
   await assert.rejects(() => service.runJob(makeJob(), { signal: ac.signal }), /CANCELLED/);
   assert.equal(calls.download.length, 1);
@@ -364,4 +369,78 @@ test('Download only: the project is never queried', async () => {
   const { service, calls } = setup({ projectName: 'Other' });
   await service.runJob(makeJob({ importToResolve: false }), {});
   assert.equal(calls.getProjectName, 0);
+});
+
+// ---- never clobber an existing file (final review minor #10)
+
+test('a file already at the destination (not in history) is used, never downloaded over', async () => {
+  const { service, calls } = setup({ existing: new Set([FILE]) });
+  const r = await service.runJob(makeJob(), {});
+  assert.equal(calls.download.length, 0);
+  assert.equal(r.path, FILE);
+  assert.equal(calls.importFile[0][0], FILE);
+  assert.equal(calls.addHistory[0].path, FILE);
+});
+
+// ---- R11 scope (final review minor #18)
+
+test('R11: "Requested format is not available" is not retried as-is; it re-probes once and re-picks', async () => {
+  const fresh = { formats: [video('299', 'avc1.64002a', 1920, 1080, 6000), audio('140', 'mp4a.40.2', 129)] };
+  const { service, calls } = setup({
+    probeImpl: async () => fresh,
+    downloadImpl: async (args, t, o, n) => { if (n === 1) throw noFormat(); return args.destPath; },
+  });
+  const r = await service.runJob(makeJob(), {});
+  assert.equal(calls.probe.length, 1);
+  assert.equal(calls.probe[0][0], 'https://youtu.be/abc');
+  assert.deepEqual(calls.download.map((d) => d.args.formatSpec), ['137+140', '299+140']);
+  assert.equal(r.path, FILE);
+});
+
+test('R11: a re-probe that changes the height downloads and records the new height', async () => {
+  const fresh = { formats: [video('136', 'avc1.4d401f', 1280, 720, 2000), audio('140', 'mp4a.40.2', 129)] };
+  const { service, calls } = setup({
+    probeImpl: async () => fresh,
+    downloadImpl: async (args, t, o, n) => { if (n === 1) throw noFormat(); return args.destPath; },
+  });
+  const r = await service.runJob(makeJob({ quality: 'best' }), { onProgress: (p) => calls.progress.push(p) });
+  assert.equal(r.path, path.join(DEST, 'My Clip [abc] 720p.mp4'));
+  assert.equal(calls.addHistory[0].height, 720);
+  assert.deepEqual(calls.progress.filter((p) => 'height' in p).map((p) => p.height), [1440, 720]);
+});
+
+test('R11: format unavailable twice fails after one re-probe', async () => {
+  const { service, calls } = setup({ probeImpl: async () => info, downloadImpl: async () => { throw noFormat(); } });
+  await assert.rejects(() => service.runJob(makeJob(), {}), (e) => e.code === 'FORMAT_UNAVAILABLE');
+  assert.equal(calls.probe.length, 1);
+  assert.equal(calls.download.length, 2);
+});
+
+test('R11: a re-probe that no longer has the quality fails with QUALITY_UNAVAILABLE', async () => {
+  const { service } = setup({
+    probeImpl: async () => ({ formats: [video('136', 'avc1.4d401f', 1280, 720, 2000)] }),
+    downloadImpl: async () => { throw noFormat(); },
+  });
+  await assert.rejects(() => service.runJob(makeJob({ quality: 1080 }), {}), (e) => e.code === 'QUALITY_UNAVAILABLE');
+});
+
+test('R11: format unavailable without a probe function is not retried', async () => {
+  const { service, calls } = setup({ downloadImpl: async () => { throw noFormat(); } });
+  await assert.rejects(() => service.runJob(makeJob(), {}), /no longer offers/);
+  assert.equal(calls.download.length, 1);
+});
+
+test('R11: a refusal without the HTTP_403 code is not retried', async () => {
+  const { service, calls } = setup({ downloadImpl: async () => { throw new Error(REFUSED); } });
+  await assert.rejects(() => service.runJob(makeJob(), {}), /refused/);
+  assert.equal(calls.download.length, 1);
+});
+
+test('a cache copy whose target already exists uses it and never copies over it', async () => {
+  const from = path.join(OTHER, 'My Clip [abc] 1080p.mp4');
+  const { service, calls } = setup({ history: [{ videoId: 'abc', height: 1080, path: from }], existing: new Set([from, FILE]) });
+  const r = await service.runJob(makeJob(), {});
+  assert.equal(calls.copyFile.length, 0);
+  assert.equal(calls.download.length, 0);
+  assert.equal(r.path, FILE);
 });

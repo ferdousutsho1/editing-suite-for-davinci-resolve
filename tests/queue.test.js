@@ -291,3 +291,20 @@ test('R19: a height-only progress event sets height without clearing progress, a
   assert.equal(s.speedBps, 5);
   h.calls[0].d.resolve({ path: 'x' });
 });
+
+test('job state carries the url, and an error keeps its code (null when none)', async () => {
+  const h = harness();
+  const q = createQueue(h.runJob);
+  const a = q.add(job({ url: 'https://youtu.be/abc' }));
+  assert.equal(byId(q, a).url, 'https://youtu.be/abc');
+  assert.equal(byId(q, a).code, null);
+  h.calls[0].d.reject(Object.assign(new Error('The saved file was moved or deleted. Download it again?'), { code: 'FILE_MISSING' }));
+  await tick();
+  assert.equal(byId(q, a).status, 'error');
+  assert.equal(byId(q, a).code, 'FILE_MISSING');
+  const b = q.add(job());
+  h.calls[1].d.reject(new Error('plain'));
+  await tick();
+  assert.equal(byId(q, b).code, null);
+  assert.equal(byId(q, b).url, null);
+});

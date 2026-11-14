@@ -5,7 +5,29 @@ const { pickFormats } = require('./formats');
 const { findCached } = require('./cache');
 const { buildFilename } = require('../../core/paths');
 
-const REFUSED_PREFIX = 'YouTube refused this download';
+// Error codes that reach the user get a sentence here, in one place. The
+// queue keeps .code on the job (the UI offers "Download again" for
+// FILE_MISSING). CANCELLED is a status, not a message, and stays as it is.
+const CODE_MESSAGES = {
+  FILE_MISSING: 'The saved file was moved or deleted. Download it again?',
+  QUALITY_UNAVAILABLE: "That quality isn't available for this video.",
+};
+
+function codedError(code) {
+  const err = new Error(CODE_MESSAGES[code] || code);
+  err.code = code;
+  return err;
+}
+
+// pickFormats with its QUALITY_UNAVAILABLE turned into a sentence.
+function pick(info, quality) {
+  try {
+    return pickFormats(info, quality);
+  } catch (err) {
+    if (err && err.message === 'QUALITY_UNAVAILABLE') throw codedError('QUALITY_UNAVAILABLE');
+    throw err;
+  }
+}
 
 // One job end to end: choose formats -> cache check -> download/copy ->
 // import into Resolve -> place on the timeline. History is recorded as soon as
@@ -14,7 +36,9 @@ const REFUSED_PREFIX = 'YouTube refused this download';
 // deps.fs needs existsSync, mkdirSync and a promise-returning copyFile
 // (pass fs.promises.copyFile). deps.encoder is a string or an async function
 // returning one; it is only awaited when a transcode is needed.
-function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
+// deps.probe(url, {signal}) -> fresh yt-dlp info, bypassing any cache; used
+// once when a download says the chosen format is no longer available.
+function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, probe }) {
   function throwIfAborted(signal) {
     if (signal && signal.aborted) throw new Error('CANCELLED');
   }
@@ -22,19 +46,6 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
   async function resolveEncoder(transcode) {
     if (!(transcode && (transcode.video || transcode.audio))) return undefined;
     return typeof encoder === 'function' ? encoder() : encoder;
-  }
-
-  async function downloadWithRetry(args, opts) {
-    try {
-      return await ytdlp.download(args, tools, opts);
-    } catch (err) {
-      // YouTube refusals are often transient (a stale signature); try once more.
-      if (err && typeof err.message === 'string' && err.message.startsWith(REFUSED_PREFIX)) {
-        throwIfAborted(opts.signal);
-        return ytdlp.download(args, tools, opts);
-      }
-      throw err;
-    }
   }
 
   async function runJob(job, { signal, onProgress } = {}) {
@@ -48,7 +59,7 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
     if (job.cached) {
       height = job.cached.height;
     } else {
-      formats = pickFormats(job.info, job.quality);
+      formats = pick(job.info, job.quality);
       height = formats.height;
     }
     const plan = findCached(
@@ -56,27 +67,60 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
       { videoId: job.videoId, height, destDir: job.destDir },
       fs.existsSync,
     );
-    if (job.cached && plan.action === 'download') throw new Error('FILE_MISSING');
+    if (job.cached && plan.action === 'download') throw codedError('FILE_MISSING');
     emit({ phase: 'downloading', height }); // lets the queue show it and place it again later
+
+    // Download `fm` into destDir. A file already at the destination (say, from
+    // before history was cleared) counts as downloaded: it is never overwritten.
+    async function fetch(fm) {
+      const destPath = path.join(job.destDir, buildFilename(job.title, job.videoId, fm.height));
+      if (fs.existsSync(destPath)) return destPath;
+      const tmpDir = path.join(job.destDir, '.editingsuite-tmp', job.id);
+      const opts = { signal, onProgress };
+      const enc = await resolveEncoder(fm.transcode);
+      if (enc !== undefined) opts.encoder = enc;
+      return ytdlp.download(
+        { url: job.url, formatSpec: fm.formatSpec, transcode: fm.transcode, destPath, tmpDir },
+        tools,
+        opts,
+      );
+    }
 
     // 2. Get the file into destDir.
     let filePath;
     if (plan.action === 'use') {
       filePath = plan.path;
     } else if (plan.action === 'copy') {
-      fs.mkdirSync(job.destDir, { recursive: true });
-      await fs.copyFile(plan.from, plan.to);
-      filePath = plan.to;
+      if (fs.existsSync(plan.to)) {
+        filePath = plan.to; // never copy over an existing file
+      } else {
+        fs.mkdirSync(job.destDir, { recursive: true });
+        await fs.copyFile(plan.from, plan.to);
+        filePath = plan.to;
+      }
     } else {
-      const destPath = path.join(job.destDir, buildFilename(job.title, job.videoId, height));
-      const tmpDir = path.join(job.destDir, '.editingsuite-tmp', job.id);
-      const opts = { signal, onProgress };
-      const enc = await resolveEncoder(formats.transcode);
-      if (enc !== undefined) opts.encoder = enc;
-      filePath = await downloadWithRetry(
-        { url: job.url, formatSpec: formats.formatSpec, transcode: formats.transcode, destPath, tmpDir },
-        opts,
-      );
+      try {
+        filePath = await fetch(formats);
+      } catch (err) {
+        throwIfAborted(signal);
+        const code = err && err.code;
+        if (code === 'HTTP_403') {
+          // YouTube 403s are often transient (a stale signature); try once more.
+          filePath = await fetch(formats);
+        } else if (code === 'FORMAT_UNAVAILABLE' && typeof probe === 'function') {
+          // The format list changed since the probe: read it again, re-pick, retry once.
+          const fresh = await probe(job.url, { signal });
+          throwIfAborted(signal);
+          formats = pick(fresh, job.quality);
+          if (formats.height !== height) {
+            height = formats.height;
+            emit({ phase: 'downloading', height });
+          }
+          filePath = await fetch(formats);
+        } else {
+          throw err;
+        }
+      }
     }
 
     // 3. History first, so a failed import can be retried from history.

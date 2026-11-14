@@ -6,81 +6,140 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const proc = require('./proc');
-const { run } = proc;
 const { videoEncodeArgs } = require('../apps/clip-grabber/ytdlp');
 
 const YTDLP_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
 const MAX_REDIRECTS = 5;
+const INSTALL_TIMEOUT_MS = 120000; // the whole yt-dlp download
+const INSTALL_STALL_MS = 30000; // no bytes for this long
+const UPDATE_TIMEOUT_MS = 120000;
 
-async function whereFirst(name) {
-  try {
-    const r = await run('where.exe', [name]);
-    if (r.code !== 0) return null;
-    const first = r.stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
-    return first || null;
-  } catch {
-    return null;
+// First <dir>\<name>.exe on PATH (Windows: ';'-separated, entries may be quoted).
+// Replaces where.exe: no process, and only .exe files count.
+function findOnPath(name, { envPath = process.env.PATH, existsSync = fs.existsSync } = {}) {
+  for (const raw of String(envPath || '').split(';')) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1').trim();
+    if (!dir) continue;
+    const candidate = path.win32.join(dir, `${name}.exe`);
+    try {
+      if (existsSync(candidate)) return candidate;
+    } catch { /* unreadable entry: skip */ }
   }
+  return null;
 }
 
-async function locateTools({ localBinDir } = {}) {
+// yt-dlp: the app's own copy in localBinDir first, then PATH. ffmpeg and node: PATH.
+async function locateTools({ localBinDir, envPath = process.env.PATH, existsSync = fs.existsSync } = {}) {
+  const opts = { envPath, existsSync };
   let ytdlp = null;
   if (localBinDir) {
-    const local = path.join(localBinDir, 'yt-dlp.exe');
-    if (fs.existsSync(local)) ytdlp = local;
+    const local = path.win32.join(localBinDir, 'yt-dlp.exe');
+    if (existsSync(local)) ytdlp = local;
   }
-  if (!ytdlp) ytdlp = await whereFirst('yt-dlp');
-  const [ffmpeg, node] = await Promise.all([whereFirst('ffmpeg'), whereFirst('node')]);
-  return { ytdlp, ffmpeg, node };
+  if (!ytdlp) ytdlp = findOnPath('yt-dlp', opts);
+  return { ytdlp, ffmpeg: findOnPath('ffmpeg', opts), node: findOnPath('node', opts) };
 }
 
-function download(url, dest, redirectsLeft) {
+// Downloads url to dest, following redirects. Rejects after timeoutMs overall,
+// or stallMs without a byte. The file stream is closed before rejecting, so
+// the caller can delete dest.
+function fetchToFile(url, dest, { get, timeoutMs, stallMs, maxRedirects }) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'editing-suite' } }, (res) => {
-      const status = res.statusCode || 0;
-      if (status >= 300 && status < 400 && res.headers.location) {
-        res.resume();
-        if (redirectsLeft <= 0) {
-          reject(new Error('Too many redirects while downloading yt-dlp.'));
+    let settled = false;
+    let req = null;
+    let res = null;
+    let out = null;
+    let stallTimer = null;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(overallTimer);
+      clearTimeout(stallTimer);
+      if (!err) { resolve(); return; }
+      if (res) res.destroy();
+      if (req) req.destroy();
+      if (out && !out.closed) {
+        out.once('close', () => reject(err));
+        out.destroy();
+      } else {
+        reject(err);
+      }
+    };
+    const overallTimer = setTimeout(() => {
+      finish(new Error('Downloading yt-dlp took too long. Check your connection and try again.'));
+    }, timeoutMs);
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        finish(new Error('The yt-dlp download stalled. Check your connection and try again.'));
+      }, stallMs);
+    };
+
+    const request = (u, redirectsLeft) => {
+      armStall();
+      req = get(u, { headers: { 'User-Agent': 'editing-suite' } }, (r) => {
+        if (settled) { r.resume(); return; }
+        res = r;
+        armStall();
+        const status = r.statusCode || 0;
+        if (status >= 300 && status < 400 && r.headers.location) {
+          r.resume();
+          if (redirectsLeft <= 0) {
+            finish(new Error('Too many redirects while downloading yt-dlp.'));
+            return;
+          }
+          request(new URL(r.headers.location, u).toString(), redirectsLeft - 1);
           return;
         }
-        const next = new URL(res.headers.location, url).toString();
-        download(next, dest, redirectsLeft - 1).then(resolve, reject);
-        return;
-      }
-      if (status !== 200) {
-        res.resume();
-        reject(new Error(`Downloading yt-dlp failed (HTTP ${status}).`));
-        return;
-      }
-      const out = fs.createWriteStream(dest);
-      res.pipe(out);
-      out.on('finish', () => out.close((err) => (err ? reject(err) : resolve())));
-      out.on('error', reject);
-      res.on('error', reject);
-    });
-    req.on('error', reject);
+        if (status !== 200) {
+          r.resume();
+          finish(new Error(`Downloading yt-dlp failed (HTTP ${status}).`));
+          return;
+        }
+        out = fs.createWriteStream(dest);
+        r.on('data', armStall);
+        r.on('error', finish);
+        out.on('error', finish);
+        out.on('finish', () => out.close((err) => finish(err || null)));
+        r.pipe(out);
+      });
+      req.on('error', finish);
+    };
+    request(url, maxRedirects);
   });
 }
 
-async function installYtDlp(localBinDir) {
+async function installYtDlp(localBinDir, {
+  get = https.get, timeoutMs = INSTALL_TIMEOUT_MS, stallMs = INSTALL_STALL_MS, url = YTDLP_URL,
+} = {}) {
   fs.mkdirSync(localBinDir, { recursive: true });
   const final = path.join(localBinDir, 'yt-dlp.exe');
   const part = final + '.part';
   try {
-    await download(YTDLP_URL, part, MAX_REDIRECTS);
+    await fetchToFile(url, part, { get, timeoutMs, stallMs, maxRedirects: MAX_REDIRECTS });
     fs.renameSync(part, final);
   } catch (err) {
-    fs.rmSync(part, { force: true });
+    try { fs.rmSync(part, { force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* best effort */ }
     throw err;
   }
   return final;
 }
 
-async function updateYtDlp(ytdlpPath) {
-  const r = await run(ytdlpPath, ['-U']);
+async function updateYtDlp(ytdlpPath, { run = proc.run, timeoutMs = UPDATE_TIMEOUT_MS } = {}) {
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs);
+  let r;
+  try {
+    r = await run(ytdlpPath, ['-U'], { signal: ac.signal });
+  } catch (err) {
+    if (timedOut) throw new Error('Updating yt-dlp took too long. Check your connection and try again.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   if (r.code !== 0) {
-    const last = r.stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop();
+    const last = String(r.stderr || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop();
     throw new Error(last || 'yt-dlp update failed.');
   }
   return r.stdout;
@@ -120,4 +179,4 @@ function detectEncoder(ffmpegPath, { run: runFn = proc.run, timeoutMs = ENCODER_
   return encoderCache.get(ffmpegPath);
 }
 
-module.exports = { locateTools, installYtDlp, updateYtDlp, detectEncoder };
+module.exports = { locateTools, findOnPath, installYtDlp, updateYtDlp, detectEncoder };

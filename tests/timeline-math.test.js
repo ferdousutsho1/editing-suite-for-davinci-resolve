@@ -115,3 +115,26 @@ test('sourceRange: invalid non-fps inputs throw BAD_INPUT', () => {
   assert.throws(() => sourceRange({ ...ok, durationTlFrames: -5 }), /BAD_INPUT/);
   assert.throws(() => sourceRange({ ...ok, durationTlFrames: 0 }), /BAD_INPUT/);
 });
+
+// ---- one-frame overshoot (final review minor #16)
+
+test('sourceRange: 25 fps timeline / 24 fps source never places past the marked range', () => {
+  for (const durationTlFrames of [2, 13, 24, 25, 26, 49, 120, 125, 1001]) {
+    const r = sourceRange({ offsetSec: 0, durationTlFrames, tlFps: 25, clipFps: 24, clipFrames: 100000 });
+    assert.ok(r.placedTlFrames <= durationTlFrames, `${durationTlFrames}: placed ${r.placedTlFrames}`);
+    assert.ok((r.srcFrames * 25) / 24 <= durationTlFrames + 1e-9, `${durationTlFrames}: source covers ${(r.srcFrames * 25) / 24}`);
+  }
+  // A 1-frame range cannot hold one whole 24 fps frame (1.04 timeline frames): EMPTY_RANGE, not an overshoot.
+  assert.throws(() => sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: 25, clipFps: 24, clipFrames: 100000 }), /EMPTY_RANGE/);
+  // 120 tl frames at 25 = 4.8 s = 115.2 source frames: 115, not 116 (116 would run 0.33 frames past Out).
+  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 25, clipFps: 24, clipFrames: 100000 }).srcFrames, 115);
+});
+
+test('sourceRange: exact ratios are not floored down by floating point', () => {
+  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 48, tlFps: 23.976, clipFps: 29.97, clipFrames: 3000 }).srcFrames, 60);
+  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 3000 }).srcFrames, 150);
+  for (const d of [1, 7, 100, 1000, 12345]) {
+    assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps: 29.97, clipFps: 29.97, clipFrames: 1e6 }).srcFrames, d);
+    assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps: 23.976, clipFps: 59.94, clipFrames: 1e6 }).srcFrames, d * 2.5 | 0);
+  }
+});

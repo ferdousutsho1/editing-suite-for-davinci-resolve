@@ -21,6 +21,8 @@ function markRange(markInOut) {
   return { in: v.in, out: v.out, durationFrames: v.out - v.in + (MARK_OUT_INCLUSIVE ? 1 : 0) };
 }
 
+const FLOOR_EPSILON = 1e-6;
+
 const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
 
 // Which part of the source clip fills the marked range, in source-clip frames.
@@ -31,9 +33,13 @@ function sourceRange({ offsetSec, durationTlFrames, tlFps, clipFps, clipFrames }
   if (!Number.isFinite(clipFrames) || clipFrames < 1) throw new Error('BAD_INPUT');
   const startFrame = Math.round(offsetSec * clipFps);
   if (startFrame >= clipFrames) throw new Error('OFFSET_PAST_END');
-  const want = Math.round((durationTlFrames * clipFps) / tlFps);
+  // Floor, not round: the placed clip must never run past the Out mark. The
+  // small epsilon keeps exact ratios (48 frames at 23.976 -> 60 at 29.97)
+  // from losing a frame to floating point.
+  const want = Math.floor((durationTlFrames * clipFps) / tlFps + FLOOR_EPSILON);
   const srcFrames = Math.min(want, clipFrames - startFrame);
-  const placedTlFrames = Math.round((srcFrames * tlFps) / clipFps);
+  // srcFrames covers at most durationTlFrames, so this rounds to <= it.
+  const placedTlFrames = Math.min(durationTlFrames, Math.round((srcFrames * tlFps) / clipFps));
   if (srcFrames < 1 || placedTlFrames < 1) throw new Error('EMPTY_RANGE');
   return {
     startFrame,

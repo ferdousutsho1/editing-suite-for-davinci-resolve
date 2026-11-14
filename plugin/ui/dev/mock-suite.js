@@ -2,7 +2,7 @@
 
 // DEV ONLY. A fake window.suite for previewing the UI in a plain browser
 // (plugin/ui/preview.html). main.js never loads this file.
-// Query params: ?setup=1 (yt-dlp missing), ?ctx=nomarks|off|hang|slow,
+// Query params: ?setup=1 (yt-dlp missing), ?setup=ffmpeg (yt-dlp, ffmpeg and node missing), ?ctx=nomarks|off|hang|slow,
 // ?result=changed|short|nomarks|project|missing, ?hdr=1 (2160p/Best are HDR-only).
 // ?result=changed snapshots a timeline other than the current one, so
 // "Place on Edit B" answers SWITCH_TIMELINE.
@@ -18,7 +18,8 @@
   var THUMB = 'https://i.ytimg.com/vi/' + ID + '/hqdefault.jpg';
 
   var tools = { ytdlp: q.get('setup') ? null : 'C:\\Users\\USER\\AppData\\Local\\EditingSuite\\bin\\yt-dlp.exe',
-    ffmpeg: 'C:\\ffmpeg\\bin\\ffmpeg.exe', node: 'C:\\Program Files\\nodejs\\node.exe' };
+    ffmpeg: q.get('setup') === 'ffmpeg' ? null : 'C:\\ffmpeg\\bin\\ffmpeg.exe',
+    node: q.get('setup') === 'ffmpeg' ? null : 'C:\\Program Files\\nodejs\\node.exe' };
   var media = 'C:\\Users\\USER\\DaVinci Resolve Media';
   var hist = function (title, h, at) {
     return { videoId: ID, url: 'https://www.youtube.com/watch?v=' + ID, title: title, channel: 'Blender', thumbnail: THUMB,
