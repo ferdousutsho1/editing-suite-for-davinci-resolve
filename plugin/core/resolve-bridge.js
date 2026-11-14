@@ -9,6 +9,10 @@ const DISCONNECTED = Object.freeze({
   timeline: null,
 });
 
+const CONTEXT_TIMEOUT_MS = 4000;
+const PLANNED_TRACK_TTL_MS = 3000;
+const ABANDON_READ_MS = 30000;
+
 const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
 
 // sourceRange errors that mean "this clip or timeline can't be placed" map to a PlaceResult reason.
@@ -24,14 +28,28 @@ const SOURCE_ERROR_REASON = {
  * getResolvePromise) so the bridge can be unit-tested with fakes.
  * Every Resolve API method returns a Promise, so every call is awaited.
  *
+ * getContext is polled by the UI every 1.5 s, so it is kept cheap: callers
+ * share one in-flight read, a read that takes longer than contextTimeoutMs
+ * answers with the last context (stale: true), and the planned track is
+ * cached for plannedTrackTtlMs per timeline, marks and video track count.
+ *
  * @param {() => Promise<object|null>} getResolve
+ * @param {{contextTimeoutMs?: number, plannedTrackTtlMs?: number, abandonAfterMs?: number, now?: () => number}} [options]
  */
-function createBridge(getResolve) {
+function createBridge(getResolve, {
+  contextTimeoutMs = CONTEXT_TIMEOUT_MS,
+  plannedTrackTtlMs = PLANNED_TRACK_TTL_MS,
+  abandonAfterMs = ABANDON_READ_MS,
+  now = Date.now,
+} = {}) {
   // Busy ranges per track: result[0] is track 1. Item ends are as Resolve reports them.
-  async function readTracks(timeline, type) {
-    const count = await timeline.GetTrackCount(type);
+  // Track 1 is never a placement candidate (pickTrack starts at track 2), so
+  // its items are not read: on a long timeline that is most of the calls.
+  async function readTracks(timeline, type, knownCount) {
+    const count = knownCount != null ? knownCount : await timeline.GetTrackCount(type);
     const indexes = Array.from({ length: count }, (_, i) => i + 1);
     return Promise.all(indexes.map(async (i) => {
+      if (i === 1) return [];
       const items = (await timeline.GetItemListInTrack(type, i)) || [];
       return Promise.all(items.map(async (it) => {
         const [start, end] = await Promise.all([it.GetStart(), it.GetEnd()]);
@@ -40,7 +58,43 @@ function createBridge(getResolve) {
     }));
   }
 
-  async function getContext() {
+  // plannedTrack cache: {key, at, plannedTrack}.
+  let trackCache = null;
+  async function plannedTrackFor(tl, id, startFrame, marks) {
+    const count = await tl.GetTrackCount('video');
+    const key = JSON.stringify([id, startFrame, marks.in, marks.out, count]);
+    if (trackCache && trackCache.key === key && now() - trackCache.at < plannedTrackTtlMs) return trackCache.plannedTrack;
+    const recStart = startFrame + marks.in;
+    const plannedTrack = pickTrack(await readTracks(tl, 'video', count), recStart, recStart + marks.durationFrames);
+    trackCache = { key, at: now(), plannedTrack };
+    return plannedTrack;
+  }
+
+  // One shared read at a time. A read that never settles is abandoned after
+  // abandonAfterMs so the bridge can recover if Resolve drops a call.
+  let ctxRead = null;
+  let ctxReadStarted = 0;
+  let lastContext = null;
+  function getContext() {
+    if (!ctxRead || now() - ctxReadStarted > abandonAfterMs) {
+      const read = readContext().then((ctx) => { lastContext = ctx; return ctx; });
+      ctxRead = read;
+      ctxReadStarted = now();
+      read.then(() => { if (ctxRead === read) ctxRead = null; }, () => { if (ctxRead === read) ctxRead = null; });
+    }
+    const read = ctxRead;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        resolve(lastContext ? { ...lastContext, stale: true } : { ...DISCONNECTED });
+      }, contextTimeoutMs);
+      read.then(
+        (ctx) => { clearTimeout(timer); resolve(ctx); },
+        () => { clearTimeout(timer); resolve({ ...DISCONNECTED }); },
+      );
+    });
+  }
+
+  async function readContext() {
     let resolve;
     try {
       resolve = await getResolve();
@@ -70,11 +124,7 @@ function createBridge(getResolve) {
         ]);
         const fps = parseFloat(fpsSetting);
         const marks = markRange(markInOut);
-        let plannedTrack = null;
-        if (marks) {
-          const recStart = startFrame + marks.in;
-          plannedTrack = pickTrack(await readTracks(tl, 'video'), recStart, recStart + marks.durationFrames);
-        }
+        const plannedTrack = marks ? await plannedTrackFor(tl, id, startFrame, marks) : null;
         timeline = { id, name, fps: validFps(fps) ? fps : null, startFrame, marks, plannedTrack };
       }
 

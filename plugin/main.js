@@ -6,6 +6,7 @@ const { pathToFileURL } = require('url');
 const fs = require('fs');
 const WorkflowIntegration = require('./WorkflowIntegration.node');
 const { createBridge } = require('./core/resolve-bridge');
+const { createResolveConnection } = require('./core/resolve-connection');
 const { createSettings, DEFAULTS } = require('./core/settings');
 const { locateTools, installYtDlp, updateYtDlp, detectEncoder } = require('./core/tools');
 const ytdlp = require('./apps/clip-grabber/ytdlp');
@@ -19,52 +20,14 @@ const CLOSE_WAIT_MS = 5000;
 const UI_FILE = path.join(__dirname, 'ui', 'index.html');
 const UI_URL = pathToFileURL(UI_FILE).href; // the only page allowed to call IPC
 
-// Cached objects (mirrors Blackmagic's SamplePromisePlugin).
-let initPromise = null; // the in-flight/settled InitializePromise call, so parallel callers share it
-let resolvePromiseObj = null;
 let mainWindow = null;
-let shuttingDown = false; // once set, nothing may (re)initialize the Resolve interface
 
-function initialize() {
-  if (!initPromise) {
-    initPromise = Promise.resolve(WorkflowIntegration.InitializePromise(PLUGIN_ID)).then(
-      (obj) => {
-        if (!obj) {
-          console.error('Editing Suite: failed to initialize Workflow Integration');
-          initPromise = null; // allow a later retry
-        }
-        return obj;
-      },
-      (err) => {
-        initPromise = null;
-        throw err;
-      },
-    );
-  }
-  return initPromise;
-}
+// Cached Resolve connection; a failed connection is retried on the next call,
+// and after cleanup nothing may (re)initialize the Resolve interface.
+const resolveConnection = createResolveConnection(WorkflowIntegration, PLUGIN_ID);
+const cleanupResolveInterface = () => resolveConnection.cleanup();
 
-async function getResolvePromise() {
-  if (shuttingDown) return null;
-  if (resolvePromiseObj) return resolvePromiseObj;
-  if (!(await initialize())) return null;
-  if (!resolvePromiseObj) resolvePromiseObj = WorkflowIntegration.GetResolvePromise();
-  return resolvePromiseObj;
-}
-
-function cleanupResolveInterface() {
-  shuttingDown = true;
-  if (!initPromise && !resolvePromiseObj) return; // never initialized, or already cleaned up
-  try {
-    WorkflowIntegration.CleanUp(); // blocking
-  } catch (err) {
-    console.error('Editing Suite: CleanUp failed', err);
-  }
-  initPromise = null;
-  resolvePromiseObj = null;
-}
-
-const bridge = createBridge(getResolvePromise);
+const bridge = createBridge(resolveConnection.getResolve);
 
 // `tools` is mutated in place so the service always sees the latest paths.
 const tools = { ytdlp: null, ffmpeg: null, node: null };

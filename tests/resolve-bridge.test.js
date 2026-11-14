@@ -378,3 +378,109 @@ test('getProjectName returns the open project name, or null without a project or
   assert.equal(await createBridge(async () => makeEnv({ project: false }).resolve).getProjectName(), null);
   assert.equal(await createBridge(async () => null).getProjectName(), null);
 });
+
+// ---------------------------------------------------------------- poll cost (final review #5)
+
+// Counts GetItemListInTrack calls per "type:index".
+function countReads(env) {
+  const reads = [];
+  const orig = env.tl.GetItemListInTrack;
+  env.tl.GetItemListInTrack = async (type, i) => { reads.push(`${type}:${i}`); return orig(type, i); };
+  return reads;
+}
+
+test('getContext never reads the items on track 1 (it is never a candidate)', async () => {
+  const env = makeEnv({ video: [[[86000, 87000]], [], []] });
+  const reads = countReads(env);
+  const ctx = await createBridge(async () => env.resolve).getContext();
+  assert.deepEqual(ctx.timeline.plannedTrack, { trackIndex: 2, needsNewTrack: false });
+  assert.deepEqual(reads.sort(), ['video:2', 'video:3']);
+});
+
+test('getContext with only V1 plans a new V2 without reading V1', async () => {
+  const env = makeEnv({ video: [[[86000, 87000]]] });
+  const reads = countReads(env);
+  const ctx = await createBridge(async () => env.resolve).getContext();
+  assert.deepEqual(ctx.timeline.plannedTrack, { trackIndex: 2, needsNewTrack: true });
+  assert.deepEqual(reads, []);
+});
+
+test('placeClip never reads the items on V1 or A1', async () => {
+  const env = makeEnv({ audio: [[[86000, 87000]], []] });
+  const reads = countReads(env);
+  const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: true, offsetSec: 2 });
+  assert.equal(r.placed, true);
+  assert.ok(!reads.includes('video:1') && !reads.includes('audio:1'), reads.join(','));
+  assert.ok(reads.includes('video:2') && reads.includes('audio:2'));
+});
+
+test('concurrent getContext calls share one in-flight read', async () => {
+  const env = makeEnv();
+  let managers = 0;
+  const orig = env.resolve.GetProjectManager;
+  env.resolve.GetProjectManager = async () => { managers++; await new Promise((r) => setTimeout(r, 10)); return orig(); };
+  const bridge = createBridge(async () => env.resolve);
+  const [a, b, c] = await Promise.all([bridge.getContext(), bridge.getContext(), bridge.getContext()]);
+  assert.equal(managers, 1);
+  assert.deepEqual(a, b);
+  assert.deepEqual(b, c);
+  await bridge.getContext(); // a later call reads again
+  assert.equal(managers, 2);
+});
+
+test('getContext times out: disconnected when there is no earlier answer', async () => {
+  const bridge = createBridge(() => new Promise(() => {}), { contextTimeoutMs: 20 });
+  const ctx = await bridge.getContext();
+  assert.deepEqual(ctx, { connected: false, projectName: null, projectMediaLocation: null, timeline: null });
+});
+
+test('getContext times out: the last good context, marked stale, and a hung read is not repeated', async () => {
+  const env = makeEnv();
+  let hang = false;
+  let managers = 0;
+  const orig = env.resolve.GetProjectManager;
+  env.resolve.GetProjectManager = () => { managers++; return hang ? new Promise(() => {}) : orig(); };
+  const bridge = createBridge(async () => env.resolve, { contextTimeoutMs: 20 });
+  const good = await bridge.getContext();
+  assert.equal(good.stale, undefined);
+  hang = true;
+  const s1 = await bridge.getContext();
+  assert.deepEqual(s1, { ...good, stale: true });
+  const s2 = await bridge.getContext();
+  assert.equal(s2.stale, true);
+  assert.equal(managers, 2, 'the hung read is shared, not started again');
+});
+
+test('plannedTrack is cached for 3 s per timeline, marks and video track count', async () => {
+  let t = 1000;
+  const env = makeEnv({ video: [[[86000, 87000]], []] });
+  const reads = countReads(env);
+  const bridge = createBridge(async () => env.resolve, { now: () => t });
+  await bridge.getContext();
+  const first = reads.length;
+  assert.ok(first > 0);
+  t += 2000;
+  const ctx = await bridge.getContext();
+  assert.equal(reads.length, first, 'served from the cache');
+  assert.deepEqual(ctx.timeline.plannedTrack, { trackIndex: 2, needsNewTrack: false });
+  t += 1500; // 3.5 s after the read
+  await bridge.getContext();
+  assert.equal(reads.length, first * 2, 'expired after 3 s');
+});
+
+test('plannedTrack cache misses when the marks or the video track count change', async () => {
+  const t = 1000;
+  const env = makeEnv({ video: [[[86000, 87000]], []] });
+  const reads = countReads(env);
+  const bridge = createBridge(async () => env.resolve, { now: () => t });
+  await bridge.getContext();
+  const n = reads.length;
+  env.tl.GetMarkInOut = async () => ({ video: { in: 100, out: 300 } });
+  await bridge.getContext();
+  assert.ok(reads.length > n, 'new marks');
+  const m = reads.length;
+  await env.tl.AddTrack('video');
+  const ctx = await bridge.getContext();
+  assert.ok(reads.length > m, 'new track count');
+  assert.equal(ctx.timeline.plannedTrack.trackIndex, 2);
+});
