@@ -29,7 +29,8 @@ function buildDownloadArgs({ url, formatSpec, tmpDir, baseName }, tools) {
   ];
   if (tools && tools.ffmpeg) args.push('--ffmpeg-location', path.dirname(tools.ffmpeg));
   args.push(
-    '-o', path.join(tmpDir, `${baseName}.%(ext)s`),
+    // '%' in the directory would be read as a template field by yt-dlp.
+    '-o', path.join(tmpDir.replace(/%/g, '%%'), `${baseName}.%(ext)s`),
     // --print implies --quiet, so progress has to be asked for explicitly.
     '--newline', '--progress', '--progress-template', PROGRESS_TEMPLATE,
     '--print', 'after_move:filepath',
@@ -38,13 +39,19 @@ function buildDownloadArgs({ url, formatSpec, tmpDir, baseName }, tools) {
   return args;
 }
 
+// Shared with the NVENC capability trial so the trial exercises the real settings.
+function videoEncodeArgs(encoder) {
+  const args = ['-c:v', encoder];
+  if (encoder === 'hevc_nvenc') args.push('-preset', 'p5', '-cq', '19', '-tag:v', 'hvc1');
+  else args.push('-preset', 'medium', '-crf', '18');
+  args.push('-pix_fmt', 'yuv420p');
+  return args;
+}
+
 function buildTranscodeArgs(input, output, { video, audio, encoder }) {
   const args = ['-hide_banner', '-y', '-i', input, '-map', '0:v:0', '-map', '0:a:0?'];
   if (video) {
-    args.push('-c:v', encoder);
-    if (encoder === 'hevc_nvenc') args.push('-preset', 'p5', '-cq', '19', '-tag:v', 'hvc1');
-    else args.push('-preset', 'medium', '-crf', '18');
-    args.push('-pix_fmt', 'yuv420p');
+    args.push(...videoEncodeArgs(encoder));
   } else {
     args.push('-c:v', 'copy');
   }
@@ -123,6 +130,9 @@ async function download(
 ) {
   const emit = (p) => { if (onProgress) onProgress(p); };
   const needsTranscode = !!(transcode && (transcode.video || transcode.audio));
+  if (needsTranscode && !tools.ffmpeg) {
+    throw new Error('ffmpeg was not found. Install it with: winget install Gyan.FFmpeg');
+  }
   let wroteDest = false;
   try {
     fs.mkdirSync(tmpDir, { recursive: true });
@@ -146,11 +156,15 @@ async function download(
     if (needsTranscode) {
       emit({ phase: 'converting', percent: null, speedBps: null, etaSec: null });
       wroteDest = true;
-      const t = await run(
-        tools.ffmpeg,
-        buildTranscodeArgs(source, destPath, { video: !!transcode.video, audio: !!transcode.audio, encoder }),
-        { signal },
-      );
+      const convert = (enc) =>
+        run(
+          tools.ffmpeg,
+          buildTranscodeArgs(source, destPath, { video: !!transcode.video, audio: !!transcode.audio, encoder: enc }),
+          { signal },
+        );
+      let t = await convert(encoder);
+      // NVENC can fail at runtime (driver, session limits); software encode still works.
+      if (t.code !== 0 && transcode.video && encoder === 'hevc_nvenc') t = await convert('libx264');
       if (t.code !== 0) throw new Error(friendlyError(t.stderr) || 'Converting the video failed.');
     } else {
       moveFile(source, destPath);
@@ -161,7 +175,10 @@ async function download(
     if (wroteDest) fs.rmSync(destPath, { force: true });
     throw err;
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    // A Windows lock must not mask the real error (or CANCELLED).
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch { /* best effort */ }
   }
 }
 
@@ -170,6 +187,7 @@ module.exports = {
   buildProbeArgs,
   buildDownloadArgs,
   buildTranscodeArgs,
+  videoEncodeArgs,
   parseProgressLine,
   friendlyError,
   probe,

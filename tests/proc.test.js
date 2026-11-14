@@ -59,3 +59,32 @@ test('cancel kills the whole process tree', async () => {
   while (alive(childPid) && Date.now() < deadline) await sleep(50);
   assert.equal(alive(childPid), false, 'grandchild is gone');
 });
+
+test('a throwing onLine does not crash and run still resolves', async () => {
+  const r = await run(process.execPath, ['-e', 'console.log("a");console.log("b")'], {
+    onLine: () => {
+      throw new Error('boom');
+    },
+  });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout.trim().split(/\r?\n/).length, 2);
+});
+
+test('onLine is not called after cancel', async () => {
+  const ac = new AbortController();
+  let afterAbort = 0;
+  let aborted = false;
+  const code = 'setInterval(()=>console.log("tick"),20)';
+  const pending = run(process.execPath, ['-e', code], {
+    signal: ac.signal,
+    onLine: () => {
+      if (aborted) afterAbort += 1;
+      else {
+        aborted = true;
+        ac.abort();
+      }
+    },
+  });
+  await assert.rejects(pending, /CANCELLED/);
+  assert.equal(afterAbort, 0);
+});

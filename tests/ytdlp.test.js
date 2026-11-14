@@ -210,3 +210,79 @@ test('after abort, tmpDir does not exist', async () => {
   assert.equal(fs.existsSync(destPath), false);
   fs.rmSync(base, { recursive: true, force: true });
 });
+
+test('buildDownloadArgs escapes % in tmpDir for the -o template', () => {
+  const args = buildDownloadArgs({ url: 'U', formatSpec: 'f', tmpDir: 'C:\\100% done', baseName: 'media' }, {});
+  assert.ok(hasPair(args, '-o', path.join('C:\\100%% done', 'media.%(ext)s')));
+});
+
+test('download throws a clear error before downloading when ffmpeg is missing for a transcode', async () => {
+  const { base, tmpDir, destPath } = scratch();
+  let calls = 0;
+  const run = async () => {
+    calls += 1;
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  await assert.rejects(
+    download(
+      { url: 'U', formatSpec: 'f', transcode: { video: false, audio: true }, destPath, tmpDir },
+      { ytdlp: 'Y.exe', ffmpeg: null },
+      { run },
+    ),
+    /ffmpeg was not found\. Install it with: winget install Gyan\.FFmpeg/,
+  );
+  assert.equal(calls, 0);
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('download retries a failed hevc_nvenc transcode once with libx264', async () => {
+  const { base, tmpDir, destPath } = scratch();
+  const ffmpegCalls = [];
+  const run = async (cmd, args, { onLine }) => {
+    if (cmd === 'Y.exe') {
+      const file = path.join(tmpDir, 'media.mp4');
+      fs.writeFileSync(file, 'src');
+      onLine(file);
+      return { code: 0, stdout: file + '\n', stderr: '' };
+    }
+    ffmpegCalls.push(args);
+    if (ffmpegCalls.length === 1) return { code: 1, stdout: '', stderr: 'nvenc exploded' };
+    fs.writeFileSync(args[args.length - 1], 'converted');
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const out = await download(
+    { url: 'U', formatSpec: 'f', transcode: { video: true, audio: false }, destPath, tmpDir },
+    { ytdlp: 'Y.exe', ffmpeg: 'F.exe' },
+    { run, encoder: 'hevc_nvenc' },
+  );
+  assert.equal(out, destPath);
+  assert.equal(ffmpegCalls.length, 2);
+  assert.ok(hasPair(ffmpegCalls[0], '-c:v', 'hevc_nvenc'));
+  assert.ok(hasPair(ffmpegCalls[1], '-c:v', 'libx264'));
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('download does not retry a failing libx264 transcode', async () => {
+  const { base, tmpDir, destPath } = scratch();
+  let ffmpegCalls = 0;
+  const run = async (cmd, args, { onLine }) => {
+    if (cmd === 'Y.exe') {
+      const file = path.join(tmpDir, 'media.mp4');
+      fs.writeFileSync(file, 'src');
+      onLine(file);
+      return { code: 0, stdout: file + '\n', stderr: '' };
+    }
+    ffmpegCalls += 1;
+    return { code: 1, stdout: '', stderr: 'bad input' };
+  };
+  await assert.rejects(
+    download(
+      { url: 'U', formatSpec: 'f', transcode: { video: true, audio: false }, destPath, tmpDir },
+      { ytdlp: 'Y.exe', ffmpeg: 'F.exe' },
+      { run, encoder: 'libx264' },
+    ),
+    /bad input/,
+  );
+  assert.equal(ffmpegCalls, 1);
+  fs.rmSync(base, { recursive: true, force: true });
+});

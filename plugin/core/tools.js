@@ -5,7 +5,9 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
-const { run } = require('./proc');
+const proc = require('./proc');
+const { run } = proc;
+const { videoEncodeArgs } = require('../apps/clip-grabber/ytdlp');
 
 const YTDLP_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
 const MAX_REDIRECTS = 5;
@@ -84,21 +86,38 @@ async function updateYtDlp(ytdlpPath) {
   return r.stdout;
 }
 
-// NVENC shows up in the encoder list on machines with no NVIDIA GPU, so confirm it
-// by encoding a tiny synthetic clip before choosing it.
-async function detectEncoder(ffmpegPath) {
+const encoderCache = new Map();
+const ENCODER_TIMEOUT_MS = 10000;
+
+async function probeEncoder(ffmpegPath, runFn, timeoutMs) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const list = await run(ffmpegPath, ['-hide_banner', '-encoders']);
+    const list = await runFn(ffmpegPath, ['-hide_banner', '-encoders'], { signal: ac.signal });
     if (list.code !== 0 || !/hevc_nvenc/.test(list.stdout)) return 'libx264';
-    const trial = await run(ffmpegPath, [
-      '-hide_banner', '-v', 'error',
-      '-f', 'lavfi', '-i', 'color=c=black:s=640x360:d=0.2',
-      '-c:v', 'hevc_nvenc', '-f', 'null', '-',
-    ]);
+    const trial = await runFn(
+      ffmpegPath,
+      [
+        '-hide_banner', '-v', 'error',
+        '-f', 'lavfi', '-i', 'color=c=black:s=640x360:d=0.2',
+        ...videoEncodeArgs('hevc_nvenc'),
+        '-f', 'null', '-',
+      ],
+      { signal: ac.signal },
+    );
     return trial.code === 0 ? 'hevc_nvenc' : 'libx264';
   } catch {
     return 'libx264';
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+// NVENC shows up in the encoder list on machines with no NVIDIA GPU, so confirm it
+// with a tiny trial encode using the real settings. Cached per ffmpeg path.
+function detectEncoder(ffmpegPath, { run: runFn = proc.run, timeoutMs = ENCODER_TIMEOUT_MS } = {}) {
+  if (!encoderCache.has(ffmpegPath)) encoderCache.set(ffmpegPath, probeEncoder(ffmpegPath, runFn, timeoutMs));
+  return encoderCache.get(ffmpegPath);
 }
 
 module.exports = { locateTools, installYtDlp, updateYtDlp, detectEncoder };

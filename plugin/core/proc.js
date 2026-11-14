@@ -45,11 +45,16 @@ function run(cmd, args = [], { signal, onLine, cwd } = {}) {
     let settled = false;
     let graceTimer = null;
 
+    // A throwing consumer must not take down the process, and nothing is delivered after cancel.
+    const emit = (line) => {
+      if (!onLine || cancelled) return;
+      try { onLine(line); } catch { /* ignore consumer errors */ }
+    };
+
     const emitLines = () => {
       const parts = pending.split('\n');
       pending = parts.pop();
-      if (!onLine) return;
-      for (const l of parts) onLine(l.replace(/\r$/, ''));
+      for (const l of parts) emit(l.replace(/\r$/, ''));
     };
 
     const onAbort = () => {
@@ -84,7 +89,7 @@ function run(cmd, args = [], { signal, onLine, cwd } = {}) {
 
     child.on('error', (err) => finish(() => reject(cancelled ? new Error('CANCELLED') : err)));
     child.on('close', (code) => {
-      if (!cancelled && onLine && pending !== '') onLine(pending.replace(/\r$/, ''));
+      if (pending !== '') emit(pending.replace(/\r$/, ''));
       finish(() => (cancelled ? reject(new Error('CANCELLED')) : resolve({ code, stdout, stderr })));
     });
   });
