@@ -34,7 +34,18 @@ function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, 
     ...state,
   };
   const updates = [];
-  const settings = { get: () => settingsState, update: (p) => { updates.push(p); return p; } };
+  const folderSets = [];
+  const settings = {
+    get: () => settingsState,
+    update: (p) => { updates.push(p); return p; },
+    setProjectFolder: (project, folder) => {
+      folderSets.push([project, folder]);
+      const folders = { ...settingsState.projectFolders };
+      if (folder == null) delete folders[project];
+      else folders[project] = folder;
+      settingsState.projectFolders = folders;
+    },
+  };
   const bridge = {
     getContext: ctxFn || (async () => ctx || {
       connected: true,
@@ -67,7 +78,7 @@ function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, 
     getWindow: () => win,
   });
   const call = async (ch, ...args) => handlers[ch](null, ...args);
-  return { call, added, probes, queue, updates, sent, win, handlers, revealed };
+  return { call, added, probes, queue, updates, sent, win, handlers, revealed, folderSets };
 }
 
 test('grabber:probe returns meta, options and normalized, not the full info', async () => {
@@ -273,4 +284,39 @@ test('clipboard:read returns a normalized URL only when watchClipboard is on', a
   assert.equal(await text.call('clipboard:read'), null);
   const off = setup({ clipText: URL1, state: { watchClipboard: false } });
   assert.equal(await off.call('clipboard:read'), null);
+});
+
+// ---- R15 settings:setProjectFolder
+
+test('setProjectFolder sets the current project folder and returns the resolved destination', async () => {
+  const { call, folderSets, added } = setup();
+  const folder = win('F:', 'Shots');
+  assert.equal(await call('settings:setProjectFolder', folder), folder);
+  assert.deepEqual(folderSets, [['My Proj', folder]]);
+  await call('grabber:enqueue', { url: URL1, quality: 720, offsetSec: 0, importToResolve: true });
+  assert.equal(added[0].destDir, folder); // enqueue uses the same destination
+});
+
+test('setProjectFolder(null) resets to the default destination', async () => {
+  const folder = win('F:', 'Shots');
+  const { call, folderSets } = setup({ state: { projectFolders: { 'My Proj': folder } } });
+  assert.equal(await call('settings:setProjectFolder', null), path.join('E:/Media', 'YouTube B-Roll'));
+  assert.deepEqual(folderSets, [['My Proj', null]]);
+});
+
+test('setProjectFolder rejects UNC, relative, empty and non-string folders', async () => {
+  const { call, folderSets } = setup();
+  const bad = [BS + BS + win('server', 'share'), '//server/share', 'relative/dir', '', 5, undefined];
+  for (const v of bad) {
+    await assert.rejects(call('settings:setProjectFolder', v), { message: 'Invalid setting: projectFolder' }, String(v));
+  }
+  assert.equal(folderSets.length, 0);
+});
+
+test('setProjectFolder rejects when no project is open', async () => {
+  const { call, folderSets } = setup({
+    ctx: { connected: true, projectName: null, projectMediaLocation: null, timeline: null },
+  });
+  await assert.rejects(call('settings:setProjectFolder', win('F:', 'Shots')), { message: 'No project open' });
+  assert.equal(folderSets.length, 0);
 });

@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('suite', {
     get: invoke('settings:get'),
     update: invoke('settings:update'),
     pickFolder: invoke('settings:pickFolder'),
+    setProjectFolder: invoke('settings:setProjectFolder'),
   },
   tools: {
     status: invoke('tools:status'),

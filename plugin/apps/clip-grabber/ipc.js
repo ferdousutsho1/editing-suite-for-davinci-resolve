@@ -71,6 +71,16 @@ function registerClipGrabberIpc(ipcMain, deps) {
     return info;
   }
 
+  function destinationFor(ctx, state) {
+    return resolveDestination({
+      projectName: ctx.projectName,
+      projectMediaLocation: ctx.projectMediaLocation,
+      override: ctx.projectName == null ? undefined : state.projectFolders[ctx.projectName],
+      globalRoot: state.globalRoot,
+      binName: state.binName,
+    });
+  }
+
   // Snapshot of the timeline the clip is meant for, plus where the file goes.
   async function captureTarget() {
     const ctx = await bridge.getContext();
@@ -79,13 +89,7 @@ function registerClipGrabberIpc(ipcMain, deps) {
     const snapshot = tl
       ? { projectName: ctx.projectName, timelineId: tl.id, timelineName: tl.name, marks: tl.marks }
       : null;
-    const destDir = resolveDestination({
-      projectName: ctx.projectName,
-      projectMediaLocation: ctx.projectMediaLocation,
-      override: ctx.projectName == null ? undefined : state.projectFolders[ctx.projectName],
-      globalRoot: state.globalRoot,
-      binName: state.binName,
-    });
+    const destDir = destinationFor(ctx, state);
     return { snapshot, destDir };
   }
 
@@ -159,6 +163,17 @@ function registerClipGrabberIpc(ipcMain, deps) {
   ipcMain.handle('settings:pickFolder', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { properties: ['openDirectory'] });
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
+  });
+
+  // Per-project download folder for the CURRENT project only; null resets to the default.
+  ipcMain.handle('settings:setProjectFolder', async (_e, folder) => {
+    if (folder !== null && !(typeof folder === 'string' && folder.trim() && path.isAbsolute(folder) && !isUnc(folder))) {
+      throw new Error('Invalid setting: projectFolder');
+    }
+    const ctx = await bridge.getContext();
+    if (ctx.projectName == null) throw new Error('No project open');
+    settings.setProjectFolder(ctx.projectName, folder);
+    return destinationFor(ctx, settings.get());
   });
 
   ipcMain.handle('tools:status', () => ({ ...getTools() }));
