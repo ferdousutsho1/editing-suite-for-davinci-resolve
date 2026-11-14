@@ -33,12 +33,23 @@ function buildFilename(title, videoId, height) {
   return `${sanitizeFilename(title)} [${videoId}] ${height}p.mp4`;
 }
 
-// Priority: explicit override, then <project media location>/<bin name>,
-// then <global root>/<project name>.
+const NO_PROJECT = 'No Project';
+const DEFAULT_BIN = 'YouTube B-Roll';
+
+// Folder name for the current project ('No Project' when none is open).
+function projectFolderName(projectName) {
+  return projectName == null || !String(projectName).trim() ? NO_PROJECT : sanitizeFilename(projectName);
+}
+
+// Priority: explicit override, then
+// <project media location>/<project name>/<bin name> (the media location is
+// usually shared by every project, so the project name keeps them apart),
+// then <global root>/<project name>. Names are sanitized as folder names.
 function resolveDestination({ projectName, projectMediaLocation, override, globalRoot, binName } = {}) {
   if (override) return override;
-  if (projectMediaLocation) return path.join(projectMediaLocation, binName || 'YouTube B-Roll');
-  return path.join(globalRoot, sanitizeFilename(projectName));
+  const project = projectFolderName(projectName);
+  if (projectMediaLocation) return path.join(projectMediaLocation, project, sanitizeFilename(binName || DEFAULT_BIN));
+  return path.join(globalRoot, project);
 }
 
 module.exports = { sanitizeFilename, buildFilename, resolveDestination };

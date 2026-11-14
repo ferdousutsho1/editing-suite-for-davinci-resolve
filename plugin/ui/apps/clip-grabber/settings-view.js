@@ -121,9 +121,9 @@
 
     el.appendChild(h('div', { class: 'stack' }, h('label', { for: 'set-quality', class: 'field-label', text: 'Default quality' }), quality));
     el.appendChild(h('div', { class: 'stack' },
-      h('span', { id: 'set-root-l', class: 'field-label', text: 'Downloads folder (when a project has no media location)' }),
+      h('span', { id: 'set-root-l', class: 'field-label', text: 'Downloads folder (used when Resolve reports no media location)' }),
       h('div', { class: 'dest-box dest-box--lg', role: 'group', 'aria-labelledby': 'set-root-l' }, rootText, rootChange),
-      h('span', { class: 'hint', text: 'A subfolder per project is added automatically.' })));
+      h('span', { class: 'hint', text: 'A subfolder per project is added automatically. Normally files go to the project’s media location, in a folder named after the project.' })));
     el.appendChild(h('div', { class: 'stack' }, h('label', { for: 'set-bin', class: 'field-label', text: 'Media Pool bin' }), bin, binErr));
     el.appendChild(h('div', { class: 'toggles' }, audio.row, clip.row));
     el.appendChild(h('div', { class: 'grow' }));

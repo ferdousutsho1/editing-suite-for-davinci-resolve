@@ -166,8 +166,10 @@
           role: 'radio',
           'aria-checked': 'false',
           disabled: !o.available,
-          title: !o.available ? 'Not available for this video' : o.converts ? 'Needs converting from VP9 — takes longer' : null,
-        }, h('span', { text: o.label }), o.converts ? h('span', { class: 'q-tag', text: 'converts' }) : null);
+          title: F.qualityTitle(o),
+        }, h('span', { text: o.label }),
+        o.available && o.converts ? h('span', { class: 'q-tag', text: 'converts' }) : null,
+        o.available && o.hdr ? h('span', { class: 'q-tag q-tag--hdr', text: 'HDR', title: F.HDR_TIP }) : null);
         btn.addEventListener('click', function () { pick(o.key, false); });
         btn.addEventListener('keydown', onRadioKey);
         btn._key = o.key;

@@ -89,6 +89,62 @@
       });
     }
 
+    // PROJECT_CHANGED: the file is saved but was not imported. Import it (from
+    // history) once the project it was meant for is open again.
+    function projectOpen(name) {
+      var ctx = store.state.ctx;
+      return !!(ctx && ctx.connected && name != null && ctx.projectName === name);
+    }
+    function importJobInto(job, el, projectName) {
+      if (placedAgain.has(job.id)) return;
+      if (!projectOpen(projectName)) {
+        Shell.toast('Open ' + (projectName || 'that project') + ' first', { kind: 'warn' });
+        return;
+      }
+      placeAgain('job:' + job.id, el, {
+        videoId: job.videoId,
+        height: job.height,
+        offsetSec: job.offsetSec || 0,
+      }, 'import the clip').then(function (ok) {
+        if (!ok) return;
+        placedAgain.add(job.id);
+        var r = rows.get(job.id);
+        if (r) { r.chipKey = null; render(); }
+      });
+    }
+
+    // FILE_MISSING: the history file is gone; download the same video again.
+    function downloadJobAgain(job, el) {
+      if (placedAgain.has(job.id) || !job.url) return;
+      var p = inflight.run('dl:' + job.id, function () {
+        setBusy(el, true);
+        return suite.grabber.enqueue({
+          url: job.url,
+          quality: F.requeueQuality(job.height),
+          offsetSec: job.offsetSec || 0,
+          importToResolve: true,
+        });
+      });
+      if (!p) return;
+      p.then(function () {
+        placedAgain.add(job.id);
+        var r = rows.get(job.id);
+        if (r) { r.chipKey = null; render(); }
+      }, function (err) {
+        Shell.toast("Couldn't start the download: " + Shell.errorText(err), { kind: 'error' });
+      }).then(function () {
+        setTimeout(function () { if (!inflight.busy('dl:' + job.id)) setBusy(el, false); }, CLICK_HOLD_MS + 20);
+      });
+    }
+
+    function syncImportButton(btn, projectName) {
+      var open = projectOpen(projectName);
+      btn.setAttribute('aria-disabled', open ? 'false' : 'true');
+      btn.classList.toggle('is-waiting', !open);
+      btn.title = open ? 'Import the saved file into ' + projectName
+        : 'Open ' + (projectName || 'that project') + ' in Resolve first';
+    }
+
     function reveal(filePath) {
       suite.shell.reveal(filePath).catch(function (err) {
         Shell.toast("Couldn't show the file: " + Shell.errorText(err), { kind: 'error' });
@@ -179,21 +235,34 @@
       if (FINISHED[job.status]) r.cancel.disabled = false;
 
       var chip = F.resultChip(job, pass);
-      if (chip.action === 'placeAgain' && placedAgain.has(job.id)) {
-        chip = { kind: 'neutral', text: 'Sent to the queue', tooltip: 'A new row places this clip again' };
+      if (chip.action && placedAgain.has(job.id)) {
+        chip = { kind: 'neutral', text: 'Sent to the queue',
+          tooltip: chip.action === 'placeAgain' ? 'A new row places this clip again' : 'A new row handles this clip' };
       }
       var key = chip.kind + '|' + chip.text + '|' + (chip.tooltip || '');
       if (key !== r.chipKey) {
         r.chipKey = key;
         Shell.clear(r.chipSlot);
+        r.importBtn = null;
         if (chip.action === 'placeAgain') {
           var b = h('button', { class: 'chip chip--action', type: 'button', text: chip.text, title: chip.tooltip });
           b.addEventListener('click', function () { placeJobAgain(job, b); });
           r.chipSlot.appendChild(b);
+        } else if (chip.action === 'downloadAgain') {
+          var d = h('button', { class: 'chip chip--action', type: 'button', text: chip.text, title: chip.tooltip });
+          d.addEventListener('click', function () { downloadJobAgain(job, d); });
+          r.chipSlot.appendChild(d);
+        } else if (chip.action === 'importInto') {
+          var imp = h('button', { class: 'chip chip--action', type: 'button', text: chip.actionText });
+          imp.addEventListener('click', function () { importJobInto(job, imp, chip.projectName); });
+          r.importBtn = { el: imp, projectName: chip.projectName };
+          r.chipSlot.appendChild(h('span', { class: 'chip chip--' + chip.kind, text: chip.text, title: chip.tooltip || null }));
+          r.chipSlot.appendChild(imp);
         } else {
           r.chipSlot.appendChild(h('span', { class: 'chip chip--' + chip.kind, text: chip.text, title: chip.tooltip || null }));
         }
       }
+      if (r.importBtn) syncImportButton(r.importBtn.el, r.importBtn.projectName);
     }
 
     // Active and queued jobs first, in queue order; then finished, newest first.
@@ -227,7 +296,10 @@
     function announce(job) {
       var title = job.title || 'The clip';
       if (job.status === 'error') {
-        Shell.toast(title + ': ' + (job.message || 'download failed'), { kind: 'error' });
+        var again = job.code === 'FILE_MISSING' && job.url
+          ? { label: 'Download again', onClick: function () { var r = rows.get(job.id); downloadJobAgain(job, r && r.chipSlot.firstChild); } }
+          : null;
+        Shell.toast(title + ': ' + (job.message || 'download failed'), { kind: 'error', action: again });
         return;
       }
       if (job.status !== 'done') return;
@@ -249,6 +321,16 @@
         return;
       }
       var chip = F.resultChip(job);
+      if (placed.reason === 'PROJECT_CHANGED') {
+        Shell.toast('Saved “' + title + '” — open ' + (placed.projectName || 'its project') + ' to import it', {
+          kind: 'warn',
+          action: { label: chip.actionText, onClick: function () {
+            var r = rows.get(job.id);
+            importJobInto(job, r && r.importBtn ? r.importBtn.el : null, placed.projectName);
+          } },
+        });
+        return;
+      }
       if (placed.reason === 'TIMELINE_CHANGED') {
         Shell.toast('The timeline changed during the download — the clip is in the Media Pool.', {
           kind: 'warn',
@@ -313,7 +395,11 @@
     }
 
     var unsubJobs = suite.grabber.onJobs(onJobs);
-    var unsubStore = store.subscribe(function (state, patch) { if ('settings' in patch) renderRecent(); });
+    var unsubStore = store.subscribe(function (state, patch) {
+      if ('settings' in patch) renderRecent();
+      // "Import into <project>" is only live while that project is open.
+      if ('ctx' in patch) rows.forEach(function (r) { if (r.importBtn) syncImportButton(r.importBtn.el, r.importBtn.projectName); });
+    });
     suite.grabber.list().then(function (j) { if (!primed) onJobs(j); }, function (err) { console.error(err); });
     var tick = setInterval(render, TICK_MS);
     renderRecent();

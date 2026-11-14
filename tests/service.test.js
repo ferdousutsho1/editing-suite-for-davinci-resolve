@@ -31,13 +31,14 @@ function makeJob(extra) {
   }, extra);
 }
 
-function setup({ history = [], existing = new Set(), downloadImpl, importImpl, encoder, bringAudio = false } = {}) {
-  const calls = { download: [], copyFile: [], mkdirSync: [], importFile: [], placeClip: [], addHistory: [], progress: [] };
+function setup({ history = [], existing = new Set(), downloadImpl, importImpl, encoder, bringAudio = false, projectName = 'Proj', probeImpl } = {}) {
+  const calls = { download: [], copyFile: [], mkdirSync: [], importFile: [], placeClip: [], addHistory: [], progress: [], getProjectName: 0, probe: [] };
   const settings = {
     get: () => ({ binName: 'YouTube B-Roll', bringAudio, history }),
     addHistory: (e) => { calls.addHistory.push(e); },
   };
   const bridge = {
+    getProjectName: async () => { calls.getProjectName++; return typeof projectName === 'function' ? projectName() : projectName; },
     importFile: async (p, o) => {
       calls.importFile.push([p, o]);
       if (importImpl) return importImpl(p, o);
@@ -314,4 +315,53 @@ test('abort during a refused download: no R11 retry, CANCELLED', async () => {
   });
   await assert.rejects(() => service.runJob(makeJob(), { signal: ac.signal }), /CANCELLED/);
   assert.equal(calls.download.length, 1);
+});
+
+// ---- project switched mid-download (final review #4)
+
+test('PROJECT_CHANGED: another project is open, so nothing is imported; the file and history stay', async () => {
+  const { service, calls } = setup({ projectName: 'Other' });
+  const r = await service.runJob(makeJob(), {});
+  assert.equal(calls.download.length, 1);
+  assert.equal(calls.importFile.length, 0);
+  assert.equal(calls.placeClip.length, 0);
+  assert.equal(calls.addHistory.length, 1);
+  assert.deepEqual(r, { path: FILE, placed: { placed: false, reason: 'PROJECT_CHANGED', projectName: 'Proj' } });
+});
+
+test('PROJECT_CHANGED: no project open at import time also skips the import', async () => {
+  const { service, calls } = setup({ projectName: null });
+  const r = await service.runJob(makeJob(), {});
+  assert.equal(calls.importFile.length, 0);
+  assert.equal(r.placed.reason, 'PROJECT_CHANGED');
+});
+
+test('PROJECT_CHANGED: the project is read after the download, just before the import', async () => {
+  let open = 'Proj';
+  const { service, calls } = setup({
+    projectName: () => open,
+    downloadImpl: async (args) => { open = 'Other'; return args.destPath; },
+  });
+  const r = await service.runJob(makeJob(), {});
+  assert.equal(calls.importFile.length, 0);
+  assert.equal(r.placed.reason, 'PROJECT_CHANGED');
+});
+
+test('same project: imports and places as before', async () => {
+  const { service, calls } = setup({ projectName: 'Proj' });
+  const r = await service.runJob(makeJob(), {});
+  assert.equal(calls.importFile.length, 1);
+  assert.equal(r.placed.placed, true);
+});
+
+test('no snapshot (no timeline at click): the project is not compared and the file is imported', async () => {
+  const { service, calls } = setup({ projectName: 'Other' });
+  await service.runJob(makeJob({ snapshot: null }), {});
+  assert.equal(calls.importFile.length, 1);
+});
+
+test('Download only: the project is never queried', async () => {
+  const { service, calls } = setup({ projectName: 'Other' });
+  await service.runJob(makeJob({ importToResolve: false }), {});
+  assert.equal(calls.getProjectName, 0);
 });

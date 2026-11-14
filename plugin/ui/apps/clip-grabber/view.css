@@ -370,7 +370,8 @@
 @keyframes indeterminate { from { left: -30%; } to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .q-bar.is-indeterminate .q-fill { animation: none; left: 0; width: 100%; opacity: 0.5; } }
 
-.q-chip-slot { display: flex; flex-shrink: 0; max-width: 45%; }
+.q-chip-slot { display: flex; flex-shrink: 0; gap: var(--sp-3); max-width: 45%; }
+.q-chip-slot .chip { flex-shrink: 1; min-width: 0; }
 .q-row .icon-btn { width: 30px; height: 30px; }
 
 .chip {
@@ -395,6 +396,10 @@
   color: var(--accent);
 }
 .chip--action:hover { border-color: var(--accent); color: var(--accent-hover); }
+/* "Import into <project>" while that project is not open: still clickable (it explains why). */
+.chip--action.is-waiting { border-color: var(--line); background: transparent; color: var(--text-muted); }
+.chip--action.is-waiting:hover { border-color: var(--line-strong); color: var(--text); }
+.q-chip-slot .chip--action { flex-shrink: 0; }
 
 /* ---- Recent ----------------------------------------------------------- */
 

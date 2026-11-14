@@ -54,14 +54,39 @@ test('resolveDestination: override wins over everything', () => {
   assert.equal(dest, 'E:\\Custom');
 });
 
-test('resolveDestination: project media location plus bin name', () => {
+test('resolveDestination: project media location, then project name, then bin name', () => {
   const dest = resolveDestination({
     projectName: 'My Project',
     projectMediaLocation: 'D:\\Media',
     globalRoot: 'C:\\Root',
   });
-  assert.equal(dest, path.join('D:\\Media', 'YouTube B-Roll'));
-  assert.equal(dest, 'D:\\Media\\YouTube B-Roll');
+  assert.equal(dest, path.join('D:\\Media', 'My Project', 'YouTube B-Roll'));
+  assert.equal(dest, 'D:\\Media\\My Project\\YouTube B-Roll');
+});
+
+test('resolveDestination: two projects sharing one media location get separate folders', () => {
+  const a = resolveDestination({ projectName: 'Client A', projectMediaLocation: 'D:\\Media', globalRoot: 'C:\\Root' });
+  const b = resolveDestination({ projectName: 'Client B', projectMediaLocation: 'D:\\Media', globalRoot: 'C:\\Root' });
+  assert.notEqual(a, b);
+});
+
+test('resolveDestination: project and bin names are sanitized as folder names', () => {
+  const dest = resolveDestination({
+    projectName: 'Ep. 1: "Pilot"?',
+    projectMediaLocation: 'D:\\Media',
+    globalRoot: 'C:\\Root',
+    binName: 'CON',
+  });
+  assert.equal(dest, path.join('D:\\Media', 'Ep. 1 Pilot', '_CON'));
+});
+
+test('resolveDestination: no project open uses a No Project folder', () => {
+  assert.equal(resolveDestination({ projectName: null, globalRoot: 'C:\\Root' }), path.join('C:\\Root', 'No Project'));
+  assert.equal(
+    resolveDestination({ projectName: undefined, projectMediaLocation: 'D:\\Media', globalRoot: 'C:\\Root' }),
+    path.join('D:\\Media', 'No Project', 'YouTube B-Roll'),
+  );
+  assert.equal(resolveDestination({ projectName: '  ', globalRoot: 'C:\\Root' }), path.join('C:\\Root', 'No Project'));
 });
 
 test('resolveDestination: custom bin name', () => {
@@ -71,7 +96,7 @@ test('resolveDestination: custom bin name', () => {
     globalRoot: 'C:\\Root',
     binName: 'Stock',
   });
-  assert.equal(dest, path.join('D:\\Media', 'Stock'));
+  assert.equal(dest, path.join('D:\\Media', 'P', 'Stock'));
 });
 
 test('resolveDestination: falls back to globalRoot/project', () => {

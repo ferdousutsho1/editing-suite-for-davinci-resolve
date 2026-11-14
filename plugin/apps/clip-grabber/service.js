@@ -92,10 +92,21 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder }) {
       at: new Date().toISOString(),
     });
 
-    // 4. Import and place.
+    // 4. Import and place. If the user opened another project during the
+    // download, importing would put the clip in the wrong project: keep the
+    // file and let them import it from that project later.
     let placed = null;
     if (job.importToResolve) {
       throwIfAborted(signal);
+      if (job.snapshot) {
+        const currentProject = await bridge.getProjectName();
+        if (job.snapshot.projectName !== currentProject) {
+          return {
+            path: filePath,
+            placed: { placed: false, reason: 'PROJECT_CHANGED', projectName: job.snapshot.projectName ?? null },
+          };
+        }
+      }
       emit({ phase: 'importing' });
       const item = await bridge.importFile(filePath, { binName: state.binName, comment: job.url });
       if (job.snapshot && job.snapshot.marks) {

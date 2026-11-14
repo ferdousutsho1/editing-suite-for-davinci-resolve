@@ -370,3 +370,11 @@ test('importFile throws when Resolve is not connected', async () => {
     /not connected/i,
   );
 });
+
+// ---------------------------------------------------------------- getProjectName
+
+test('getProjectName returns the open project name, or null without a project or Resolve', async () => {
+  assert.equal(await createBridge(async () => makeEnv().resolve).getProjectName(), 'Editing Suite');
+  assert.equal(await createBridge(async () => makeEnv({ project: false }).resolve).getProjectName(), null);
+  assert.equal(await createBridge(async () => null).getProjectName(), null);
+});

@@ -132,7 +132,7 @@ test('enqueue snapshots the timeline and picks destDir from the project media lo
     timelineName: 'Main',
     marks: { in: 100, out: 219, durationFrames: 120 },
   });
-  assert.equal(job.destDir, path.join('E:/Media', 'YouTube B-Roll'));
+  assert.equal(job.destDir, path.join('E:/Media', 'My Proj', 'YouTube B-Roll'));
   assert.equal(job.url, URL1);
   assert.equal(job.videoId, 'dQw4w9WgXcQ');
   assert.equal(job.title, 'Big Buck Bunny');
@@ -187,7 +187,7 @@ test('placeAgain uses the newest matching history entry with a fresh snapshot', 
   assert.deepEqual(job.cached, { path: 'D:/new.mp4', height: 720 });
   assert.equal(job.importToResolve, true);
   assert.equal(job.snapshot.timelineId, 'tl-1');
-  assert.equal(job.destDir, path.join('E:/Media', 'YouTube B-Roll'));
+  assert.equal(job.destDir, path.join('E:/Media', 'My Proj', 'YouTube B-Roll'));
   assert.equal(job.videoId, 'v1');
   assert.equal(job.info, undefined);
 });
@@ -329,7 +329,7 @@ test('setProjectFolder sets the current project folder and returns the resolved 
 test('setProjectFolder(null) resets to the default destination', async () => {
   const folder = win('F:', 'Shots');
   const { call, folderSets } = setup({ state: { projectFolders: { 'My Proj': folder } } });
-  assert.equal(await call('settings:setProjectFolder', null), path.join('E:/Media', 'YouTube B-Roll'));
+  assert.equal(await call('settings:setProjectFolder', null), path.join('E:/Media', 'My Proj', 'YouTube B-Roll'));
   assert.deepEqual(folderSets, [['My Proj', null]]);
 });
 
@@ -354,12 +354,12 @@ test('setProjectFolder rejects when no project is open', async () => {
 
 test('grabber:destination returns the resolved folder and whether it is overridden', async () => {
   const media = setup();
-  assert.deepEqual(await media.call('grabber:destination'), { path: path.join('E:/Media', 'YouTube B-Roll'), overridden: false });
+  assert.deepEqual(await media.call('grabber:destination'), { path: path.join('E:/Media', 'My Proj', 'YouTube B-Roll'), overridden: false });
   const folder = win('F:', 'Shots');
   const over = setup({ state: { projectFolders: { 'My Proj': folder } } });
   assert.deepEqual(await over.call('grabber:destination'), { path: folder, overridden: true });
   const noProject = setup({ ctx: { connected: false, projectName: null, projectMediaLocation: null, timeline: null } });
-  assert.deepEqual(await noProject.call('grabber:destination'), { path: path.join('D:/Downloads', 'clip'), overridden: false });
+  assert.deepEqual(await noProject.call('grabber:destination'), { path: path.join('D:/Downloads', 'No Project'), overridden: false });
 });
 
 test('grabber:destination follows setProjectFolder', async () => {
@@ -373,7 +373,7 @@ test('grabber:destination follows setProjectFolder', async () => {
 
 test('shell:revealFolder creates the destination folder and opens it', async () => {
   const { call, opened, mkdirs } = setup();
-  const dir = path.join('E:/Media', 'YouTube B-Roll');
+  const dir = path.join('E:/Media', 'My Proj', 'YouTube B-Roll');
   await call('shell:revealFolder', 'ignored-argument');
   assert.deepEqual(mkdirs, [[dir, { recursive: true }]]);
   assert.deepEqual(opened, [dir]);

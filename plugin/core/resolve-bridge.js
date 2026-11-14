@@ -92,6 +92,12 @@ function createBridge(getResolve) {
     return projectManager ? projectManager.GetCurrentProject() : null;
   }
 
+  // Name of the open project, or null with no project (or no Resolve).
+  async function getProjectName() {
+    const project = await getProject();
+    return project ? (await project.GetName()) ?? null : null;
+  }
+
   async function findBin(mediaPool, root, binName) {
     for (const folder of (await root.GetSubFolderList()) || []) {
       if ((await folder.GetName()) === binName) return folder;
@@ -200,7 +206,7 @@ function createBridge(getResolve) {
     return result;
   }
 
-  return { getContext, importFile, placeClip };
+  return { getContext, getProjectName, importFile, placeClip };
 }
 
 module.exports = { createBridge };

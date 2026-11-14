@@ -50,10 +50,18 @@ function audioCandidates(info) {
 const bitrate = (f) => num(f.tbr);
 const isAac = (f) => present(f.acodec) && String(f.acodec).toLowerCase().startsWith('mp4a');
 
-// Best candidate among `pool`: codec preference, video-only over combined, then highest tbr.
+// SDR, or no dynamic_range reported. Anything else (HDR10, HLG, ...) is HDR,
+// which looks washed out on an SDR timeline.
+const isSdr = (f) => f.dynamic_range == null || f.dynamic_range === 'SDR';
+
+// Best candidate among `pool` (one height bucket): SDR over HDR (HDR only when
+// the bucket has no SDR stream at all), then codec preference, then
+// video-only over combined, then highest tbr.
 function chooseVideo(pool) {
+  const sdr = pool.filter((c) => isSdr(c.f));
+  const usable = sdr.length ? sdr : pool;
   for (const family of FAMILIES) {
-    let inFamily = pool.filter((c) => c.family === family);
+    let inFamily = usable.filter((c) => c.family === family);
     if (!inFamily.length) continue;
     const videoOnly = inFamily.filter((c) => !c.hasAudio);
     if (videoOnly.length) inFamily = videoOnly;
@@ -104,7 +112,13 @@ function qualityOptions(info) {
   return QUALITIES.map((key) => {
     const { height, chosen } = resolve(cands, key);
     const label = key === 'best' ? (chosen ? `Best (${height}p)` : 'Best') : `${key}p`;
-    return { key, label, available: !!chosen, converts: !!chosen && chosen.family.codec === 'vp9' };
+    return {
+      key,
+      label,
+      available: !!chosen,
+      converts: !!chosen && chosen.family.codec === 'vp9',
+      hdr: !!chosen && !isSdr(chosen.f),
+    };
   });
 }
 
@@ -116,6 +130,7 @@ function pickFormats(info, quality) {
   const codec = chosen.family.codec;
   const video = chosen.f;
   const transcodeVideo = codec === 'vp9';
+  const hdr = !isSdr(video);
 
   // A combined stream is taken as-is; its own audio decides the audio transcode.
   if (chosen.hasAudio) {
@@ -123,6 +138,7 @@ function pickFormats(info, quality) {
       formatSpec: String(video.format_id),
       height,
       codec,
+      hdr,
       transcode: { video: transcodeVideo, audio: !isAac(video) },
     };
   }
@@ -132,6 +148,7 @@ function pickFormats(info, quality) {
     formatSpec: audio ? `${video.format_id}+${audio.format_id}` : String(video.format_id),
     height,
     codec,
+    hdr,
     transcode: { video: transcodeVideo, audio: audio ? !isAac(audio) : false },
   };
 }

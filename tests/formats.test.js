@@ -39,7 +39,7 @@ test('qualityOptions availability and converts', () => {
 });
 
 test('pickFormats 1080 prefers H.264 even when AV1 has higher tbr', () => assert.deepEqual(pickFormats(info, 1080), {
-  formatSpec: '137+140', height: 1080, codec: 'avc1', transcode: { video: false, audio: false },
+  formatSpec: '137+140', height: 1080, codec: 'avc1', hdr: false, transcode: { video: false, audio: false },
 }));
 
 test('pickFormats 2160 falls back to AV1 over VP9', () => assert.equal(pickFormats(info, 2160).formatSpec, '401+140'));
@@ -136,4 +136,58 @@ test('DCI 4K (4096x2160) counts as 2160', () => {
   const i = one(4096, 2160);
   assert.equal(qualityOptions(i).find((o) => o.key === 2160).available, true);
   assert.equal(pickFormats(i, 2160).height, 2160);
+});
+
+// ---- HDR (final review #3)
+
+const vdr = (id, vcodec, width, height, tbr, dynamic_range) => Object.assign(video(id, vcodec, width, height, tbr), { dynamic_range });
+
+test('HDR: SDR AV1 is chosen over a higher-bitrate HDR AV1 at 2160', () => {
+  const i = { formats: [
+    vdr('701', 'av01.0.13M.10.0.110.09.16.09.0', 3840, 2160, 30000, 'HDR10'),
+    vdr('401', 'av01.0.12M.08', 3840, 2160, 12000, 'SDR'),
+    audio('140', 'mp4a.40.2', 129),
+  ] };
+  const p = pickFormats(i, 2160);
+  assert.equal(p.formatSpec, '401+140');
+  assert.equal(p.hdr, false);
+  const o = qualityOptions(i).find((x) => x.key === 2160);
+  assert.equal(o.hdr, false);
+});
+
+test('HDR: a missing dynamic_range counts as SDR', () => {
+  const i = { formats: [
+    vdr('701', 'av01.0.13M.10', 3840, 2160, 30000, 'HLG'),
+    video('401', 'av01.0.12M.08', 3840, 2160, 12000),
+    audio('140', 'mp4a.40.2', 129),
+  ] };
+  assert.equal(pickFormats(i, 2160).formatSpec, '401+140');
+});
+
+test('HDR: an SDR stream of a later codec family beats an HDR-only family', () => {
+  const i = { formats: [
+    vdr('701', 'av01.0.13M.10', 3840, 2160, 30000, 'HDR10'),
+    vdr('313', 'vp9', 3840, 2160, 15000, 'SDR'),
+    audio('140', 'mp4a.40.2', 129),
+  ] };
+  const p = pickFormats(i, 2160);
+  assert.equal(p.formatSpec, '313+140');
+  assert.equal(p.hdr, false);
+});
+
+test('HDR: an HDR-only bucket is still offered, flagged hdr: true', () => {
+  const i = { formats: [
+    vdr('701', 'av01.0.13M.10', 3840, 2160, 30000, 'HDR10'),
+    vdr('702', 'av01.0.13M.10', 3840, 2160, 20000, 'HDR10'),
+    vdr('137', 'avc1.640028', 1920, 1080, 4000, 'SDR'),
+    audio('140', 'mp4a.40.2', 129),
+  ] };
+  const p = pickFormats(i, 2160);
+  assert.equal(p.formatSpec, '701+140', 'bitrate breaks ties within HDR');
+  assert.equal(p.hdr, true);
+  const opts = qualityOptions(i);
+  assert.equal(opts.find((x) => x.key === 2160).hdr, true);
+  assert.equal(opts.find((x) => x.key === 'best').hdr, true);
+  assert.equal(opts.find((x) => x.key === 1080).hdr, false);
+  assert.equal(pickFormats(i, 1080).hdr, false);
 });
