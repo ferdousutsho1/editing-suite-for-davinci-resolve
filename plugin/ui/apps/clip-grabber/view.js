@@ -371,6 +371,42 @@
       if (!urlInput.value.trim() && current) probe('', false);
     });
 
+    // ---- Drag and drop a link -------------------------------------------
+    // The shell already cancels navigation for every drop; here a dropped
+    // link (from a browser tab or address bar) fills the field and is probed.
+    function carriesText(dt) {
+      var types = dt && dt.types ? Array.prototype.slice.call(dt.types) : [];
+      return types.indexOf('text/uri-list') !== -1 || types.indexOf('text/plain') !== -1;
+    }
+    function onDragOver(e) {
+      e.preventDefault();
+      if (!carriesText(e.dataTransfer)) return;
+      e.dataTransfer.dropEffect = 'copy';
+      urlRow.classList.add('is-drop');
+    }
+    function onDragLeave(e) {
+      if (!e.relatedTarget) urlRow.classList.remove('is-drop');
+    }
+    function onDrop(e) {
+      e.preventDefault();
+      urlRow.classList.remove('is-drop');
+      var dt = e.dataTransfer;
+      if (!dt) return;
+      var text = F.droppedText(dt.getData('text/uri-list'), dt.getData('text/plain'));
+      if (!text) return;
+      urlInput.value = text;
+      urlInput.focus();
+      probe(text, false);
+    }
+    document.addEventListener('dragover', onDragOver);
+    document.addEventListener('dragleave', onDragLeave);
+    document.addEventListener('drop', onDrop);
+    disposers.push(function () {
+      document.removeEventListener('dragover', onDragOver);
+      document.removeEventListener('dragleave', onDragLeave);
+      document.removeEventListener('drop', onDrop);
+    });
+
     // ---- Clipboard chip -------------------------------------------------
     function hideChip() {
       pasteChip.hidden = true;

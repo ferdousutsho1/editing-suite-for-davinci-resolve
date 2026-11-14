@@ -98,6 +98,7 @@
     OFFSET_PAST_END: '"Start at" is past the end of the clip',
     EMPTY_RANGE: 'The In/Out range is empty',
     APPEND_FAILED: 'Resolve did not accept the clip on the timeline',
+    PROJECT_CHANGED: 'You switched projects during the download',
   };
 
   // "Downloading" for the first pass; "Downloading 2/2" once yt-dlp starts a
@@ -116,7 +117,12 @@
     if (s === 'converting') return { kind: 'active', text: 'Converting' };
     if (s === 'importing') return { kind: 'active', text: 'Importing' };
     if (s === 'cancelled') return { kind: 'neutral', text: 'Cancelled' };
-    if (s === 'error') return { kind: 'bad', text: job.message || 'Failed', tooltip: job.message || null };
+    if (s === 'error') {
+      if (job.code === 'FILE_MISSING') {
+        return { kind: 'action', action: 'downloadAgain', text: 'Download again', tooltip: job.message || null };
+      }
+      return { kind: 'bad', text: job.message || 'Failed', tooltip: job.message || null };
+    }
     if (s !== 'done') return { kind: 'neutral', text: String(s || '') };
 
     var placed = job.result && job.result.placed;
@@ -135,6 +141,17 @@
           action: 'placeAgain',
           text: name ? 'Place on ' + name : 'Place on timeline',
           tooltip: REASONS.TIMELINE_CHANGED + '. Switch back to it, then click to place the clip at its In/Out.',
+        };
+      }
+      case 'PROJECT_CHANGED': {
+        var proj = placed.projectName || 'the project';
+        return {
+          kind: 'warn',
+          action: 'importInto',
+          text: 'Saved — open ' + proj + ' to import',
+          actionText: 'Import into ' + proj,
+          projectName: placed.projectName || null,
+          tooltip: REASONS.PROJECT_CHANGED + '. The file is saved; open ' + proj + ' in Resolve, then import it.',
         };
       }
       case 'OFFSET_PAST_END':
@@ -176,6 +193,33 @@
   // Probe errors that usually mean yt-dlp is out of date.
   function suggestsUpdate(message) {
     return /update|outdated|unable to extract|nsig|signature|sign in to confirm|http error 403|refused/i.test(String(message || ''));
+  }
+
+  // First link in a drop: text/uri-list (one URL per line, '#' lines are
+  // comments), else the first line of text/plain. '' when there is none.
+  function droppedText(uriList, plain) {
+    var lines = String(uriList || '').split(/\r?\n/).map(function (l) { return l.trim(); })
+      .filter(function (l) { return l && l.charAt(0) !== '#'; });
+    if (lines.length) return lines[0];
+    var t = String(plain || '').trim();
+    return t ? t.split(/\r?\n/)[0].trim() : '';
+  }
+
+  // Quality key for downloading a history height again: standard heights
+  // as-is, anything else (a non-standard 'best') as 'best'.
+  var STANDARD_HEIGHTS = [2160, 1440, 1080, 720, 480];
+  function requeueQuality(height) {
+    return STANDARD_HEIGHTS.indexOf(height) !== -1 ? height : 'best';
+  }
+
+  var HDR_TIP = 'Only an HDR version exists at this quality; colours may look washed out on an SDR timeline';
+  // Tooltip for a quality pill (null when there is nothing to say).
+  function qualityTitle(o) {
+    if (!o || !o.available) return 'Not available for this video';
+    var tips = [];
+    if (o.converts) tips.push('Needs converting from VP9 — takes longer');
+    if (o.hdr) tips.push(HDR_TIP);
+    return tips.length ? tips.join('. ') : null;
   }
 
   // Resolves like `promise`, or rejects with Error('TIMEOUT') after `ms`.
@@ -230,6 +274,10 @@
     suggestsUpdate: suggestsUpdate,
     withTimeout: withTimeout,
     createInFlight: createInFlight,
+    droppedText: droppedText,
+    requeueQuality: requeueQuality,
+    qualityTitle: qualityTitle,
+    HDR_TIP: HDR_TIP,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ClipGrabberFormat = api;

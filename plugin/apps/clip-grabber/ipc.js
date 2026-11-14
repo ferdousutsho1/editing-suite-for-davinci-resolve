@@ -4,6 +4,7 @@ const { normalizeUrl } = require('./url');
 const path = require('path');
 const { qualityOptions, QUALITIES } = require('./formats');
 const { resolveDestination } = require('../../core/paths');
+const { guardIpcMain } = require('../../core/ipc-guard');
 
 const PROBE_CACHE_SIZE = 20;
 const INVALID_URL = "That doesn't look like a video link.";
@@ -43,8 +44,10 @@ const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 //   getTools() -> {ytdlp, ffmpeg, node}, refreshTools() -> Promise,
 //   localBinDir, dialog, shell, clipboard, getWindow() -> BrowserWindow|null,
 //   fs ({mkdirSync}; defaults to Node's fs), run (core/proc run; used for
-//   `yt-dlp --version`), versionTimeoutMs (default 5000).
-function registerClipGrabberIpc(ipcMain, deps) {
+//   `yt-dlp --version`), versionTimeoutMs (default 5000),
+//   allowedSenderUrl (required: the UI page's file:// URL; every other sender is rejected).
+function registerClipGrabberIpc(rawIpcMain, deps) {
+  const ipcMain = guardIpcMain(rawIpcMain, deps.allowedSenderUrl);
   const {
     bridge, settings, queue, ytdlp, installYtDlp, updateYtDlp,
     getTools, refreshTools, localBinDir, dialog, shell, clipboard, getWindow,

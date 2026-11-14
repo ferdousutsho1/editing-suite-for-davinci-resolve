@@ -233,3 +233,45 @@ test('loads as a browser script and exposes globalThis.ClipGrabberFormat', () =>
   assert.equal(sandbox.ClipGrabberFormat.timecode(86400, 24), '01:00:00:00');
   assert.equal(Object.keys(sandbox).sort().join(','), 'ClipGrabberFormat,globalThis');
 });
+
+// ---- final fix wave
+
+test('droppedText takes the first URL of text/uri-list, skipping comments', () => {
+  assert.equal(F.droppedText('# comment\r\nhttps://youtu.be/abc\r\nhttps://x', 'ignored'), 'https://youtu.be/abc');
+  assert.equal(F.droppedText('', '  https://youtu.be/abc \nmore'), 'https://youtu.be/abc');
+  assert.equal(F.droppedText('#only a comment', ''), '');
+  assert.equal(F.droppedText(undefined, undefined), '');
+});
+
+test('resultChip: PROJECT_CHANGED says where the file is and offers Import into <project>', () => {
+  const c = F.resultChip({ status: 'done', result: { path: 'x', placed: { placed: false, reason: 'PROJECT_CHANGED', projectName: 'Client A' } } });
+  assert.equal(c.text, 'Saved — open Client A to import');
+  assert.equal(c.action, 'importInto');
+  assert.equal(c.actionText, 'Import into Client A');
+  assert.equal(c.projectName, 'Client A');
+  assert.ok(c.tooltip);
+});
+
+test('resultChip: FILE_MISSING errors offer Download again', () => {
+  const msg = 'The saved file was moved or deleted. Download it again?';
+  const c = F.resultChip({ status: 'error', code: 'FILE_MISSING', message: msg });
+  assert.deepEqual(c, { kind: 'action', action: 'downloadAgain', text: 'Download again', tooltip: msg });
+  assert.equal(F.resultChip({ status: 'error', message: 'boom' }).kind, 'bad');
+});
+
+test('requeueQuality keeps a standard height and maps anything else to best', () => {
+  assert.equal(F.requeueQuality(1080), 1080);
+  assert.equal(F.requeueQuality(2160), 2160);
+  assert.equal(F.requeueQuality(1012), 'best');
+  assert.equal(F.requeueQuality(null), 'best');
+});
+
+test('qualityTitle explains unavailable, converts and HDR options', () => {
+  assert.equal(F.qualityTitle({ available: false }), 'Not available for this video');
+  assert.equal(F.qualityTitle({ available: true }), null);
+  assert.match(F.qualityTitle({ available: true, converts: true }), /VP9/);
+  assert.match(F.qualityTitle({ available: true, hdr: true }), /Only an HDR version exists at this quality; colours may look washed out on an SDR timeline/);
+  const both = F.qualityTitle({ available: true, converts: true, hdr: true });
+  assert.match(both, /VP9/);
+  assert.match(both, /HDR/);
+});

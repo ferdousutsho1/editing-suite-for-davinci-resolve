@@ -4,7 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { EventEmitter } = require('events');
+const { pathToFileURL } = require('url');
 const { registerClipGrabberIpc } = require('../plugin/apps/clip-grabber/ipc');
+
+const UI_URL = pathToFileURL(path.resolve('C:/Plugins/Editing Suite/ui/index.html')).href;
+const SENDER = { senderFrame: { url: UI_URL } };
 
 const INFO = {
   id: 'dQw4w9WgXcQ',
@@ -81,8 +85,9 @@ function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, 
     fs: { mkdirSync: (p, o) => mkdirs.push([p, o]) },
     clipboard: { readText: () => clipText },
     getWindow: () => win,
+    allowedSenderUrl: UI_URL,
   });
-  const call = async (ch, ...args) => handlers[ch](null, ...args);
+  const call = async (ch, ...args) => handlers[ch](SENDER, ...args);
   return { call, added, probes, queue, updates, sent, win, handlers, revealed, folderSets, opened, mkdirs };
 }
 
@@ -419,4 +424,17 @@ test('tools:updateYtDlp and installYtDlp refresh the cached version', async () =
   version = '2026.11.12';
   assert.equal((await call('tools:installYtDlp')).ytdlpVersion, '2026.11.12');
   assert.equal(count, 3);
+});
+
+// ---- sender check (final review #1)
+
+test('every channel rejects a sender that is not the plugin UI', async () => {
+  const { handlers, added } = setup();
+  const channels = Object.keys(handlers);
+  assert.ok(channels.length >= 15, 'all channels are registered');
+  for (const ch of channels) {
+    await assert.rejects(async () => handlers[ch]({ senderFrame: { url: 'https://evil.example/' } }, URL1), { message: 'Blocked IPC from an unknown sender' }, ch);
+    await assert.rejects(async () => handlers[ch](null), { message: 'Blocked IPC from an unknown sender' }, ch);
+  }
+  assert.equal(added.length, 0);
 });

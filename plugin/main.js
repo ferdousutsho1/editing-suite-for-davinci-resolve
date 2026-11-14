@@ -1,7 +1,8 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, session } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const WorkflowIntegration = require('./WorkflowIntegration.node');
 const { createBridge } = require('./core/resolve-bridge');
@@ -11,9 +12,12 @@ const ytdlp = require('./apps/clip-grabber/ytdlp');
 const { createQueue } = require('./apps/clip-grabber/queue');
 const { createGrabberService } = require('./apps/clip-grabber/service');
 const { registerClipGrabberIpc } = require('./apps/clip-grabber/ipc');
+const { isAllowedUrl } = require('./core/ipc-guard');
 
 const PLUGIN_ID = 'com.editingsuite.resolve';
 const CLOSE_WAIT_MS = 5000;
+const UI_FILE = path.join(__dirname, 'ui', 'index.html');
+const UI_URL = pathToFileURL(UI_FILE).href; // the only page allowed to call IPC
 
 // Cached objects (mirrors Blackmagic's SamplePromisePlugin).
 let initPromise = null; // the in-flight/settled InitializePromise call, so parallel callers share it
@@ -133,12 +137,28 @@ function createWindow() {
     },
   });
   mainWindow.removeMenu();
+  // The UI is one local page: never navigate away (a dropped link would) or open windows.
+  mainWindow.webContents.on('will-navigate', (e) => e.preventDefault());
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.on('close', confirmClose);
-  mainWindow.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  mainWindow.loadFile(UI_FILE);
   if (process.env.EDITING_SUITE_DEV === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
+// Deny every permission (camera, notifications, ...). The one exception is
+// clipboard writes from our own page: the setup card's Copy button uses
+// navigator.clipboard.writeText, which Electron gates on this permission.
+function allowedPermission(permission, requestingUrl) {
+  return permission === 'clipboard-sanitized-write' && isAllowedUrl(requestingUrl, UI_URL);
+}
+
 app.whenReady().then(async () => {
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
+    cb(allowedPermission(permission, (details && details.requestingUrl) || (wc && wc.getURL())));
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) =>
+    allowedPermission(permission, (details && details.requestingUrl) || requestingOrigin));
+
   const settings = createSettings(path.join(app.getPath('appData'), 'EditingSuite'), DEFAULTS(app.getPath('documents')));
   try {
     await refreshTools();
@@ -170,6 +190,7 @@ app.whenReady().then(async () => {
     shell,
     clipboard,
     getWindow: () => mainWindow,
+    allowedSenderUrl: UI_URL,
   });
   createWindow();
 });

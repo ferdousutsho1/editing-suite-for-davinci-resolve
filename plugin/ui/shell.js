@@ -287,6 +287,15 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else setTimeout(start, 0);
 
+  // A link or file dropped anywhere (main view, setup card, settings sheet)
+  // must never navigate the window. Apps that accept drops (Clip Grabber's
+  // main view) add their own document listeners and set dropEffect to 'copy'.
+  document.addEventListener('dragover', function (e) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+  });
+  document.addEventListener('drop', function (e) { e.preventDefault(); });
+
   // ipcRenderer.invoke wraps main-process errors as
   // "Error invoking remote method 'x': Error: message"; keep the message.
   function errorText(err) {
