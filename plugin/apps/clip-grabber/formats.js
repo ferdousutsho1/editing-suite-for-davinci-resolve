@@ -28,7 +28,7 @@ const STANDARD = QUALITIES.filter((q) => q !== 'best');
 // Effective height: the short side, or the 16:9 height implied by the long side
 // when that is larger (letterboxed / 4:3 / vertical content keeps its nominal tier).
 const effectiveHeight = (w, h) => Math.max(Math.min(w, h), Math.round(Math.max(w, h) * 9 / 16));
-const bucketOf = (eff) => STANDARD.find((q) => Math.abs(eff - q) <= 0.05 * q) || null;
+const bucketOf = (eff) => STANDARD.find((q) => eff >= q * 0.95 && eff <= q * 1.1) || null;
 
 // Streams that carry video, with known dimensions and a codec family we can handle.
 function videoCandidates(info) {

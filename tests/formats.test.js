@@ -131,3 +131,9 @@ test('audio ranking also applies within the non-AAC fallback', () => {
 });
 
 test('numeric-string quality is coerced', () => assert.equal(pickFormats(info, '1080').formatSpec, '137+140'));
+
+test('DCI 4K (4096x2160) counts as 2160', () => {
+  const i = one(4096, 2160);
+  assert.equal(qualityOptions(i).find((o) => o.key === 2160).available, true);
+  assert.equal(pickFormats(i, 2160).height, 2160);
+});
