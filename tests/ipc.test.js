@@ -16,35 +16,44 @@ const INFO = {
 };
 const URL1 = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 
-function setup({ ctx, state = {}, probeCount } = {}) {
+function setup({ ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '' } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
   const added = [];
   const queue = Object.assign(new EventEmitter(), {
     add: (job) => { added.push(job); return 'job-' + added.length; },
     cancel: () => {},
-    list: () => [],
+    list: () => queueList,
   });
   const settingsState = {
     globalRoot: 'D:/Downloads',
     projectFolders: {},
     binName: 'YouTube B-Roll',
     history: [],
+    watchClipboard: true,
     ...state,
   };
   const updates = [];
   const settings = { get: () => settingsState, update: (p) => { updates.push(p); return p; } };
   const bridge = {
-    getContext: async () => ctx || {
+    getContext: ctxFn || (async () => ctx || {
       connected: true,
       projectName: 'My Proj',
       projectMediaLocation: 'E:/Media',
       timeline: { id: 'tl-1', name: 'Main', fps: 24, startFrame: 86400, marks: { in: 100, out: 219, durationFrames: 120 }, plannedTrack: null },
-    },
+    }),
   };
   const probes = [];
-  const ytdlp = { probe: async (url) => { probes.push(url); return INFO; } };
+  const ytdlp = {
+    probe: async (url) => {
+      probes.push(url);
+      if (probeDelay) await new Promise((r) => setTimeout(r, 20));
+      if (afterProbe) afterProbe();
+      return INFO;
+    },
+  };
   const sent = [];
+  const revealed = [];
   const win = { isDestroyed: () => false, webContents: { send: (...a) => sent.push(a) } };
   registerClipGrabberIpc(ipcMain, {
     bridge, settings, queue, ytdlp,
@@ -53,12 +62,12 @@ function setup({ ctx, state = {}, probeCount } = {}) {
     refreshTools: async () => {},
     localBinDir: 'C:/bin',
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: ['D:/pick'] }) },
-    shell: { showItemInFolder: () => {} },
-    clipboard: { readText: () => 'clip' },
+    shell: { showItemInFolder: (p) => revealed.push(p) },
+    clipboard: { readText: () => clipText },
     getWindow: () => win,
   });
-  const call = (ch, ...args) => handlers[ch](null, ...args);
-  return { call, added, probes, queue, updates, sent, win, handlers };
+  const call = async (ch, ...args) => handlers[ch](null, ...args);
+  return { call, added, probes, queue, updates, sent, win, handlers, revealed };
 }
 
 test('grabber:probe returns meta, options and normalized, not the full info', async () => {
@@ -185,4 +194,83 @@ test('queue updates are forwarded to a live window and skipped for a destroyed o
   win.isDestroyed = () => true;
   queue.emit('update', [{ id: 'b' }]);
   assert.equal(sent.length, 1);
+});
+
+// ---- fix round 1
+
+test('enqueue snapshots the timeline before a slow probe, not after', async () => {
+  let current = 'A';
+  const tl = (id) => ({ id, name: id, fps: 24, startFrame: 0, marks: { in: 1, out: 10, durationFrames: 10 }, plannedTrack: null });
+  const { call, added } = setup({
+    probeDelay: true,
+    afterProbe: () => { current = 'B'; }, // the user switches timelines while yt-dlp runs
+    ctxFn: async () => ({ connected: true, projectName: 'P', projectMediaLocation: null, timeline: tl(current) }),
+  });
+  await call('grabber:enqueue', { url: URL1, quality: 720, offsetSec: 0, importToResolve: true });
+  assert.equal(added[0].snapshot.timelineId, 'A');
+});
+
+const BS = String.fromCharCode(92); // avoids escape confusion in Windows path literals
+const win = (...parts) => parts.join(BS);
+
+test('shell:reveal allows history paths and finished job results, case-insensitively', async () => {
+  const { call, revealed } = setup({
+    state: { history: [{ videoId: 'v', height: 720, path: win('D:', 'Clips', 'a.mp4') }] },
+    queueList: [
+      { id: '1', status: 'done', result: { path: win('D:', 'Clips', 'b.mp4') } },
+      { id: '2', status: 'error', result: null },
+    ],
+  });
+  await call('shell:reveal', win('d:', 'clips', 'A.MP4'));
+  await call('shell:reveal', win('D:', 'Clips', 'b.mp4'));
+  assert.equal(revealed.length, 2);
+});
+
+test('shell:reveal rejects unknown files and UNC paths', async () => {
+  const unc = BS + BS + win('server', 'share', 'a.mp4');
+  const { call, revealed } = setup({ state: { history: [{ videoId: 'v', height: 720, path: unc }] } });
+  await assert.rejects(call('shell:reveal', win('C:', 'Windows', 'cmd.exe')), { message: 'Unknown file' });
+  await assert.rejects(call('shell:reveal', unc), { message: 'Unknown file' });
+  await assert.rejects(call('shell:reveal', 42), { message: 'Unknown file' });
+  assert.equal(revealed.length, 0);
+});
+
+test('settings:update validates values and ignores non-updatable keys', async () => {
+  const { call, updates } = setup();
+  const root = win('D:', 'Downloads');
+  await call('settings:update', {
+    quality: '1080', globalRoot: root, binName: 'My Bin', bringAudio: true, watchClipboard: false,
+    projectFolders: { x: 'y' }, history: [],
+  });
+  assert.deepEqual(updates, [{ quality: 1080, globalRoot: root, binName: 'My Bin', bringAudio: true, watchClipboard: false }]);
+  await call('settings:update', { quality: 'best' });
+  assert.deepEqual(updates[1], { quality: 'best' });
+});
+
+test('settings:update rejects bad values with Invalid setting: <key>', async () => {
+  const { call, updates } = setup();
+  const bad = {
+    quality: 999,
+    globalRoot: 'relative/path',
+    binName: 'a/b',
+    bringAudio: 'yes',
+    watchClipboard: 1,
+  };
+  for (const [key, value] of Object.entries(bad)) {
+    await assert.rejects(call('settings:update', { [key]: value }), { message: `Invalid setting: ${key}` }, key);
+  }
+  await assert.rejects(call('settings:update', { globalRoot: '' }), { message: 'Invalid setting: globalRoot' });
+  await assert.rejects(call('settings:update', { binName: '' }), { message: 'Invalid setting: binName' });
+  await assert.rejects(call('settings:update', { binName: 'x'.repeat(61) }), { message: 'Invalid setting: binName' });
+  await assert.rejects(call('settings:update', { binName: 'a?b' }), { message: 'Invalid setting: binName' });
+  assert.equal(updates.length, 0);
+});
+
+test('clipboard:read returns a normalized URL only when watchClipboard is on', async () => {
+  const on = setup({ clipText: ' youtu.be/dQw4w9WgXcQ?t=5 ' });
+  assert.equal(await on.call('clipboard:read'), URL1);
+  const text = setup({ clipText: 'hello world' });
+  assert.equal(await text.call('clipboard:read'), null);
+  const off = setup({ clipText: URL1, state: { watchClipboard: false } });
+  assert.equal(await off.call('clipboard:read'), null);
 });

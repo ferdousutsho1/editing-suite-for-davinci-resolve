@@ -30,14 +30,14 @@ function createBridge(getResolve) {
   // Busy ranges per track: result[0] is track 1. Item ends are as Resolve reports them.
   async function readTracks(timeline, type) {
     const count = await timeline.GetTrackCount(type);
-    const tracks = [];
-    for (let i = 1; i <= count; i++) {
+    const indexes = Array.from({ length: count }, (_, i) => i + 1);
+    return Promise.all(indexes.map(async (i) => {
       const items = (await timeline.GetItemListInTrack(type, i)) || [];
-      const busy = [];
-      for (const it of items) busy.push({ start: await it.GetStart(), end: await it.GetEnd() });
-      tracks.push(busy);
-    }
-    return tracks;
+      return Promise.all(items.map(async (it) => {
+        const [start, end] = await Promise.all([it.GetStart(), it.GetEnd()]);
+        return { start, end };
+      }));
+    }));
   }
 
   async function getContext() {

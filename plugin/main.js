@@ -19,6 +19,7 @@ const CLOSE_WAIT_MS = 5000;
 let initPromise = null; // the in-flight/settled InitializePromise call, so parallel callers share it
 let resolvePromiseObj = null;
 let mainWindow = null;
+let shuttingDown = false; // once set, nothing may (re)initialize the Resolve interface
 
 function initialize() {
   if (!initPromise) {
@@ -40,6 +41,7 @@ function initialize() {
 }
 
 async function getResolvePromise() {
+  if (shuttingDown) return null;
   if (resolvePromiseObj) return resolvePromiseObj;
   if (!(await initialize())) return null;
   if (!resolvePromiseObj) resolvePromiseObj = WorkflowIntegration.GetResolvePromise();
@@ -47,6 +49,7 @@ async function getResolvePromise() {
 }
 
 function cleanupResolveInterface() {
+  shuttingDown = true;
   if (!initPromise && !resolvePromiseObj) return; // never initialized, or already cleaned up
   try {
     WorkflowIntegration.CleanUp(); // blocking
@@ -98,10 +101,17 @@ function confirmClose(event) {
       guardOpen = false;
       if (response !== 0) return;
       closing = true;
-      queue.cancelAll();
-      await Promise.race([queue.whenIdle(), new Promise((r) => setTimeout(r, CLOSE_WAIT_MS))]);
-      cleanupResolveInterface();
-      app.quit();
+      let timer;
+      try {
+        queue.cancelAll();
+        await Promise.race([queue.whenIdle(), new Promise((r) => { timer = setTimeout(r, CLOSE_WAIT_MS); })]);
+      } catch (err) {
+        console.error('Editing Suite: cancelling downloads on close failed', err);
+      } finally {
+        clearTimeout(timer);
+        cleanupResolveInterface(); // also blocks any late job from re-initializing Resolve
+        app.quit();
+      }
     })
     .catch((err) => {
       guardOpen = false;

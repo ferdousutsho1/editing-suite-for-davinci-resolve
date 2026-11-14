@@ -156,6 +156,14 @@ test('getContext: plannedTrack asks for a new track when every video track is bu
   assert.deepEqual(ctx.timeline.plannedTrack, { trackIndex: 3, needsNewTrack: true });
 });
 
+test('getContext: without marks it does not read any track items', async () => {
+  const env = makeEnv({ marks: { video: {}, audio: {} } });
+  let reads = 0;
+  env.tl.GetItemListInTrack = async () => { reads++; return []; };
+  await createBridge(async () => env.resolve).getContext();
+  assert.equal(reads, 0);
+});
+
 test('getContext handles no current timeline', async () => {
   const env = makeEnv({ timeline: false });
   const ctx = await createBridge(async () => env.resolve).getContext();

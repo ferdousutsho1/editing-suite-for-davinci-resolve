@@ -1,19 +1,41 @@
 'use strict';
 
 const { normalizeUrl } = require('./url');
-const { qualityOptions } = require('./formats');
+const path = require('path');
+const { qualityOptions, QUALITIES } = require('./formats');
 const { resolveDestination } = require('../../core/paths');
 
 const PROBE_CACHE_SIZE = 20;
 const INVALID_URL = "That doesn't look like a video link.";
-// The renderer may only change these; history is owned by the service.
-const SETTINGS_KEYS = ['quality', 'globalRoot', 'projectFolders', 'bringAudio', 'binName', 'watchClipboard'];
 
-function pick(obj, keys) {
+// The renderer may only change these, each with a validator that returns the
+// cleaned value or undefined when invalid. History is owned by the service and
+// projectFolders goes through the folder picker, so neither is updatable here.
+const BIN_NAME_ILLEGAL = /[\\/:*?"<>|]/;
+const SETTINGS_VALIDATORS = {
+  quality(v) {
+    const q = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+    return QUALITIES.includes(q) ? q : undefined;
+  },
+  globalRoot: (v) => (typeof v === 'string' && v.trim() && path.isAbsolute(v) ? v : undefined),
+  binName: (v) => (typeof v === 'string' && v.trim() && v.length <= 60 && !BIN_NAME_ILLEGAL.test(v) ? v : undefined),
+  bringAudio: (v) => (typeof v === 'boolean' ? v : undefined),
+  watchClipboard: (v) => (typeof v === 'boolean' ? v : undefined),
+};
+
+function validateSettingsPatch(patch) {
   const out = {};
-  for (const k of keys) if (obj && Object.prototype.hasOwnProperty.call(obj, k)) out[k] = obj[k];
+  for (const key of Object.keys(SETTINGS_VALIDATORS)) {
+    if (!patch || !Object.prototype.hasOwnProperty.call(patch, key)) continue;
+    const value = SETTINGS_VALIDATORS[key](patch[key]);
+    if (value === undefined) throw new Error(`Invalid setting: ${key}`);
+    out[key] = value;
+  }
   return out;
 }
+
+const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 
 // Registers every IPC channel the renderer uses. All collaborators are injected:
 //   bridge, settings, queue, ytdlp ({probe}), installYtDlp, updateYtDlp,
@@ -90,8 +112,9 @@ function registerClipGrabberIpc(ipcMain, deps) {
   ipcMain.handle('grabber:enqueue', async (_e, args) => {
     const { url, quality, offsetSec, importToResolve } = args || {};
     const normalized = parseUrl(url);
-    const info = await infoFor(normalized);
+    // Snapshot first: the probe can take seconds and the user may switch timelines meanwhile.
     const { snapshot, destDir } = await captureTarget();
+    const info = await infoFor(normalized);
     return queue.add({
       url: normalized.url,
       videoId: normalized.videoId != null ? normalized.videoId : info.id,
@@ -132,7 +155,7 @@ function registerClipGrabberIpc(ipcMain, deps) {
   });
 
   ipcMain.handle('settings:get', () => settings.get());
-  ipcMain.handle('settings:update', (_e, patch) => settings.update(pick(patch, SETTINGS_KEYS)));
+  ipcMain.handle('settings:update', (_e, patch) => settings.update(validateSettingsPatch(patch)));
   ipcMain.handle('settings:pickFolder', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { properties: ['openDirectory'] });
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
@@ -150,10 +173,20 @@ function registerClipGrabberIpc(ipcMain, deps) {
     return updateYtDlp(tools.ytdlp);
   });
 
+  // Only files this app downloaded: history entries and finished jobs' results.
+  function knownFile(target) {
+    if (settings.get().history.some((h) => h && h.path && samePath(h.path, target))) return true;
+    return queue.list().some((j) => j.status === 'done' && j.result && j.result.path && samePath(j.result.path, target));
+  }
   ipcMain.handle('shell:reveal', (_e, target) => {
-    if (typeof target === 'string' && target) shell.showItemInFolder(target);
+    if (typeof target !== 'string' || !target || isUnc(target) || !knownFile(target)) throw new Error('Unknown file');
+    shell.showItemInFolder(path.resolve(target));
   });
-  ipcMain.handle('clipboard:read', () => clipboard.readText());
+  ipcMain.handle('clipboard:read', () => {
+    if (!settings.get().watchClipboard) return null;
+    const n = normalizeUrl(clipboard.readText());
+    return n ? n.url : null;
+  });
 
   queue.on('update', (jobs) => {
     const win = getWindow();
