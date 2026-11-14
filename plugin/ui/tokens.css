@@ -1,0 +1,129 @@
+/*
+ * Editing Suite design tokens, taken from the approved Clip Grabber mockup
+ * (Task 9). Dark, quiet surfaces close to Resolve's own UI, one amber accent.
+ * System fonts only: the plugin must work offline.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg: #121315;            /* app background */
+  --bg-rail: #0c0d0e;       /* left app rail */
+  --bg-scrim: #0b0c0d;      /* behind the settings sheet */
+  --surface: #1b1c1f;       /* cards, URL field, queue, recent tiles */
+  --surface-sheet: #17181b; /* settings sheet */
+  --surface-raised: #23252a;/* active rail item, secondary buttons */
+  --surface-hover: #26282d; /* hover, small buttons, toast */
+  --field: #141518;         /* inputs inside cards */
+  --thumb: #26282c;         /* thumbnail placeholder */
+  --track: #2a2c31;         /* progress track */
+
+  /* Lines */
+  --line: #26282d;          /* card borders, row separators */
+  --line-rail: #222428;
+  --line-chip: #2a2c31;
+  --line-field: #2e3035;
+  --line-strong: #34363c;   /* secondary button border */
+
+  /* Text */
+  --text: #e7e7ea;
+  --text-2: #c9cad0;
+  --text-muted: #a1a3aa;
+  --text-faint: #80838b;
+  --text-placeholder: #7d8088;
+  --text-sep: #6b6e76;
+  --text-disabled: #5d6068;
+  --icon-faint: #4a4d55;
+  --thumb-icon: #5b5e66;
+
+  /* Accent (amber) */
+  --accent: #f0a24a;
+  --accent-hover: #f6bd7a;
+  --accent-ink: #1a1206;    /* text on a solid accent */
+  --accent-soft: #2a2118;   /* selected pill, paste chip */
+  --accent-soft-line: #4a3a26;
+  --accent-soft-text: #f6c48a;
+  --accent-ring: rgba(240, 162, 74, 0.16);
+  --tag-bg: #33281b;        /* "converts" tag */
+  --tag-text: #f0b56f;
+
+  /* Status */
+  --ok: #5cc98b;
+  --ok-bg: #172219;
+  --ok-line: #24402c;
+  --ok-text: #bfe8cd;
+  --ok-chip: #8fdcab;
+  --bad: #f07167;
+  --bad-bg: #2a1a1a;
+  --bad-line: #4a2626;
+  --bad-text: #f3b4ae;
+
+  /* Type */
+  --font: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', Consolas, monospace;
+  --fs-2xs: 10px;   /* tags, thumbnail badges */
+  --fs-xs: 11px;    /* duration badge */
+  --fs-label: 11.5px; /* uppercase section labels, chips */
+  --fs-sm: 12px;    /* secondary text, small buttons */
+  --fs-md: 12.5px;  /* body copy in cards, status line */
+  --fs-base: 13px;  /* default UI text */
+  --fs-input: 13.5px; /* URL field */
+  --fs-lg: 15px;    /* video title */
+  --fs-xl: 17px;    /* sheet title */
+  --fs-2xl: 19px;   /* screen title */
+  --fw-regular: 400;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --label-tracking: 0.04em;
+
+  /* Spacing */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 10px;
+  --sp-6: 12px;
+  --sp-7: 14px;
+  --sp-8: 16px;
+  --sp-9: 18px;
+  --sp-10: 20px;
+  --sp-11: 22px;
+  --sp-12: 24px;
+  --sp-14: 28px;
+
+  /* Radii */
+  --r-xs: 4px;   /* tags */
+  --r-sm: 6px;   /* small buttons, chips, queue thumbs */
+  --r-md: 8px;   /* inputs, pills */
+  --r-btn: 9px;  /* medium buttons */
+  --r-lg: 10px;  /* URL field, main buttons, rail items, status line */
+  --r-xl: 12px;  /* queue list */
+  --r-2xl: 14px; /* preview card */
+  --r-3xl: 16px; /* setup card */
+  --r-pill: 999px;
+
+  /* Sizes */
+  --rail-w: 60px;
+  --sheet-w: 420px;
+  --ctl-h: 34px;     /* inputs */
+  --ctl-h-lg: 40px;  /* main buttons, status line */
+  --url-h: 44px;
+
+  /* Elevation */
+  --shadow-toast: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --shadow-sheet: -20px 0 40px rgba(0, 0, 0, 0.4);
+
+  /* Motion: small transitions on progress and toasts only */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --dur-slow: 260ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+  }
+}
