@@ -4,22 +4,110 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createBridge } = require('../plugin/core/resolve-bridge');
 
-function fakeResolve({ project = true, timeline = true } = {}) {
+// Every Resolve object method returns a Promise, so the fakes do too.
+function fakeItem(start, end) {
+  return { GetStart: async () => start, GetEnd: async () => end };
+}
+
+function fakeFolder(name, clips = []) {
+  return { GetName: async () => name, GetClipList: async () => clips, _name: name };
+}
+
+// Builds a fake Resolve. video/audio are arrays of tracks, each an array of [start, end] items.
+function makeEnv({
+  project = true,
+  timeline = true,
+  id = 'A',
+  start = 86400,
+  tlFps = '24',
+  marks = { video: { in: 100, out: 219 } },
+  video = [[[86000, 87000]], []],
+  audio = [[]],
+  bins = [],
+  importResult,
+  clips = [],
+  currentFolder,
+} = {}) {
+  const calls = { append: [], addTrack: [], setFolder: [], importMedia: [], addSubFolder: [] };
+  const videoTracks = video.map((t) => t.map(([s, e]) => fakeItem(s, e)));
+  const audioTracks = audio.map((t) => t.map(([s, e]) => fakeItem(s, e)));
+
   const tl = {
-    GetUniqueId: async () => 'tl-1',
+    GetUniqueId: async () => id,
     GetName: async () => 'Timeline 1',
-    GetStartFrame: async () => 108000,
-    GetSetting: async (k) => (k === 'timelineFrameRate' ? '29.97' : ''),
+    GetStartFrame: async () => start,
+    GetSetting: async (k) => (k === 'timelineFrameRate' ? tlFps : ''),
+    GetMarkInOut: async () => marks,
+    GetTrackCount: async (type) => (type === 'video' ? videoTracks.length : audioTracks.length),
+    GetItemListInTrack: async (type, i) => (type === 'video' ? videoTracks : audioTracks)[i - 1] || [],
+    AddTrack: async (type) => {
+      calls.addTrack.push(type);
+      (type === 'video' ? videoTracks : audioTracks).push([]);
+      return true;
+    },
   };
+
+  const root = fakeFolder('Master');
+  const folders = bins.map((n) => fakeFolder(n, n === 'YouTube B-Roll' ? clips : []));
+  let current = currentFolder || root;
+
+  const mp = {
+    GetRootFolder: async () => root,
+    GetCurrentFolder: async () => current,
+    SetCurrentFolder: async (f) => { calls.setFolder.push(f._name); current = f; return true; },
+    AddSubFolder: async (parent, name) => {
+      calls.addSubFolder.push(name);
+      const f = fakeFolder(name);
+      folders.push(f);
+      return f;
+    },
+    ImportMedia: async (paths) => {
+      calls.importMedia.push(paths);
+      return importResult === undefined ? [{ id: 'imported' }] : importResult;
+    },
+    AppendToTimeline: async (infos) => {
+      calls.append.push(infos);
+      return env.appendResult === undefined ? infos.map(() => ({})) : env.appendResult;
+    },
+  };
+  root.GetSubFolderList = async () => folders;
+
   const proj = {
     GetName: async () => 'Editing Suite',
     GetSetting: async (k) => (k === 'projectMediaLocation' ? 'D:/Media' : ''),
     GetCurrentTimeline: async () => (timeline ? tl : null),
+    GetMediaPool: async () => mp,
   };
-  return {
-    GetProjectManager: async () => ({ GetCurrentProject: async () => (project ? proj : null) }),
+  const env = {
+    calls,
+    tl,
+    mp,
+    root,
+    folders,
+    appendResult: undefined,
+    resolve: {
+      GetProjectManager: async () => ({ GetCurrentProject: async () => (project ? proj : null) }),
+    },
   };
+  return env;
 }
+
+function fakeClip({ fps = '30', frames = '3000', metadata } = {}) {
+  const item = {
+    GetClipProperty: async (k) => ({ FPS: fps, Frames: frames, 'File Path': 'C:/x/clip.mp4' }[k]),
+    SetMetadata: async (k, v) => { (metadata || (item.meta = item.meta || {}))[k] = v; return true; },
+  };
+  return item;
+}
+
+const SNAP = {
+  projectName: 'Editing Suite',
+  timelineId: 'A',
+  timelineName: 'Timeline 1',
+  marks: { in: 100, out: 219, durationFrames: 120 },
+};
+
+// ---------------------------------------------------------------- getContext
 
 test('getContext returns disconnected when Resolve is unreachable', async () => {
   const ctx = await createBridge(async () => null).getContext();
@@ -27,22 +115,250 @@ test('getContext returns disconnected when Resolve is unreachable', async () => 
 });
 
 test('getContext returns disconnected when getResolve throws', async () => {
-  const ctx = await createBridge(async () => { throw new Error('boom'); }).getContext();
-  assert.equal(ctx.connected, false);
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    const ctx = await createBridge(async () => { throw new Error('boom'); }).getContext();
+    assert.equal(ctx.connected, false);
+  } finally {
+    console.error = orig;
+  }
 });
 
-test('getContext returns project and timeline info', async () => {
-  const ctx = await createBridge(async () => fakeResolve()).getContext();
+test('getContext returns project, timeline, marks and planned track', async () => {
+  const env = makeEnv({ tlFps: '29.97', start: 108000, video: [[[107000, 109000]], []] });
+  const ctx = await createBridge(async () => env.resolve).getContext();
   assert.deepEqual(ctx, {
     connected: true,
     projectName: 'Editing Suite',
     projectMediaLocation: 'D:/Media',
-    timeline: { id: 'tl-1', name: 'Timeline 1', fps: 29.97, startFrame: 108000, marks: null, plannedTrack: null },
+    timeline: {
+      id: 'A',
+      name: 'Timeline 1',
+      fps: 29.97,
+      startFrame: 108000,
+      marks: { in: 100, out: 219, durationFrames: 120 },
+      plannedTrack: { trackIndex: 2, needsNewTrack: false },
+    },
   });
 });
 
+test('getContext: no marks means null marks and null plannedTrack', async () => {
+  const env = makeEnv({ marks: { video: {}, audio: {} } });
+  const ctx = await createBridge(async () => env.resolve).getContext();
+  assert.equal(ctx.timeline.marks, null);
+  assert.equal(ctx.timeline.plannedTrack, null);
+});
+
+test('getContext: plannedTrack asks for a new track when every video track is busy', async () => {
+  const env = makeEnv({ video: [[[86400, 87000]], [[86400, 87000]]] });
+  const ctx = await createBridge(async () => env.resolve).getContext();
+  assert.deepEqual(ctx.timeline.plannedTrack, { trackIndex: 3, needsNewTrack: true });
+});
+
 test('getContext handles no current timeline', async () => {
-  const ctx = await createBridge(async () => fakeResolve({ timeline: false })).getContext();
+  const env = makeEnv({ timeline: false });
+  const ctx = await createBridge(async () => env.resolve).getContext();
   assert.equal(ctx.connected, true);
   assert.equal(ctx.timeline, null);
+});
+
+test('getContext: invalid timeline fps becomes null', async () => {
+  for (const bad of ['', 'abc', '0', '-24']) {
+    const env = makeEnv({ tlFps: bad });
+    const ctx = await createBridge(async () => env.resolve).getContext();
+    assert.equal(ctx.timeline.fps, null, `fps ${JSON.stringify(bad)}`);
+  }
+});
+
+test('getContext logs and reports disconnected when a Resolve call throws', async () => {
+  const env = makeEnv();
+  env.tl.GetMarkInOut = async () => { throw new Error('api down'); };
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a);
+  try {
+    const ctx = await createBridge(async () => env.resolve).getContext();
+    assert.equal(ctx.connected, false);
+  } finally {
+    console.error = orig;
+  }
+  assert.ok(logged.length >= 1);
+});
+
+// ---------------------------------------------------------------- placeClip
+
+test('placeClip: timeline changed -> TIMELINE_CHANGED and nothing appended', async () => {
+  const env = makeEnv({ id: 'B' });
+  const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
+  assert.deepEqual(r, { placed: false, reason: 'TIMELINE_CHANGED' });
+  assert.equal(env.calls.append.length, 0);
+});
+
+test('placeClip: marks null -> NO_MARKS', async () => {
+  const env = makeEnv();
+  const r = await createBridge(async () => env.resolve)
+    .placeClip(fakeClip(), { ...SNAP, marks: null }, { bringAudio: false, offsetSec: 2 });
+  assert.deepEqual(r, { placed: false, reason: 'NO_MARKS' });
+  assert.equal(env.calls.append.length, 0);
+});
+
+test('placeClip: null snapshot or no current timeline -> NO_TIMELINE', async () => {
+  const env = makeEnv();
+  const bridge = createBridge(async () => env.resolve);
+  assert.deepEqual(await bridge.placeClip(fakeClip(), null, { offsetSec: 0 }), { placed: false, reason: 'NO_TIMELINE' });
+  const none = makeEnv({ timeline: false });
+  assert.deepEqual(
+    await createBridge(async () => none.resolve).placeClip(fakeClip(), SNAP, { offsetSec: 0 }),
+    { placed: false, reason: 'NO_TIMELINE' },
+  );
+});
+
+test('placeClip: invalid timeline fps -> NO_TIMELINE', async () => {
+  const env = makeEnv({ tlFps: '' });
+  const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
+  assert.deepEqual(r, { placed: false, reason: 'NO_TIMELINE' });
+  assert.equal(env.calls.append.length, 0);
+});
+
+test('placeClip places the marked length on the first free track >= V2', async () => {
+  const env = makeEnv(); // V1 occupied at the marks, V2 free
+  const item = fakeClip({ fps: '30', frames: '3000' });
+  const r = await createBridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
+  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0 });
+  assert.equal(env.calls.append.length, 1);
+  assert.deepEqual(env.calls.append[0], [
+    { mediaPoolItem: item, startFrame: 60, endFrame: 210, mediaType: 1, trackIndex: 2, recordFrame: 86500 },
+  ]);
+  assert.equal(env.calls.addTrack.length, 0);
+});
+
+test('placeClip adds a video track when all are busy, using oldCount + 1', async () => {
+  const env = makeEnv({ video: [[[86400, 87000]], [[86400, 87000]]] });
+  const item = fakeClip();
+  const r = await createBridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
+  assert.deepEqual(env.calls.addTrack, ['video']);
+  assert.equal(env.calls.append.length, 1);
+  assert.equal(env.calls.append[0][0].trackIndex, 3);
+  assert.equal(r.trackIndex, 3);
+  assert.equal(r.placed, true);
+});
+
+test('placeClip with bringAudio makes a second append with mediaType 2', async () => {
+  const env = makeEnv({ audio: [[[86000, 87000]], []] });
+  const item = fakeClip();
+  const r = await createBridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: true, offsetSec: 2 });
+  assert.equal(r.placed, true);
+  assert.equal(env.calls.append.length, 2);
+  assert.deepEqual(env.calls.append[1], [
+    { mediaPoolItem: item, startFrame: 60, endFrame: 210, mediaType: 2, trackIndex: 2, recordFrame: 86500 },
+  ]);
+});
+
+test('placeClip bringAudio adds an audio track when the audio tracks are busy', async () => {
+  const env = makeEnv({ audio: [[[86000, 87000]]] });
+  await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: true, offsetSec: 2 });
+  assert.deepEqual(env.calls.addTrack, ['audio']);
+  assert.equal(env.calls.append[1][0].trackIndex, 2);
+});
+
+test('placeClip: offset past the end -> OFFSET_PAST_END', async () => {
+  const env = makeEnv();
+  const r = await createBridge(async () => env.resolve)
+    .placeClip(fakeClip({ fps: '30', frames: '3000' }), SNAP, { bringAudio: false, offsetSec: 100 });
+  assert.deepEqual(r, { placed: false, reason: 'OFFSET_PAST_END' });
+  assert.equal(env.calls.append.length, 0);
+});
+
+test('placeClip: unusable clip properties -> NO_TIMELINE', async () => {
+  const env = makeEnv();
+  const r = await createBridge(async () => env.resolve)
+    .placeClip(fakeClip({ fps: 'x', frames: '3000' }), SNAP, { bringAudio: false, offsetSec: 2 });
+  assert.deepEqual(r, { placed: false, reason: 'NO_TIMELINE' });
+});
+
+test('placeClip: a very short remaining range -> EMPTY_RANGE', async () => {
+  const env = makeEnv();
+  // 60 fps clip on a 24 fps timeline: one source frame left is less than half a timeline frame.
+  const item = fakeClip({ fps: '60', frames: '3000' });
+  const r = await createBridge(async () => env.resolve)
+    .placeClip(item, SNAP, { bringAudio: false, offsetSec: 2999 / 60 });
+  assert.deepEqual(r, { placed: false, reason: 'EMPTY_RANGE' });
+  assert.equal(env.calls.append.length, 0);
+});
+
+test('placeClip reports shortBySec when the clip ends before the marked length', async () => {
+  const env = makeEnv();
+  // 90 source frames left of 150 wanted -> 2 s short at 30 fps.
+  const r = await createBridge(async () => env.resolve)
+    .placeClip(fakeClip({ fps: '30', frames: '150' }), SNAP, { bringAudio: false, offsetSec: 2 });
+  assert.equal(r.placed, true);
+  assert.equal(r.shortBySec, 2);
+  assert.equal(env.calls.append[0][0].endFrame, 150);
+});
+
+test('placeClip: empty or falsy AppendToTimeline result -> APPEND_FAILED', async () => {
+  for (const result of [[], null, false]) {
+    const env = makeEnv();
+    env.appendResult = result;
+    const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
+    assert.deepEqual(r, { placed: false, reason: 'APPEND_FAILED' });
+  }
+});
+
+test('placeClip: Resolve unreachable -> NO_TIMELINE', async () => {
+  const r = await createBridge(async () => null).placeClip(fakeClip(), SNAP, { offsetSec: 2 });
+  assert.deepEqual(r, { placed: false, reason: 'NO_TIMELINE' });
+});
+
+// ---------------------------------------------------------------- importFile
+
+test('importFile creates the bin when missing, imports, sets the comment and restores the folder', async () => {
+  const env = makeEnv();
+  const startFolder = env.root;
+  const imported = fakeClip();
+  const envItem = imported;
+  env.mp.ImportMedia = async (p) => { env.calls.importMedia.push(p); return [envItem]; };
+  const item = await createBridge(async () => env.resolve)
+    .importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'https://youtu.be/abc' });
+  assert.equal(item, imported);
+  assert.deepEqual(env.calls.addSubFolder, ['YouTube B-Roll']);
+  assert.deepEqual(env.calls.importMedia, [['C:/x/clip.mp4']]);
+  assert.deepEqual(env.calls.setFolder, ['YouTube B-Roll', 'Master']);
+  assert.equal((await env.mp.GetCurrentFolder()), startFolder);
+  assert.equal(imported.meta.Comments, 'https://youtu.be/abc');
+});
+
+test('importFile reuses an existing bin', async () => {
+  const env = makeEnv({ bins: ['Other', 'YouTube B-Roll'] });
+  const imported = fakeClip();
+  env.mp.ImportMedia = async () => [imported];
+  await createBridge(async () => env.resolve).importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'u' });
+  assert.deepEqual(env.calls.addSubFolder, []);
+  assert.deepEqual(env.calls.setFolder, ['YouTube B-Roll', 'Master']);
+});
+
+test('importFile restores the folder and throws when the import returns nothing', async () => {
+  const env = makeEnv({ bins: ['YouTube B-Roll'], importResult: [] });
+  await assert.rejects(
+    createBridge(async () => env.resolve).importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'u' }),
+    /import/i,
+  );
+  assert.deepEqual(env.calls.setFolder, ['YouTube B-Roll', 'Master']);
+});
+
+test('importFile falls back to the existing pool item for a duplicate path', async () => {
+  const existing = fakeClip();
+  const env = makeEnv({ bins: ['YouTube B-Roll'], importResult: [], clips: [existing] });
+  const item = await createBridge(async () => env.resolve)
+    .importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'u' });
+  assert.equal(item, existing);
+  assert.equal(existing.meta.Comments, 'u');
+});
+
+test('importFile throws when Resolve is not connected', async () => {
+  await assert.rejects(
+    createBridge(async () => null).importFile('C:/x/clip.mp4', { binName: 'b', comment: 'c' }),
+    /not connected/i,
+  );
 });

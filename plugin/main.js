@@ -1,44 +1,113 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const WorkflowIntegration = require('./WorkflowIntegration.node');
 const { createBridge } = require('./core/resolve-bridge');
+const { createSettings, DEFAULTS } = require('./core/settings');
+const { locateTools, installYtDlp, updateYtDlp, detectEncoder } = require('./core/tools');
+const ytdlp = require('./apps/clip-grabber/ytdlp');
+const { createQueue } = require('./apps/clip-grabber/queue');
+const { createGrabberService } = require('./apps/clip-grabber/service');
+const { registerClipGrabberIpc } = require('./apps/clip-grabber/ipc');
 
 const PLUGIN_ID = 'com.editingsuite.resolve';
+const CLOSE_WAIT_MS = 5000;
 
 // Cached objects (mirrors Blackmagic's SamplePromisePlugin).
-let initObj = null;
+let initPromise = null; // the in-flight/settled InitializePromise call, so parallel callers share it
 let resolvePromiseObj = null;
 let mainWindow = null;
 
-async function initialize() {
-  if (!initObj) {
-    // Await so parallel callers don't initialize twice.
-    initObj = await WorkflowIntegration.InitializePromise(PLUGIN_ID);
-    if (!initObj) console.error('Editing Suite: failed to initialize Workflow Integration');
+function initialize() {
+  if (!initPromise) {
+    initPromise = Promise.resolve(WorkflowIntegration.InitializePromise(PLUGIN_ID)).then(
+      (obj) => {
+        if (!obj) {
+          console.error('Editing Suite: failed to initialize Workflow Integration');
+          initPromise = null; // allow a later retry
+        }
+        return obj;
+      },
+      (err) => {
+        initPromise = null;
+        throw err;
+      },
+    );
   }
-  return initObj;
+  return initPromise;
 }
 
 async function getResolvePromise() {
   if (resolvePromiseObj) return resolvePromiseObj;
-  if (!initObj && !(await initialize())) return null;
-  resolvePromiseObj = WorkflowIntegration.GetResolvePromise();
+  if (!(await initialize())) return null;
+  if (!resolvePromiseObj) resolvePromiseObj = WorkflowIntegration.GetResolvePromise();
   return resolvePromiseObj;
 }
 
 function cleanupResolveInterface() {
+  if (!initPromise && !resolvePromiseObj) return; // never initialized, or already cleaned up
   try {
     WorkflowIntegration.CleanUp(); // blocking
   } catch (err) {
     console.error('Editing Suite: CleanUp failed', err);
   }
-  initObj = null;
+  initPromise = null;
   resolvePromiseObj = null;
 }
 
 const bridge = createBridge(getResolvePromise);
+
+// `tools` is mutated in place so the service always sees the latest paths.
+const tools = { ytdlp: null, ffmpeg: null, node: null };
+const localBinDir = path.join(
+  process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local'),
+  'EditingSuite',
+  'bin',
+);
+
+async function refreshTools() {
+  Object.assign(tools, await locateTools({ localBinDir }));
+}
+
+let queue = null;
+let closing = false;
+let guardOpen = false;
+
+function confirmClose(event) {
+  if (closing) return;
+  const n = queue ? queue.activeCount() : 0;
+  if (n === 0) {
+    app.quit();
+    return;
+  }
+  event.preventDefault();
+  if (guardOpen) return;
+  guardOpen = true;
+  dialog
+    .showMessageBox(mainWindow, {
+      type: 'warning',
+      message: `${n} download${n === 1 ? '' : 's'} in progress — cancel and close?`,
+      buttons: ['Cancel downloads and close', 'Keep open'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    })
+    .then(async ({ response }) => {
+      guardOpen = false;
+      if (response !== 0) return;
+      closing = true;
+      queue.cancelAll();
+      await Promise.race([queue.whenIdle(), new Promise((r) => setTimeout(r, CLOSE_WAIT_MS))]);
+      cleanupResolveInterface();
+      app.quit();
+    })
+    .catch((err) => {
+      guardOpen = false;
+      console.error('Editing Suite: close confirmation failed', err);
+    });
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -54,12 +123,44 @@ function createWindow() {
     },
   });
   mainWindow.removeMenu();
-  mainWindow.on('close', () => app.quit());
+  mainWindow.on('close', confirmClose);
   mainWindow.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  if (process.env.EDITING_SUITE_DEV === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
-app.whenReady().then(() => {
-  ipcMain.handle('resolve:context', () => bridge.getContext());
+app.whenReady().then(async () => {
+  const settings = createSettings(path.join(app.getPath('appData'), 'EditingSuite'), DEFAULTS(app.getPath('documents')));
+  try {
+    await refreshTools();
+  } catch (err) {
+    console.error('Editing Suite: locating tools failed', err);
+  }
+
+  const service = createGrabberService({
+    settings,
+    bridge,
+    ytdlp,
+    fs: { existsSync: fs.existsSync, mkdirSync: fs.mkdirSync, copyFile: fs.promises.copyFile },
+    tools,
+    encoder: async () => detectEncoder(tools.ffmpeg), // memoized per ffmpeg path inside tools.js
+  });
+  queue = createQueue((job, opts) => service.runJob(job, opts));
+
+  registerClipGrabberIpc(ipcMain, {
+    bridge,
+    settings,
+    queue,
+    ytdlp,
+    installYtDlp,
+    updateYtDlp,
+    getTools: () => tools,
+    refreshTools,
+    localBinDir,
+    dialog,
+    shell,
+    clipboard,
+    getWindow: () => mainWindow,
+  });
   createWindow();
 });
 
