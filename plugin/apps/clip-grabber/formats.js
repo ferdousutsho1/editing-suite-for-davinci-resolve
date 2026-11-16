@@ -122,6 +122,44 @@ function qualityOptions(info) {
   });
 }
 
+const CODEC_LABELS = { avc1: 'H.264', av01: 'AV1', vp9: 'VP9 → H.265' };
+
+// Known byte size of a stream: exact `filesize`, else `filesize_approx`, else null.
+function sizeOf(f) {
+  if (typeof f.filesize === 'number' && Number.isFinite(f.filesize)) return { bytes: f.filesize, approx: false };
+  if (typeof f.filesize_approx === 'number' && Number.isFinite(f.filesize_approx)) return { bytes: f.filesize_approx, approx: true };
+  return null;
+}
+
+// The qualities a video really has: one entry per standard height bucket that has a
+// usable stream, tallest first, with fps, codec and (when known) download size.
+function availableQualities(info) {
+  const cands = videoCandidates(info);
+  const audio = chooseAudio(info);
+  const out = [];
+  for (const height of STANDARD) {
+    const { chosen } = resolve(cands, height);
+    if (!chosen) continue;
+    const video = chosen.f;
+    const fps = num(video.fps);
+    const parts = [sizeOf(video)];
+    if (!chosen.hasAudio) parts.push(audio ? sizeOf(audio) : null);
+    const known = parts.every(Boolean);
+    out.push({
+      height,
+      label: `${height}p${fps > 30 ? Math.round(fps) : ''}`,
+      fps,
+      codec: chosen.family.codec,
+      codecLabel: CODEC_LABELS[chosen.family.codec],
+      hdr: !isSdr(video),
+      converts: chosen.family.codec === 'vp9',
+      sizeBytes: known ? parts.reduce((n, p) => n + p.bytes, 0) : null,
+      sizeApprox: known && parts.some((p) => p.approx),
+    });
+  }
+  return out.sort((a, b) => b.height - a.height);
+}
+
 function pickFormats(info, quality) {
   const q = typeof quality === 'string' && /^\d+$/.test(quality) ? Number(quality) : quality;
   const { height, chosen } = resolve(videoCandidates(info), q);
@@ -153,4 +191,4 @@ function pickFormats(info, quality) {
   };
 }
 
-module.exports = { QUALITIES, qualityOptions, pickFormats };
+module.exports = { QUALITIES, qualityOptions, pickFormats, availableQualities };

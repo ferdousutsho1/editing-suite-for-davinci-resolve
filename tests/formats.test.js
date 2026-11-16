@@ -2,20 +2,20 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { QUALITIES, qualityOptions, pickFormats } = require('../plugin/apps/clip-grabber/formats');
+const { QUALITIES, qualityOptions, pickFormats, availableQualities } = require('../plugin/apps/clip-grabber/formats');
 
 const video = (id, vcodec, width, height, tbr) => ({ format_id: id, vcodec, acodec: 'none', width, height, tbr });
 const audio = (id, acodec, abr) => ({ format_id: id, vcodec: 'none', acodec, width: null, height: null, abr, tbr: abr });
 
 const info = {
   formats: [
-    video('137', 'avc1.640028', 1920, 1080, 4000),
+    { ...video('137', 'avc1.640028', 1920, 1080, 4000), fps: 60, filesize: 150_000_000 },
     video('399', 'av01.0.08M.08', 1920, 1080, 5000),
     video('401', 'av01.0.12M.08', 3840, 2160, 12000),
     video('313', 'vp9', 3840, 2160, 15000),
     video('271', 'vp9', 2560, 1440, 8000),
     video('136', 'avc1.4d401f', 1280, 720, 2000),
-    audio('140', 'mp4a.40.2', 129),
+    { ...audio('140', 'mp4a.40.2', 129), filesize: 30_000_000 },
     audio('251', 'opus', 160),
     { format_id: 'sb0', ext: 'mhtml', vcodec: 'none', acodec: 'none', width: 160, height: 90, tbr: null },
   ],
@@ -190,4 +190,86 @@ test('HDR: an HDR-only bucket is still offered, flagged hdr: true', () => {
   assert.equal(opts.find((x) => x.key === 'best').hdr, true);
   assert.equal(opts.find((x) => x.key === 1080).hdr, false);
   assert.equal(pickFormats(i, 1080).hdr, false);
+});
+
+// ---- availableQualities
+test('availableQualities lists only real heights, descending', () => {
+  assert.deepEqual(availableQualities(info).map((q) => q.height), [2160, 1440, 1080, 720]);
+});
+
+test('availableQualities 1080 entry: label, codec, exact size', () => {
+  const q = availableQualities(info).find((x) => x.height === 1080);
+  assert.equal(q.label, '1080p60');
+  assert.equal(q.fps, 60);
+  assert.equal(q.codec, 'avc1');
+  assert.equal(q.codecLabel, 'H.264');
+  assert.equal(q.sizeBytes, 180_000_000);
+  assert.equal(q.sizeApprox, false);
+  assert.equal(q.converts, false);
+  assert.equal(q.hdr, false);
+});
+
+test('availableQualities: no fps suffix at 30 or below, rounds 59.94 and keeps 50', () => {
+  const mk = (fps) => ({ formats: [{ ...video('v', 'avc1.640028', 1920, 1080, 3000), fps }, audio('140', 'mp4a.40.2', 129)] });
+  assert.equal(availableQualities(mk(30))[0].label, '1080p');
+  assert.equal(availableQualities(mk(24))[0].label, '1080p');
+  assert.equal(availableQualities(mk(undefined))[0].label, '1080p');
+  assert.equal(availableQualities(mk(59.94))[0].label, '1080p60');
+  assert.equal(availableQualities(mk(50))[0].label, '1080p50');
+});
+
+test('availableQualities: label uses the bucket height for letterboxed content', () => {
+  const i = { formats: [video('v', 'avc1.640028', 1920, 804, 3000), audio('140', 'mp4a.40.2', 129)] };
+  const [q] = availableQualities(i);
+  assert.equal(q.height, 1080);
+  assert.equal(q.label, '1080p');
+});
+
+test('availableQualities: filesize_approx marks sizeApprox', () => {
+  const i = { formats: [
+    { ...video('v', 'avc1.640028', 1920, 1080, 3000), filesize_approx: 100_000_000 },
+    { ...audio('140', 'mp4a.40.2', 129), filesize: 10_000_000 },
+  ] };
+  const [q] = availableQualities(i);
+  assert.equal(q.sizeBytes, 110_000_000);
+  assert.equal(q.sizeApprox, true);
+  const j = { formats: [
+    { ...video('v', 'avc1.640028', 1920, 1080, 3000), filesize: 100_000_000 },
+    { ...audio('140', 'mp4a.40.2', 129), filesize_approx: 10_000_000 },
+  ] };
+  assert.equal(availableQualities(j)[0].sizeApprox, true);
+});
+
+test('availableQualities: unknown size is null', () => {
+  assert.equal(availableQualities(one(1920, 1080))[0].sizeBytes, null);
+  const i = { formats: [
+    { ...video('v', 'avc1.640028', 1920, 1080, 3000), filesize: 100_000_000 },
+    audio('140', 'mp4a.40.2', 129),
+  ] };
+  assert.equal(availableQualities(i)[0].sizeBytes, null);
+});
+
+test('availableQualities: VP9-only bucket converts to H.265', () => {
+  const q = availableQualities(info).find((x) => x.height === 1440);
+  assert.equal(q.codecLabel, 'VP9 → H.265');
+  assert.equal(q.converts, true);
+});
+
+test('availableQualities: AV1 label', () => {
+  assert.equal(availableQualities(info).find((x) => x.height === 2160).codecLabel, 'AV1');
+});
+
+test('availableQualities: HDR-only bucket is flagged hdr', () => {
+  const i = { formats: [vdr('h', 'av01.0.12M.10', 3840, 2160, 12000, 'HDR10'), audio('140', 'mp4a.40.2', 129)] };
+  const [q] = availableQualities(i);
+  assert.equal(q.hdr, true);
+});
+
+test('availableQualities: combined stream uses its own size', () => {
+  const c = { formats: [{ format_id: '18', vcodec: 'avc1.42001E', acodec: 'mp4a.40.2', width: 1280, height: 720, tbr: 500, filesize: 5_000_000 }] };
+  assert.equal(availableQualities(c)[0].sizeBytes, 5_000_000);
+});
+
+test('availableQualities: no usable bucket gives an empty list', () => {
+  assert.deepEqual(availableQualities(one(640, 360)), []);
 });
