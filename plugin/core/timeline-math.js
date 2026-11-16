@@ -50,6 +50,49 @@ function sourceRange({ offsetSec, durationTlFrames, tlFps, clipFps, clipFrames }
   };
 }
 
+const TIMECODE_RE = /^(\d{2}):(\d{2}):(\d{2})[:;](\d{2})$/;
+
+// Frames from 00:00:00:00 for a Resolve timecode such as '01:00:10;00'.
+// Drop frame (29.97 / 59.94) skips 2 (or 4) frame numbers at the start of
+// every minute except each 10th minute. Measured against Resolve 21.1: on a
+// 29.97 DF timeline, SetCurrentTimecode('01:00:10;00') and an append at
+// timecodeToFrames('01:00:10;00', 29.97, true) = 108192 put the item's
+// GetStart() at 108192, and GetCurrentVideoItem() at that timecode is that item.
+function timecodeToFrames(tc, fps, dropFrame) {
+  if (!validFps(fps)) throw new Error('BAD_FPS');
+  const m = typeof tc === 'string' ? TIMECODE_RE.exec(tc) : null;
+  if (!m) throw new Error('BAD_TIMECODE');
+  const [h, min, s, f] = m.slice(1).map(Number);
+  const nominal = Math.round(fps);
+  if (min > 59 || s > 59 || f >= nominal) throw new Error('BAD_TIMECODE');
+  let frames = ((h * 60 + min) * 60 + s) * nominal + f;
+  if (dropFrame && (nominal === 30 || nominal === 60)) {
+    const totalMinutes = h * 60 + min;
+    frames -= (nominal / 15) * (totalMinutes - Math.floor(totalMinutes / 10));
+  }
+  return frames;
+}
+
+// A free source range [startSec, endSec) in source-clip frames, for placement
+// at the playhead. Unlike sourceRange there is no slot to fill: the placed
+// length is whatever the range lasts at the timeline rate.
+function freeRange({ startSec, endSec, tlFps, clipFps, clipFrames }) {
+  if (!validFps(tlFps) || !validFps(clipFps)) throw new Error('BAD_FPS');
+  if (!Number.isFinite(startSec) || startSec < 0 || !Number.isFinite(endSec)) throw new Error('BAD_INPUT');
+  if (!Number.isFinite(clipFrames) || clipFrames < 1) throw new Error('BAD_INPUT');
+  const startFrame = Math.round(startSec * clipFps);
+  const end = Math.min(Math.round(endSec * clipFps), clipFrames);
+  const srcFrames = end - startFrame;
+  const placedTlFrames = Math.round((srcFrames * tlFps) / clipFps);
+  if (srcFrames < 1 || placedTlFrames < 1) throw new Error('EMPTY_RANGE');
+  return {
+    startFrame,
+    endFrame: startFrame + srcFrames - (APPEND_END_INCLUSIVE ? 1 : 0),
+    srcFrames,
+    placedTlFrames,
+  };
+}
+
 // Lowest track >= 2 with nothing overlapping [recStart, recEnd); tracks[0] is track 1 and never used.
 // If every existing track is busy (or only track 1 exists), a new track is needed.
 function pickTrack(tracks, recStart, recEnd) {
@@ -65,5 +108,5 @@ function pickTrack(tracks, recStart, recEnd) {
 
 module.exports = {
   MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, ITEM_END_EXCLUSIVE,
-  markRange, sourceRange, pickTrack,
+  markRange, sourceRange, pickTrack, timecodeToFrames, freeRange,
 };

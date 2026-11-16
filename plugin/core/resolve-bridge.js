@@ -1,6 +1,6 @@
 'use strict';
 
-const { markRange, sourceRange, pickTrack } = require('./timeline-math');
+const { markRange, sourceRange, freeRange, pickTrack, timecodeToFrames } = require('./timeline-math');
 
 const DISCONNECTED = Object.freeze({
   connected: false,
@@ -14,6 +14,49 @@ const PLANNED_TRACK_TTL_MS = 3000;
 const ABANDON_READ_MS = 30000;
 
 const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
+
+// TimelineItem 'Scaling' property values. Measured in Resolve Studio 21.1 (Python API):
+// resolve.SCALE_USE_PROJECT/CROP/FIT/FILL/STRETCH = 0/1/2/3/4, and on an item returned by
+// AppendToTimeline SetProperty('Scaling', resolve.SCALE_FILL) -> true with GetProperty('Scaling') -> 3,
+// SCALE_FIT -> 2, and the plain number 3 works the same. The JS Workflow Integration binding could
+// not be probed from outside Electron, so scalingValue() reads resolve.SCALE_FILL / SCALE_FIT at
+// runtime when the binding exposes them as numbers (or promises of numbers) and falls back to
+// these measured values otherwise: either way SetProperty gets a number Resolve accepts.
+const SCALE_FIT_VALUE = 2;
+const SCALE_FILL_VALUE = 3;
+const SCALING = {
+  fill: { name: 'SCALE_FILL', fallback: SCALE_FILL_VALUE },
+  fit: { name: 'SCALE_FIT', fallback: SCALE_FIT_VALUE },
+};
+
+async function scalingValue(resolve, scaling) {
+  const { name, fallback } = SCALING[scaling];
+  try {
+    const value = resolve ? await resolve[name] : undefined;
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+  } catch {
+    // fall through to the measured value
+  }
+  return fallback;
+}
+
+// Width / height -> aspect ratio, or null when either can't be read.
+function aspectOf(width, height) {
+  const w = parseInt(width, 10);
+  const h = parseInt(height, 10);
+  return w > 0 && h > 0 ? w / h : null;
+}
+
+// GetClipProperty('Resolution') is "1920x1080".
+function parseResolution(resolution) {
+  const m = /^\s*(\d+)\s*x\s*(\d+)\s*$/i.exec(String(resolution ?? ''));
+  return m ? aspectOf(m[1], m[2]) : null;
+}
+
+const intOrNull = (v) => {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) ? n : null;
+};
 
 // sourceRange errors that mean "this clip or timeline can't be placed" map to a PlaceResult reason.
 const SOURCE_ERROR_REASON = {
@@ -115,17 +158,35 @@ function createBridge(getResolve, {
       const tl = await project.GetCurrentTimeline();
       let timeline = null;
       if (tl) {
-        const [id, name, startFrame, fpsSetting, markInOut] = await Promise.all([
+        // All cheap reads, issued together so a poll stays one round of calls.
+        const [
+          id, name, startFrame, fpsSetting, markInOut, timecode, dropSetting, widthSetting, heightSetting,
+        ] = await Promise.all([
           tl.GetUniqueId(),
           tl.GetName(),
           tl.GetStartFrame(),
           tl.GetSetting('timelineFrameRate'),
           tl.GetMarkInOut(),
+          tl.GetCurrentTimecode(),
+          tl.GetSetting('timelineDropFrameTimecode'),
+          tl.GetSetting('timelineResolutionWidth'),
+          tl.GetSetting('timelineResolutionHeight'),
         ]);
-        const fps = parseFloat(fpsSetting);
+        const fpsNum = parseFloat(fpsSetting);
+        const fps = validFps(fpsNum) ? fpsNum : null;
+        const dropFrame = String(dropSetting) === '1';
+        let playheadFrame = null;
+        try {
+          if (fps) playheadFrame = timecodeToFrames(timecode, fps, dropFrame);
+        } catch {
+          // unreadable timecode: no playhead placement
+        }
         const marks = markRange(markInOut);
         const plannedTrack = marks ? await plannedTrackFor(tl, id, startFrame, marks) : null;
-        timeline = { id, name, fps: validFps(fps) ? fps : null, startFrame, marks, plannedTrack };
+        timeline = {
+          id, name, fps, startFrame, marks, plannedTrack,
+          playheadFrame, dropFrame, width: intOrNull(widthSetting), height: intOrNull(heightSetting),
+        };
       }
 
       return { connected: true, projectName, projectMediaLocation, timeline };
@@ -135,11 +196,14 @@ function createBridge(getResolve, {
     }
   }
 
-  async function getProject() {
-    const resolve = await getResolve();
+  async function projectOf(resolve) {
     if (!resolve) return null;
     const projectManager = await resolve.GetProjectManager();
     return projectManager ? projectManager.GetCurrentProject() : null;
+  }
+
+  async function getProject() {
+    return projectOf(await getResolve());
   }
 
   // Name of the open project, or null with no project (or no Resolve).
@@ -203,60 +267,152 @@ function createBridge(getResolve, {
       trackIndex: index,
       recordFrame,
     }]);
-    return { ok: Array.isArray(appended) ? appended.length > 0 : !!appended, trackIndex: index };
+    const ok = Array.isArray(appended) ? appended.length > 0 : !!appended;
+    // AppendToTimeline answers with the new TimelineItems; each call here appends one, so [0] is this track's item.
+    return { ok, trackIndex: index, timelineItem: Array.isArray(appended) && appended[0] ? appended[0] : null };
   }
 
-  async function placeClip(item, snapshot, { bringAudio = false, offsetSec = 0 } = {}) {
-    if (!snapshot) return { placed: false, reason: 'NO_TIMELINE' };
-    if (!snapshot.marks) return { placed: false, reason: 'NO_MARKS' };
+  // Applies the scaling, clip colour and credit marker to the just-placed items.
+  // Each option is independent: a failure (a rejection or a false answer) becomes
+  // a warning and the others still run. Returns the warnings.
+  async function applyPlacementOptions(videoItem, audioItem, { scaling, clipColor, marker, clipAspect, timelineAspect, resolve }) {
+    const warnings = [];
+    const attempt = async (warning, fn) => {
+      try {
+        if ((await fn()) === false) warnings.push(warning);
+      } catch (err) {
+        console.error('Editing Suite: ' + warning.toLowerCase(), err);
+        warnings.push(warning);
+      }
+    };
 
-    const project = await getProject();
+    if (SCALING[scaling] && clipAspect != null && timelineAspect != null && Math.abs(clipAspect - timelineAspect) > 0.01) {
+      await attempt('Could not set scaling', async () => videoItem.SetProperty('Scaling', await scalingValue(resolve, scaling)));
+    }
+    if (clipColor) {
+      await attempt('Could not set clip color', async () => {
+        const results = [await videoItem.SetClipColor(clipColor)];
+        if (audioItem) results.push(await audioItem.SetClipColor(clipColor));
+        return !results.includes(false);
+      });
+    }
+    if (marker) {
+      await attempt('Could not add the credit marker', () =>
+        videoItem.AddMarker(0, marker.color, marker.name, marker.note, 1, marker.customData));
+    }
+    return warnings;
+  }
+
+  /**
+   * Places a source range of `item` on the current timeline, on the lowest free track >= 2.
+   * target: {kind: 'slot', timelineId, timelineName, marks, offsetSec}
+   *       | {kind: 'playhead', timelineId, timelineName, recordFrame, startSec, endSec}
+   * opts: {withAudio, scaling: 'fill'|'fit'|'off', clipColor: string|null, marker: {color, name, note, customData}|null}
+   */
+  async function placeRange(item, target, { withAudio = false, scaling = 'off', clipColor = null, marker = null } = {}) {
+    if (!target || (target.kind !== 'slot' && target.kind !== 'playhead')) return { placed: false, reason: 'NO_TIMELINE' };
+    if (target.kind === 'slot' && !target.marks) return { placed: false, reason: 'NO_MARKS' };
+    if (target.kind === 'playhead' && !Number.isInteger(target.recordFrame)) return { placed: false, reason: 'NO_TIMELINE' };
+
+    const resolve = await getResolve();
+    const project = await projectOf(resolve);
     const timeline = project ? await project.GetCurrentTimeline() : null;
     if (!timeline) return { placed: false, reason: 'NO_TIMELINE' };
-    if ((await timeline.GetUniqueId()) !== snapshot.timelineId) {
+    if ((await timeline.GetUniqueId()) !== target.timelineId) {
       return { placed: false, reason: 'TIMELINE_CHANGED' };
     }
 
     const tlFps = parseFloat(await timeline.GetSetting('timelineFrameRate'));
     if (!validFps(tlFps)) return { placed: false, reason: 'NO_TIMELINE' };
-    const tlStart = await timeline.GetStartFrame();
 
     const clipFps = parseFloat(await item.GetClipProperty('FPS'));
     const clipFrames = parseInt(await item.GetClipProperty('Frames'), 10);
 
     let range;
+    let recordFrame;
     try {
-      range = sourceRange({
-        offsetSec,
-        durationTlFrames: snapshot.marks.durationFrames,
-        tlFps,
-        clipFps,
-        clipFrames,
-      });
+      if (target.kind === 'slot') {
+        range = sourceRange({
+          offsetSec: target.offsetSec || 0,
+          durationTlFrames: target.marks.durationFrames,
+          tlFps,
+          clipFps,
+          clipFrames,
+        });
+        recordFrame = (await timeline.GetStartFrame()) + target.marks.in;
+      } else {
+        range = freeRange({ startSec: target.startSec, endSec: target.endSec, tlFps, clipFps, clipFrames });
+        recordFrame = target.recordFrame;
+      }
     } catch (err) {
       return { placed: false, reason: SOURCE_ERROR_REASON[err && err.message] || 'NO_TIMELINE' };
     }
 
     const mediaPool = await project.GetMediaPool();
-    const recordFrame = tlStart + snapshot.marks.in;
 
     const video = await appendTrack(timeline, mediaPool, item, 'video', range, recordFrame, await readTracks(timeline, 'video'));
     if (!video.ok) return { placed: false, reason: 'APPEND_FAILED' };
 
-    const result = { placed: true, timelineName: snapshot.timelineName, trackIndex: video.trackIndex, shortBySec: range.shortBySec };
-    if (bringAudio) {
+    const result = {
+      placed: true,
+      timelineName: target.timelineName,
+      trackIndex: video.trackIndex,
+      shortBySec: range.shortBySec || 0,
+    };
+    let audioItem = null;
+    if (withAudio) {
       try {
         const audio = await appendTrack(timeline, mediaPool, item, 'audio', range, recordFrame, await readTracks(timeline, 'audio'));
         result.audioPlaced = audio.ok;
+        audioItem = audio.timelineItem;
       } catch (err) {
         console.error('Editing Suite: placing the audio failed', err);
         result.audioPlaced = false;
       }
     }
+
+    let clipAspect = null;
+    let timelineAspect = null;
+    if (SCALING[scaling]) {
+      const [resolution, width, height] = await Promise.all([
+        item.GetClipProperty('Resolution'),
+        timeline.GetSetting('timelineResolutionWidth'),
+        timeline.GetSetting('timelineResolutionHeight'),
+      ]);
+      clipAspect = parseResolution(resolution);
+      timelineAspect = aspectOf(width, height);
+    }
+    result.warnings = await applyPlacementOptions(video.timelineItem, audioItem, {
+      scaling, clipColor, marker, clipAspect, timelineAspect, resolve,
+    });
     return result;
   }
 
-  return { getContext, getProjectName, importFile, placeClip };
+  // v1 entry point, a thin wrapper kept for the v1 service until Task 7 moves it to placeRange.
+  async function placeClip(item, snapshot, { bringAudio = false, offsetSec = 0 } = {}) {
+    const target = snapshot && {
+      kind: 'slot',
+      timelineId: snapshot.timelineId,
+      timelineName: snapshot.timelineName,
+      marks: snapshot.marks,
+      offsetSec,
+    };
+    return placeRange(item, target, { withAudio: bringAudio, scaling: 'off', clipColor: null, marker: null });
+  }
+
+  // Media Pool In/Out marks on the source clip. outFrame is inclusive, as Media Pool
+  // marks are (measured in 21.1: SetMarkInOut(60, 209) reads back {in: 60, out: 209}).
+  async function addToMediaPool(item, { inFrame, outFrame } = {}) {
+    if (!Number.isInteger(inFrame) || !Number.isInteger(outFrame) || inFrame < 0 || outFrame < inFrame) return { ok: false };
+    try {
+      return { ok: (await item.SetMarkInOut(inFrame, outFrame)) !== false };
+    } catch (err) {
+      console.error('Editing Suite: setting the Media Pool marks failed', err);
+      return { ok: false };
+    }
+  }
+
+  return { getContext, getProjectName, importFile, placeRange, placeClip, addToMediaPool };
 }
 
-module.exports = { createBridge };
+module.exports = { createBridge, SCALE_FILL_VALUE, SCALE_FIT_VALUE };

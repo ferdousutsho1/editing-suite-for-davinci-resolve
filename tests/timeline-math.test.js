@@ -2,7 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, markRange, sourceRange, pickTrack } = require('../plugin/core/timeline-math');
+const {
+  MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, markRange, sourceRange, pickTrack, timecodeToFrames, freeRange,
+} = require('../plugin/core/timeline-math');
 
 test('markRange: duration follows the measured out-mark convention', () => {
   const r = markRange({ video: { in: 100, out: 219 } });
@@ -182,4 +184,84 @@ test('sourceRange: sweep over common frame-rate pairings never overshoots and fa
       }
     }
   }
+});
+
+// ---------------------------------------------------------------- timecodeToFrames
+
+test('timecodeToFrames: non-drop counts nominal frames from 00:00:00:00', () => {
+  assert.equal(timecodeToFrames('01:00:00:00', 24, false), 86400);
+  assert.equal(timecodeToFrames('00:00:01:05', 25, false), 30);
+  assert.equal(timecodeToFrames('00:00:00:00', 30, false), 0);
+});
+
+test('timecodeToFrames: drop-frame 29.97 drops 2 frame numbers a minute except every 10th', () => {
+  assert.equal(timecodeToFrames('00:01:00;02', 29.97, true), 1800);
+  assert.equal(timecodeToFrames('00:10:00;00', 29.97, true), 17982);
+  assert.equal(timecodeToFrames('01:00:00;00', 29.97, true), 107892);
+  // Measured in Resolve 21.1: a 29.97 DF timeline starting 01:00:00;00 has start frame 107892,
+  // and the playhead at 01:00:10;00 / 01:01:00;02 sits on record frames 108192 / 109692.
+  assert.equal(timecodeToFrames('01:00:10;00', 29.97, true), 108192);
+  assert.equal(timecodeToFrames('01:01:00;02', 29.97, true), 109692);
+});
+
+test('timecodeToFrames: drop-frame 59.94 drops 4 frame numbers a minute', () => {
+  assert.equal(timecodeToFrames('01:00:00;00', 59.94, true), 215784);
+  assert.equal(timecodeToFrames('00:01:00;04', 59.94, true), 3600);
+});
+
+test('timecodeToFrames accepts ; or : before the frames field', () => {
+  assert.equal(timecodeToFrames('00:10:00:00', 29.97, true), 17982);
+  assert.equal(timecodeToFrames('01:00:00;00', 24, false), 86400);
+});
+
+test('timecodeToFrames: 29.97 without drop frame counts 30 frame numbers a second', () => {
+  assert.equal(timecodeToFrames('00:01:00:00', 29.97, false), 1800);
+});
+
+test('timecodeToFrames throws BAD_TIMECODE on a malformed string', () => {
+  for (const bad of ['1:2:3', '', '01:00:00', '01:00:00:00:00', 'aa:bb:cc:dd', '00:60:00:00', '00:00:60:00', '00:00:00:30', null, undefined, 86400]) {
+    assert.throws(() => timecodeToFrames(bad, 30, false), /BAD_TIMECODE/, String(bad));
+  }
+});
+
+test('timecodeToFrames throws BAD_FPS on an unusable frame rate', () => {
+  for (const bad of [0, -24, NaN, '24']) {
+    assert.throws(() => timecodeToFrames('00:00:00:00', bad, false), /BAD_FPS/, String(bad));
+  }
+});
+
+// ---------------------------------------------------------------- freeRange
+
+test('freeRange: source frames from seconds, placed length at the timeline rate', () => {
+  assert.deepEqual(
+    freeRange({ startSec: 2, endSec: 7, tlFps: 24, clipFps: 30, clipFrames: 3000 }),
+    { startFrame: 60, endFrame: 210 - (APPEND_END_INCLUSIVE ? 1 : 0), srcFrames: 150, placedTlFrames: 120 },
+  );
+});
+
+test('freeRange: endSec past the clip end clamps to the clip', () => {
+  assert.deepEqual(
+    freeRange({ startSec: 2, endSec: 200, tlFps: 30, clipFps: 30, clipFrames: 300 }),
+    { startFrame: 60, endFrame: 300 - (APPEND_END_INCLUSIVE ? 1 : 0), srcFrames: 240, placedTlFrames: 240 },
+  );
+});
+
+test('freeRange: endSec <= startSec, a start past the end, or under 1 frame -> EMPTY_RANGE', () => {
+  const base = { tlFps: 24, clipFps: 30, clipFrames: 3000 };
+  assert.throws(() => freeRange({ ...base, startSec: 5, endSec: 5 }), /EMPTY_RANGE/);
+  assert.throws(() => freeRange({ ...base, startSec: 5, endSec: 4 }), /EMPTY_RANGE/);
+  assert.throws(() => freeRange({ ...base, startSec: 100, endSec: 101 }), /EMPTY_RANGE/);
+  assert.throws(() => freeRange({ ...base, startSec: 1, endSec: 1.01 }), /EMPTY_RANGE/);
+  // one 60 fps source frame is under half a 24 fps timeline frame
+  assert.throws(() => freeRange({ startSec: 0, endSec: 1 / 60, tlFps: 24, clipFps: 60, clipFrames: 3000 }), /EMPTY_RANGE/);
+});
+
+test('freeRange: BAD_FPS and BAD_INPUT as sourceRange', () => {
+  const base = { startSec: 0, endSec: 1, tlFps: 24, clipFps: 30, clipFrames: 3000 };
+  assert.throws(() => freeRange({ ...base, tlFps: 0 }), /BAD_FPS/);
+  assert.throws(() => freeRange({ ...base, clipFps: NaN }), /BAD_FPS/);
+  assert.throws(() => freeRange({ ...base, startSec: -1 }), /BAD_INPUT/);
+  assert.throws(() => freeRange({ ...base, startSec: NaN }), /BAD_INPUT/);
+  assert.throws(() => freeRange({ ...base, endSec: Infinity }), /BAD_INPUT/);
+  assert.throws(() => freeRange({ ...base, clipFrames: 0 }), /BAD_INPUT/);
 });

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createBridge } = require('../plugin/core/resolve-bridge');
+const { createBridge, SCALE_FILL_VALUE, SCALE_FIT_VALUE } = require('../plugin/core/resolve-bridge');
 
 // Every Resolve object method returns a Promise, so the fakes do too.
 function fakeItem(start, end) {
@@ -27,6 +27,10 @@ function makeEnv({
   importResult,
   clips = [],
   currentFolder,
+  dropFrame = '0',
+  width = '1920',
+  height = '1080',
+  timecode = '01:00:04:04',
 } = {}) {
   const calls = { append: [], addTrack: [], setFolder: [], importMedia: [], addSubFolder: [] };
   const videoTracks = video.map((t) => t.map(([s, e]) => fakeItem(s, e)));
@@ -36,8 +40,14 @@ function makeEnv({
     GetUniqueId: async () => id,
     GetName: async () => 'Timeline 1',
     GetStartFrame: async () => start,
-    GetSetting: async (k) => (k === 'timelineFrameRate' ? tlFps : ''),
+    GetSetting: async (k) => ({
+      timelineFrameRate: tlFps,
+      timelineDropFrameTimecode: dropFrame,
+      timelineResolutionWidth: width,
+      timelineResolutionHeight: height,
+    }[k] ?? ''),
     GetMarkInOut: async () => marks,
+    GetCurrentTimecode: async () => timecode,
     GetTrackCount: async (type) => (type === 'video' ? videoTracks.length : audioTracks.length),
     GetItemListInTrack: async (type, i) => (type === 'video' ? videoTracks : audioTracks)[i - 1] || [],
     AddTrack: async (type) => {
@@ -67,7 +77,10 @@ function makeEnv({
     },
     AppendToTimeline: async (infos) => {
       calls.append.push(infos);
-      return env.appendResult === undefined ? infos.map(() => ({})) : env.appendResult;
+      if (env.appendResult !== undefined) return env.appendResult;
+      const items = infos.map((info) => fakeTimelineItem(info.mediaType === 1 ? 'video' : 'audio', env.itemBehaviour));
+      env.appended.push(...items);
+      return items;
     },
   };
   root.GetSubFolderList = async () => folders;
@@ -85,6 +98,8 @@ function makeEnv({
     root,
     folders,
     appendResult: undefined,
+    appended: [],
+    itemBehaviour: {},
     resolve: {
       GetProjectManager: async () => ({ GetCurrentProject: async () => (project ? proj : null) }),
     },
@@ -92,9 +107,31 @@ function makeEnv({
   return env;
 }
 
-function fakeClip({ fps = '30', frames = '3000', metadata } = {}) {
+// A TimelineItem as AppendToTimeline returns it. Records option calls in item.calls.
+// behaviour.<Method> = 'reject' | false makes that method reject or answer false.
+function fakeTimelineItem(kind, behaviour = {}) {
+  const calls = [];
+  const method = (name, ok) => async (...args) => {
+    calls.push([name, ...args]);
+    if (behaviour[name] === 'reject') throw new Error(`${name} failed`);
+    if (behaviour[name] === false) return false;
+    return ok;
+  };
+  return {
+    kind,
+    calls,
+    SetProperty: method('SetProperty', true),
+    SetClipColor: method('SetClipColor', true),
+    AddMarker: method('AddMarker', true),
+  };
+}
+
+function fakeClip({ fps = '30', frames = '3000', resolution = '1920x1080', metadata } = {}) {
+  const marks = [];
   const item = {
-    GetClipProperty: async (k) => ({ FPS: fps, Frames: frames, 'File Path': 'C:/x/clip.mp4' }[k]),
+    marks,
+    GetClipProperty: async (k) => ({ FPS: fps, Frames: frames, Resolution: resolution, 'File Path': 'C:/x/clip.mp4' }[k]),
+    SetMarkInOut: async (i, o) => { marks.push([i, o]); return true; },
     SetMetadata: async (k, v) => { (metadata || (item.meta = item.meta || {}))[k] = v; return true; },
   };
   return item;
@@ -125,8 +162,11 @@ test('getContext returns disconnected when getResolve throws', async () => {
   }
 });
 
-test('getContext returns project, timeline, marks and planned track', async () => {
-  const env = makeEnv({ tlFps: '29.97', start: 108000, video: [[[107000, 109000]], []] });
+test('getContext returns project, timeline, marks, planned track, playhead, drop frame and size', async () => {
+  const env = makeEnv({
+    tlFps: '29.97', start: 107892, video: [[[107000, 109000]], []], dropFrame: '1', timecode: '01:00:10;00',
+    width: '3840', height: '2160',
+  });
   const ctx = await createBridge(async () => env.resolve).getContext();
   assert.deepEqual(ctx, {
     connected: true,
@@ -136,9 +176,13 @@ test('getContext returns project, timeline, marks and planned track', async () =
       id: 'A',
       name: 'Timeline 1',
       fps: 29.97,
-      startFrame: 108000,
+      startFrame: 107892,
       marks: { in: 100, out: 219, durationFrames: 120 },
       plannedTrack: { trackIndex: 2, needsNewTrack: false },
+      playheadFrame: 108192,
+      dropFrame: true,
+      width: 3840,
+      height: 2160,
     },
   });
 });
@@ -233,7 +277,7 @@ test('placeClip places the marked length on the first free track >= V2', async (
   const env = makeEnv(); // V1 occupied at the marks, V2 free
   const item = fakeClip({ fps: '30', frames: '3000' });
   const r = await createBridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
-  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0 });
+  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0, warnings: [] });
   assert.equal(env.calls.append.length, 1);
   assert.deepEqual(env.calls.append[0], [
     { mediaPoolItem: item, startFrame: 60, endFrame: 210, mediaType: 1, trackIndex: 2, recordFrame: 86500 },
@@ -483,4 +527,218 @@ test('plannedTrack cache misses when the marks or the video track count change',
   const ctx = await bridge.getContext();
   assert.ok(reads.length > m, 'new track count');
   assert.equal(ctx.timeline.plannedTrack.trackIndex, 2);
+});
+
+// ---------------------------------------------------------------- getContext additions
+
+test('getContext: playheadFrame is null when the timecode is unreadable; size and drop frame parse safely', async () => {
+  const env = makeEnv({ timecode: 'garbage', width: '', height: 'x', dropFrame: '0' });
+  const ctx = await createBridge(async () => env.resolve).getContext();
+  assert.equal(ctx.timeline.playheadFrame, null);
+  assert.equal(ctx.timeline.dropFrame, false);
+  assert.equal(ctx.timeline.width, null);
+  assert.equal(ctx.timeline.height, null);
+  assert.equal(ctx.connected, true);
+});
+
+test('getContext: non-drop playhead at 24 fps', async () => {
+  const env = makeEnv(); // 01:00:04:04 at 24 fps
+  const ctx = await createBridge(async () => env.resolve).getContext();
+  assert.equal(ctx.timeline.playheadFrame, 86500);
+  assert.equal(ctx.timeline.dropFrame, false);
+  assert.equal(ctx.timeline.width, 1920);
+  assert.equal(ctx.timeline.height, 1080);
+});
+
+// ---------------------------------------------------------------- placeRange
+
+const SLOT = { kind: 'slot', timelineId: 'A', timelineName: 'Timeline 1', marks: SNAP.marks, offsetSec: 2 };
+const PLAYHEAD = { kind: 'playhead', timelineId: 'A', timelineName: 'Timeline 1', recordFrame: 86500, startSec: 2, endSec: 7 };
+const NO_OPTS = { withAudio: false, scaling: 'off', clipColor: null, marker: null };
+
+test('placeRange slot: same append as v1 placeClip', async () => {
+  const env = makeEnv();
+  const item = fakeClip({ fps: '30', frames: '3000' });
+  const r = await createBridge(async () => env.resolve).placeRange(item, SLOT, NO_OPTS);
+  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0, warnings: [] });
+  assert.deepEqual(env.calls.append, [[
+    { mediaPoolItem: item, startFrame: 60, endFrame: 210, mediaType: 1, trackIndex: 2, recordFrame: 86500 },
+  ]]);
+});
+
+test('placeRange playhead: freeRange source range at the given recordFrame', async () => {
+  const env = makeEnv(); // V1 busy over 86000..87000, V2 free
+  const item = fakeClip({ fps: '30', frames: '3000' });
+  const r = await createBridge(async () => env.resolve).placeRange(item, PLAYHEAD, NO_OPTS);
+  assert.equal(r.placed, true);
+  assert.equal(r.trackIndex, 2);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(env.calls.append, [[
+    { mediaPoolItem: item, startFrame: 60, endFrame: 210, mediaType: 1, trackIndex: 2, recordFrame: 86500 },
+  ]]);
+});
+
+test('placeRange playhead with withAudio appends audio at the same recordFrame', async () => {
+  const env = makeEnv({ audio: [[], []] });
+  const r = await createBridge(async () => env.resolve)
+    .placeRange(fakeClip(), { ...PLAYHEAD, recordFrame: 90000 }, { ...NO_OPTS, withAudio: true });
+  assert.equal(r.placed, true);
+  assert.equal(r.audioPlaced, true);
+  assert.equal(env.calls.append[1][0].mediaType, 2);
+  assert.equal(env.calls.append[1][0].recordFrame, 90000);
+});
+
+test('placeRange keeps the v1 checks', async () => {
+  const env = makeEnv({ id: 'B' });
+  const bridge = createBridge(async () => env.resolve);
+  assert.deepEqual(await bridge.placeRange(fakeClip(), PLAYHEAD, NO_OPTS), { placed: false, reason: 'TIMELINE_CHANGED' });
+  assert.deepEqual(await bridge.placeRange(fakeClip(), null, NO_OPTS), { placed: false, reason: 'NO_TIMELINE' });
+  assert.deepEqual(await bridge.placeRange(fakeClip(), { ...PLAYHEAD, kind: 'x' }, NO_OPTS), { placed: false, reason: 'NO_TIMELINE' });
+
+  const ok = createBridge(async () => makeEnv().resolve);
+  assert.deepEqual(await ok.placeRange(fakeClip(), { ...SLOT, marks: null }, NO_OPTS), { placed: false, reason: 'NO_MARKS' });
+  assert.deepEqual(await ok.placeRange(fakeClip(), { ...PLAYHEAD, recordFrame: null }, NO_OPTS), { placed: false, reason: 'NO_TIMELINE' });
+  assert.deepEqual(await ok.placeRange(fakeClip(), { ...PLAYHEAD, startSec: 5, endSec: 5 }, NO_OPTS), { placed: false, reason: 'EMPTY_RANGE' });
+  assert.deepEqual(await ok.placeRange(fakeClip(), { ...SLOT, offsetSec: 100 }, NO_OPTS), { placed: false, reason: 'OFFSET_PAST_END' });
+
+  const failing = makeEnv();
+  failing.appendResult = [];
+  assert.deepEqual(
+    await createBridge(async () => failing.resolve).placeRange(fakeClip(), PLAYHEAD, NO_OPTS),
+    { placed: false, reason: 'APPEND_FAILED' },
+  );
+});
+
+// ---------------------------------------------------------------- placement options
+
+const MARKER = { color: 'Blue', name: 'Title', note: 'Chan\nurl', customData: 'editingsuite:id' };
+
+test('options: the measured Scaling values (Resolve 21.1: SCALE_FIT 2, SCALE_FILL 3)', () => {
+  assert.equal(SCALE_FILL_VALUE, 3);
+  assert.equal(SCALE_FIT_VALUE, 2);
+});
+
+test('options: a 9:16 clip on a 16:9 timeline with fill sets Scaling to the Fill value', async () => {
+  const env = makeEnv();
+  const r = await createBridge(async () => env.resolve)
+    .placeRange(fakeClip({ resolution: '1080x1920' }), PLAYHEAD, { ...NO_OPTS, scaling: 'fill' });
+  assert.equal(r.placed, true);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(env.appended[0].calls, [['SetProperty', 'Scaling', SCALE_FILL_VALUE]]);
+});
+
+test('options: fit uses the Fit value', async () => {
+  const env = makeEnv();
+  await createBridge(async () => env.resolve)
+    .placeRange(fakeClip({ resolution: '1440x1080' }), PLAYHEAD, { ...NO_OPTS, scaling: 'fit' });
+  assert.deepEqual(env.appended[0].calls, [['SetProperty', 'Scaling', SCALE_FIT_VALUE]]);
+});
+
+test('options: the scaling value comes from the resolve object when it exposes the constants', async () => {
+  const env = makeEnv();
+  env.resolve.SCALE_FILL = 7;
+  env.resolve.SCALE_FIT = Promise.resolve(6);
+  const bridge = createBridge(async () => env.resolve);
+  await bridge.placeRange(fakeClip({ resolution: '1080x1920' }), PLAYHEAD, { ...NO_OPTS, scaling: 'fill' });
+  await bridge.placeRange(fakeClip({ resolution: '1080x1920' }), { ...PLAYHEAD, recordFrame: 95000 }, { ...NO_OPTS, scaling: 'fit' });
+  assert.deepEqual(env.appended[0].calls, [['SetProperty', 'Scaling', 7]]);
+  assert.deepEqual(env.appended[1].calls, [['SetProperty', 'Scaling', 6]]);
+});
+
+test('options: a non-numeric constant on the resolve object falls back to the measured value', async () => {
+  const env = makeEnv();
+  env.resolve.SCALE_FILL = async () => 3; // a proxied method, not a value
+  await createBridge(async () => env.resolve)
+    .placeRange(fakeClip({ resolution: '1080x1920' }), PLAYHEAD, { ...NO_OPTS, scaling: 'fill' });
+  assert.deepEqual(env.appended[0].calls, [['SetProperty', 'Scaling', SCALE_FILL_VALUE]]);
+});
+
+test('options: no scaling for a matching aspect, for scaling off, or for an unknown resolution', async () => {
+  const cases = [['1920x1080', 'fill'], ['1280x720', 'fill'], ['1080x1920', 'off'], ['', 'fill'], ['abc', 'fit']];
+  for (const [resolution, scaling] of cases) {
+    const env = makeEnv();
+    const r = await createBridge(async () => env.resolve)
+      .placeRange(fakeClip({ resolution }), PLAYHEAD, { ...NO_OPTS, scaling });
+    assert.equal(r.placed, true);
+    assert.deepEqual(r.warnings, []);
+    assert.deepEqual(env.appended[0].calls, [], `${resolution} ${scaling}`);
+  }
+});
+
+test('options: clip colour on video and audio, credit marker on video', async () => {
+  const env = makeEnv({ audio: [[], []] });
+  const r = await createBridge(async () => env.resolve).placeRange(fakeClip(), PLAYHEAD, {
+    withAudio: true, scaling: 'fill', clipColor: 'Orange', marker: MARKER,
+  });
+  assert.equal(r.placed, true);
+  assert.deepEqual(r.warnings, []);
+  const [video, audio] = env.appended;
+  assert.equal(video.kind, 'video');
+  assert.equal(audio.kind, 'audio');
+  assert.deepEqual(video.calls, [
+    ['SetClipColor', 'Orange'],
+    ['AddMarker', 0, 'Blue', 'Title', 'Chan\nurl', 1, 'editingsuite:id'],
+  ]);
+  assert.deepEqual(audio.calls, [['SetClipColor', 'Orange']]);
+});
+
+test('options: SetClipColor rejecting still places, with a warning', async () => {
+  const env = makeEnv();
+  env.itemBehaviour = { SetClipColor: 'reject' };
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    const r = await createBridge(async () => env.resolve)
+      .placeRange(fakeClip(), PLAYHEAD, { ...NO_OPTS, clipColor: 'Orange', marker: MARKER });
+    assert.equal(r.placed, true);
+    assert.deepEqual(r.warnings, ['Could not set clip color']);
+    assert.equal(env.appended[0].calls.at(-1)[0], 'AddMarker', 'later options still run');
+  } finally {
+    console.error = orig;
+  }
+});
+
+test('options: false answers become warnings too', async () => {
+  const env = makeEnv({ audio: [[], []] });
+  env.itemBehaviour = { SetProperty: false, SetClipColor: false, AddMarker: false };
+  const r = await createBridge(async () => env.resolve).placeRange(fakeClip({ resolution: '1080x1920' }), PLAYHEAD, {
+    withAudio: true, scaling: 'fill', clipColor: 'Orange', marker: MARKER,
+  });
+  assert.equal(r.placed, true);
+  assert.deepEqual(r.warnings, ['Could not set scaling', 'Could not set clip color', 'Could not add the credit marker']);
+});
+
+test('placeClip wrapper applies no options', async () => {
+  const env = makeEnv();
+  await createBridge(async () => env.resolve)
+    .placeClip(fakeClip({ resolution: '1080x1920' }), SNAP, { bringAudio: false, offsetSec: 2 });
+  assert.deepEqual(env.appended[0].calls, []);
+});
+
+// ---------------------------------------------------------------- addToMediaPool
+
+test('addToMediaPool sets inclusive Media Pool marks', async () => {
+  const item = fakeClip();
+  const r = await createBridge(async () => makeEnv().resolve).addToMediaPool(item, { inFrame: 60, outFrame: 209 });
+  assert.deepEqual(r, { ok: true });
+  assert.deepEqual(item.marks, [[60, 209]]);
+});
+
+test('addToMediaPool: bad frames, a false answer or a rejection -> ok false', async () => {
+  const bridge = createBridge(async () => makeEnv().resolve);
+  const item = fakeClip();
+  for (const bad of [{ inFrame: -1, outFrame: 5 }, { inFrame: 10, outFrame: 9 }, { inFrame: 1.5, outFrame: 9 }, {}]) {
+    assert.deepEqual(await bridge.addToMediaPool(item, bad), { ok: false }, JSON.stringify(bad));
+  }
+  assert.deepEqual(item.marks, []);
+  item.SetMarkInOut = async () => false;
+  assert.deepEqual(await bridge.addToMediaPool(item, { inFrame: 0, outFrame: 9 }), { ok: false });
+  item.SetMarkInOut = async () => { throw new Error('x'); };
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await bridge.addToMediaPool(item, { inFrame: 0, outFrame: 9 }), { ok: false });
+  } finally {
+    console.error = orig;
+  }
 });
