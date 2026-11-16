@@ -9,19 +9,21 @@ const PAGE_SIZE = 20;
 const SEARCH_TIMEOUT_MS = 30000;
 // YouTube's "Creative Commons" results filter.
 const CC_FILTER = 'EgIwAQ%3D%3D';
+const MAX_PAGE = 10;
+const MAX_QUERY_LENGTH = 200;
 const SHORT_MAX_SEC = 240;
 const MEDIUM_MAX_SEC = 1200;
 
 function buildSearchTarget(query, { cc = false, count = PAGE_SIZE } = {}) {
   const q = String(query == null ? '' : query).trim();
   if (!q) throw new Error('EMPTY_QUERY');
+  if (q.length > MAX_QUERY_LENGTH) throw new Error('QUERY_TOO_LONG');
   if (cc) return `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=${CC_FILTER}`;
   return `ytsearch${count}:${q}`;
 }
 
 function buildSearchArgs(target, { count = PAGE_SIZE, tools } = {}) {
-  // --no-playlist is for single-video URLs; it has no place in a listing.
-  const args = [...commonArgs(tools).filter((a) => a !== '--no-playlist'), '--flat-playlist', '-J'];
+  const args = [...commonArgs(tools, { listing: true }), '--flat-playlist', '-J'];
   // ytsearchN already carries its count; a results URL needs it spelled out.
   if (/^https?:\/\//i.test(target)) args.push('--playlist-end', String(count));
   args.push(target);
@@ -30,12 +32,20 @@ function buildSearchArgs(target, { count = PAGE_SIZE, tools } = {}) {
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
+// Only YouTube's own image hosts; the renderer loads these URLs.
+function isTrustedThumbnail(url) {
+  if (typeof url !== 'string') return false;
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  return u.protocol === 'https:' && /\.(ytimg|ggpht)\.com$/i.test(u.hostname);
+}
+
 function pickThumbnail(entry) {
   const list = Array.isArray(entry.thumbnails) ? entry.thumbnails : [];
   let best = null;
   let bestArea = -1;
   for (const t of list) {
-    if (!t || typeof t.url !== 'string' || !t.url.startsWith('https://')) continue;
+    if (!t || !isTrustedThumbnail(t.url)) continue;
     const area = (Number(t.width) || 0) * (Number(t.height) || 0);
     // >= so that, without sizes, the last (YouTube lists them small to large) wins.
     if (area >= bestArea) { best = t.url; bestArea = area; }
@@ -86,7 +96,8 @@ async function search(
   tools,
   { run = proc.run, signal, timeoutMs = SEARCH_TIMEOUT_MS } = {},
 ) {
-  const pageNo = Math.max(1, Math.floor(Number(page)) || 1);
+  const pageNo = page === undefined || page === null ? 1 : page;
+  if (!Number.isInteger(pageNo) || pageNo < 1 || pageNo > MAX_PAGE) throw new Error('BAD_PAGE');
   const count = PAGE_SIZE * pageNo;
   const target = buildSearchTarget(query, { cc, count });
 
@@ -103,7 +114,9 @@ async function search(
     r = await run(tools.ytdlp, buildSearchArgs(target, { count, tools }), { signal: ac.signal });
   } catch (err) {
     if (timedOut && !(signal && signal.aborted)) {
-      throw new Error('The search took too long. Check your connection and try again.');
+      const err = new Error('The search took too long. Check your connection and try again.');
+      err.code = 'SEARCH_TIMEOUT';
+      throw err;
     }
     throw err;
   } finally {
@@ -122,16 +135,22 @@ async function search(
   } catch {
     throw new Error('yt-dlp returned data that could not be read.');
   }
-  const all = parseSearchResults(json);
+  const raw = json && Array.isArray(json.entries) ? json.entries : [];
+  const all = parseSearchResults({ entries: raw });
+  // Skip what earlier pages showed. Counted on the parsed prefix, not 20*(page-1):
+  // entries dropped from earlier pages must not make this page skip real results.
+  const skip = parseSearchResults({ entries: raw.slice(0, PAGE_SIZE * (pageNo - 1)) }).length;
   return {
-    results: all.slice(PAGE_SIZE * (pageNo - 1)),
+    results: all.slice(skip),
     // Raw entry count: dropped (id-less / duplicate) entries must not end paging early.
-    hasMore: (Array.isArray(json && json.entries) ? json.entries.length : 0) === count,
+    hasMore: raw.length === count,
   };
 }
 
 module.exports = {
   PAGE_SIZE,
+  MAX_PAGE,
+  MAX_QUERY_LENGTH,
   buildSearchTarget,
   buildSearchArgs,
   parseSearchResults,

@@ -14,9 +14,12 @@ const BASE_NAME = 'media';
 const TMP_PARENT = '.editingsuite-tmp';
 const PROBE_TIMEOUT_MS = 60000;
 
-function commonArgs(tools) {
+function commonArgs(tools, { listing = false } = {}) {
   // --ignore-config: a user's yt-dlp.conf must not change formats, paths or output.
-  const args = ['--ignore-config', '--no-playlist', '--no-warnings'];
+  // listing: search results are playlists, so --no-playlist (for single videos) is left out.
+  const args = ['--ignore-config'];
+  if (!listing) args.push('--no-playlist');
+  args.push('--no-warnings');
   if (tools && tools.node) args.push('--js-runtimes', `node:${tools.node}`);
   return args;
 }

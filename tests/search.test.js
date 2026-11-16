@@ -162,6 +162,63 @@ test('search times out and aborts the run', async () => {
   );
 });
 
+test('search paging skips by parsed prefix: no gaps when page 1 had invalid entries', async () => {
+  const all = entries(40).entries;
+  all[3] = { title: 'no id' };
+  all[7] = { id: 'short', title: 'bad id' };
+  const runFor = (n) => async () => ({ code: 0, stdout: JSON.stringify({ entries: all.slice(0, n) }), stderr: '' });
+  const p1 = await search({ query: 'q', page: 1 }, TOOLS, { run: runFor(20) });
+  const p2 = await search({ query: 'q', page: 2 }, TOOLS, { run: runFor(40) });
+  assert.equal(p1.results.length, 18);
+  assert.equal(p2.results[0].title, 'T21');
+  assert.equal(p2.results.length, 20);
+  const titles = [...p1.results, ...p2.results].map((r) => r.title);
+  const expected = all.map((e, i) => (i === 3 || i === 7 ? null : `T${i + 1}`)).filter(Boolean);
+  assert.deepEqual(titles, expected);
+  assert.equal(p1.hasMore, true);
+});
+
+test('search rejects a bad page and an overlong query', async () => {
+  const run = async () => ({ code: 0, stdout: JSON.stringify(entries(1)), stderr: '' });
+  for (const page of [0, 11, 1.5, '2', NaN, -1]) {
+    await assert.rejects(search({ query: 'x', page }, TOOLS, { run }), { message: 'BAD_PAGE' }, String(page));
+  }
+  await search({ query: 'x', page: 10 }, TOOLS, { run: async () => ({ code: 0, stdout: '{}', stderr: '' }) });
+  await assert.rejects(search({ query: 'a'.repeat(201) }, TOOLS, { run }), { message: 'QUERY_TOO_LONG' });
+  await search({ query: ' ' + 'a'.repeat(200) + ' ' }, TOOLS, { run });
+  assert.throws(() => buildSearchTarget('a'.repeat(201), { cc: true }), { message: 'QUERY_TOO_LONG' });
+});
+
+test('search args for listings omit --no-playlist; download args keep it', () => {
+  assert.ok(!buildSearchArgs('ytsearch20:x', { count: 20, tools: TOOLS }).includes('--no-playlist'));
+  const { commonArgs } = require('../plugin/apps/clip-grabber/ytdlp');
+  assert.ok(commonArgs(TOOLS).includes('--no-playlist'));
+  assert.ok(!commonArgs(TOOLS, { listing: true }).includes('--no-playlist'));
+  assert.ok(commonArgs(TOOLS, { listing: true }).includes('--ignore-config'));
+});
+
+test('thumbnails: only ytimg/ggpht https hosts, else the hqdefault fallback', () => {
+  const t = (thumbnails) => parseSearchResults({ entries: [{ id: 'ccccccccccc', thumbnails }] })[0].thumbnail;
+  assert.equal(
+    t([
+      { url: 'https://i.ytimg.com/a.jpg', width: 100, height: 100 },
+      { url: 'https://evil.example/huge.jpg', width: 9000, height: 9000 },
+      { url: 'https://yt3.ggpht.com/b.jpg', width: 400, height: 400 },
+      { url: 'http://i.ytimg.com/insecure.jpg', width: 5000, height: 5000 },
+      { url: 'https://i.ytimg.com.evil.example/x.jpg', width: 5000, height: 5000 },
+    ]),
+    'https://yt3.ggpht.com/b.jpg',
+  );
+  assert.equal(t([{ url: 'https://evil.example/x.jpg', width: 1, height: 1 }]), 'https://i.ytimg.com/vi/ccccccccccc/hqdefault.jpg');
+});
+
+test('search timeout error carries SEARCH_TIMEOUT', async () => {
+  const run = (cmd, args, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('CANCELLED')));
+  });
+  await assert.rejects(search({ query: 'x' }, TOOLS, { run, timeoutMs: 20 }), { code: 'SEARCH_TIMEOUT' });
+});
+
 test('search propagates caller abort as-is', async () => {
   const ac = new AbortController();
   const run = (cmd, args, { signal }) => new Promise((_, reject) => {
