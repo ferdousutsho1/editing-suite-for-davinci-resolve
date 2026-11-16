@@ -32,14 +32,15 @@ const SHOWINFO = [
 ].join('\n');
 
 // A fake ffmpeg: writes the output file named by the last arg, or reports showinfo on stderr.
-function fakeRun(calls, { failOn } = {}) {
+function fakeRun(calls, { failOn, codeFor } = {}) {
   return async (cmd, args, opts) => {
     calls.push({ cmd, args, opts });
     if (failOn && failOn(args)) throw new Error('ffmpeg exploded');
-    if (args.includes('-f') && args.includes('null')) return { code: 0, stdout: '', stderr: SHOWINFO };
+    const code = codeFor ? codeFor(args) : 0;
+    if (args.includes('-f') && args.includes('null')) return { code, stdout: '', stderr: SHOWINFO };
     const out = args[args.length - 1];
     if (out && out !== '-') fs.writeFileSync(out, 'x');
-    return { code: 0, stdout: '', stderr: '' };
+    return { code, stdout: '', stderr: '' };
   };
 }
 
@@ -76,6 +77,7 @@ test('buildFilmstripArgs carries the pinned flags', () => {
   const vf = a[a.indexOf('-vf') + 1];
   assert.equal(vf, 'fps=0.5,scale=160:-2,tile=50x1');
   assert.ok(a.join(' ').includes('-frames:v 1 -q:v 4 -y'));
+  assert.ok(a.includes('-nostats'));
   assert.equal(a[a.indexOf('-i') + 1], 'in.mp4');
   assert.equal(a[a.length - 1], 'out.jpg');
 });
@@ -84,6 +86,7 @@ test('buildSceneArgs selects on the scene score and shows info', () => {
   const a = buildSceneArgs('in.mp4', 0.35);
   assert.equal(a[a.indexOf('-vf') + 1], "select='gt(scene,0.35)',showinfo");
   assert.ok(a.join(' ').endsWith('-an -f null -'));
+  assert.ok(a.includes('-nostats'));
 });
 
 test('parseSceneTimes de-duplicates and enforces the minimum gap', () => {
@@ -274,4 +277,102 @@ test('analyzer: a proxy failure rejects', async () => {
   const root = tmpRoot();
   const analyzer = make(fakeRun([], { failOn: () => true }));
   await assert.rejects(analyzer.proxy(makeEntry(root)), /ffmpeg exploded/);
+});
+
+const isScene = (args) => args.includes('null');
+const isFilmstrip = (args) => args.some((a) => /tile=/.test(a));
+const isProxy = (args) => args.includes('libx264');
+
+test('analyzer: a non-zero filmstrip exit fails, writes no scenes.json and leaves no files', async () => {
+  const root = tmpRoot();
+  const analyzer = make(fakeRun([], { codeFor: (a) => (isFilmstrip(a) ? 1 : 0) }));
+  const entry = makeEntry(root);
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(st.status, 'failed');
+  assert.match(st.error, /ANALYSIS_FAILED: filmstrip/);
+  const dir = cacheDirFor(entry);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('analyzer: a non-zero scene-pass exit is failed, not ready with empty scenes', async () => {
+  const root = tmpRoot();
+  const analyzer = make(fakeRun([], { codeFor: (a) => (isScene(a) ? 1 : 0) }));
+  const entry = makeEntry(root);
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(st.status, 'failed');
+  assert.match(st.error, /ANALYSIS_FAILED: scenes/);
+  assert.equal(fs.existsSync(path.join(cacheDirFor(entry), 'scenes.json')), false);
+  assert.notEqual(analyzer.status(entry).status, 'ready');
+});
+
+test('analyzer: the filmstrip is written as a .part and renamed on success', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(fakeRun(calls));
+  const entry = makeEntry(root);
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  await ready;
+  assert.ok(calls[0].args[calls[0].args.length - 1].endsWith('filmstrip.part.jpg'));
+  assert.deepEqual(fs.readdirSync(cacheDirFor(entry)).sort(), ['filmstrip.jpg', 'scenes.json']);
+});
+
+test('analyzer: a non-zero proxy exit rejects and leaves no proxy.mp4 or .part', async () => {
+  const root = tmpRoot();
+  const analyzer = make(fakeRun([], { codeFor: (a) => (isProxy(a) ? 1 : 0) }));
+  const entry = makeEntry(root);
+  await assert.rejects(analyzer.proxy(entry), /ANALYSIS_FAILED: proxy/);
+  const dir = cacheDirFor(entry);
+  assert.equal(fs.existsSync(path.join(dir, 'proxy.mp4')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'proxy.part.mp4')), false);
+});
+
+test('analyzer: a throwing ready listener does not strand the queue', async () => {
+  const root = tmpRoot();
+  const analyzer = make(fakeRun([]));
+  const origError = console.error;
+  console.error = () => {};
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const seen = [];
+    analyzer.on('ready', (id) => {
+      seen.push(id);
+      throw new Error('listener boom');
+    });
+    analyzer.enqueue(makeEntry(root, { id: 'a', videoId: 'va' }));
+    analyzer.enqueue(makeEntry(root, { id: 'b', videoId: 'vb' }));
+    for (let i = 0; i < 100 && seen.length < 2; i += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(seen.sort(), ['a', 'b']);
+    assert.equal(analyzer.status(makeEntry(root, { id: 'b', videoId: 'vb' })).status, 'ready');
+    // The cached nextTick path is guarded too.
+    analyzer.enqueue(makeEntry(root, { id: 'c', videoId: 'va' }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(unhandled, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    console.error = origError;
+  }
+});
+
+test('analyzer: a failed entry is retried by enqueue', async () => {
+  const root = tmpRoot();
+  let broken = true;
+  const calls = [];
+  const analyzer = make(fakeRun(calls, { codeFor: () => (broken ? 1 : 0) }));
+  const entry = makeEntry(root);
+  const first = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  assert.equal((await first).status, 'failed');
+  broken = false;
+  const second = new Promise((resolve) => analyzer.once('ready', (id, st) => resolve(st)));
+  analyzer.enqueue(entry);
+  assert.equal(analyzer.status(entry).status, 'queued');
+  assert.equal((await second).status, 'ready');
+  assert.equal(analyzer.status(entry).status, 'ready');
 });

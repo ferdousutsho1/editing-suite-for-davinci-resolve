@@ -14,6 +14,7 @@ const FRAME_WIDTH = 160;
 const FILMSTRIP_FILE = 'filmstrip.jpg';
 const SCENES_FILE = 'scenes.json';
 const PROXY_FILE = 'proxy.mp4';
+const FILMSTRIP_PART = 'filmstrip.part.jpg';
 const PROXY_PART = 'proxy.part.mp4';
 
 function filmstripCount(durationSec) {
@@ -24,7 +25,7 @@ function filmstripCount(durationSec) {
 function buildFilmstripArgs(input, output, { durationSec, count }) {
   const fps = Number((count / durationSec).toPrecision(6));
   return [
-    '-hide_banner', '-nostdin',
+    '-hide_banner', '-nostdin', '-nostats',
     '-i', input,
     '-vf', `fps=${fps},scale=${FRAME_WIDTH}:-2,tile=${count}x1`,
     '-frames:v', '1', '-q:v', '4', '-y',
@@ -34,7 +35,7 @@ function buildFilmstripArgs(input, output, { durationSec, count }) {
 
 function buildSceneArgs(input, threshold) {
   return [
-    '-hide_banner', '-nostdin',
+    '-hide_banner', '-nostdin', '-nostats',
     '-i', input,
     '-vf', `select='gt(scene,${threshold})',showinfo`,
     '-an', '-f', 'null', '-',
@@ -63,7 +64,7 @@ function parseSceneTimes(stderr, { minGapSec = 0.5 } = {}) {
 
 function buildProxyArgs(input, output) {
   return [
-    '-hide_banner', '-nostdin',
+    '-hide_banner', '-nostdin', '-nostats',
     '-i', input,
     '-vf', 'scale=-2:540',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
@@ -93,6 +94,7 @@ function createAnalyzer({
   writeFile = fs.writeFileSync,
   readFile = (file) => fs.readFileSync(file, 'utf8'),
   rename = fs.renameSync,
+  unlink = fs.unlinkSync,
   lowPriority = true,
 } = {}) {
   const emitter = new EventEmitter();
@@ -110,8 +112,23 @@ function createAnalyzer({
       }
     : undefined;
 
-  function runFfmpeg(ffmpeg, args) {
-    return run(ffmpeg, args, onSpawn ? { onSpawn } : {});
+  // A non-zero exit is a failure: never let a crashed ffmpeg leave a "ready" cache behind.
+  async function runFfmpeg(ffmpeg, args, step) {
+    const r = await run(ffmpeg, args, onSpawn ? { onSpawn } : {});
+    if (!r || r.code !== 0) throw new Error(`ANALYSIS_FAILED: ${step}`);
+    return r;
+  }
+
+  function removeQuietly(file) {
+    try { if (exists(file)) unlink(file); } catch { /* best effort */ }
+  }
+
+  function safeEmit(...args) {
+    try {
+      emitter.emit('ready', ...args);
+    } catch (err) {
+      console.error('analysis: ready listener threw', err);
+    }
   }
 
   async function ffmpegPath() {
@@ -154,14 +171,21 @@ function createAnalyzer({
 
     const count = filmstripCount(durationSec);
     const filmstrip = path.join(dir, FILMSTRIP_FILE);
-    await runFfmpeg(ffmpeg, buildFilmstripArgs(entry.path, filmstrip, { durationSec, count }));
-    if (!exists(filmstrip)) throw new Error('filmstrip was not produced');
+    const part = path.join(dir, FILMSTRIP_PART);
+    try {
+      await runFfmpeg(ffmpeg, buildFilmstripArgs(entry.path, part, { durationSec, count }), 'filmstrip');
+      if (!exists(part)) throw new Error('ANALYSIS_FAILED: filmstrip');
+      rename(part, filmstrip);
+    } catch (err) {
+      removeQuietly(part);
+      throw err;
+    }
 
     let scenes = [];
     const cfg = (settings && settings.get && settings.get().sceneDetection) || {};
     if (cfg.enabled !== false) {
       const threshold = SENSITIVITY[cfg.sensitivity] || SENSITIVITY.medium;
-      const r = await runFfmpeg(ffmpeg, buildSceneArgs(entry.path, threshold));
+      const r = await runFfmpeg(ffmpeg, buildSceneArgs(entry.path, threshold), 'scenes');
       scenes = parseSceneTimes(r && r.stderr);
     }
 
@@ -174,7 +198,14 @@ function createAnalyzer({
     if (pumping) return;
     pumping = true;
     try {
-      while (jobs.length) await jobs.shift()();
+      while (jobs.length) {
+        const job = jobs.shift();
+        try {
+          await job();
+        } catch (err) {
+          console.error('analysis: job crashed', err);
+        }
+      }
     } finally {
       pumping = false;
     }
@@ -187,16 +218,18 @@ function createAnalyzer({
 
   function finish(entry, state) {
     states.set(entry.id, state);
-    emitter.emit('ready', entry.id, view(state));
+    safeEmit(entry.id, view(state));
   }
 
   emitter.enqueue = (entry) => {
-    if (!entry || states.has(entry.id)) return;
+    if (!entry) return;
+    const known = states.get(entry.id);
+    if (known && known.status !== 'failed') return; // a failed entry is retried
     const cached = readCache(entry);
     if (cached) {
       states.set(entry.id, cached);
       // Deferred so a listener attached right after enqueue still hears it.
-      process.nextTick(() => emitter.emit('ready', entry.id, view(cached)));
+      process.nextTick(() => safeEmit(entry.id, view(cached)));
       return;
     }
     states.set(entry.id, { status: 'queued' });
@@ -235,10 +268,11 @@ function createAnalyzer({
           const ffmpeg = await ffmpegPath();
           mkdir(dir);
           const part = path.join(dir, PROXY_PART);
-          await runFfmpeg(ffmpeg, buildProxyArgs(entry.path, part));
+          await runFfmpeg(ffmpeg, buildProxyArgs(entry.path, part), 'proxy');
           rename(part, out);
           resolve(out);
         } catch (err) {
+          removeQuietly(path.join(dir, PROXY_PART));
           reject(err);
         }
       });
