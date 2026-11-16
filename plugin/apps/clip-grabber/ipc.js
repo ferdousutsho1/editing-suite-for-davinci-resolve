@@ -11,7 +11,7 @@ const INVALID_URL = "That doesn't look like a video link.";
 const VERSION_TIMEOUT_MS = 5000;
 
 // The renderer may only change these, each with a validator that returns the
-// cleaned value or undefined when invalid. History is owned by the service and
+// cleaned value or undefined when invalid. The library is owned by the service and
 // projectFolders goes through the folder picker, so neither is updatable here.
 const BIN_NAME_ILLEGAL = /[\\/:*?"<>|]/;
 const SETTINGS_VALIDATORS = {
@@ -21,6 +21,7 @@ const SETTINGS_VALIDATORS = {
   },
   globalRoot: (v) => (typeof v === 'string' && v.trim() && path.isAbsolute(v) ? v : undefined),
   binName: (v) => (typeof v === 'string' && v.trim() && v.length <= 60 && !BIN_NAME_ILLEGAL.test(v) ? v : undefined),
+  // v1 name; stored as importAudio (see settings:update).
   bringAudio: (v) => (typeof v === 'boolean' ? v : undefined),
   watchClipboard: (v) => (typeof v === 'boolean' ? v : undefined),
 };
@@ -58,7 +59,7 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
 const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 
 // Registers every IPC channel the renderer uses. All collaborators are injected:
-//   bridge, settings, queue, ytdlp ({probe}), installYtDlp, updateYtDlp,
+//   bridge, settings, library, queue, ytdlp ({probe}), installYtDlp, updateYtDlp,
 //   getTools() -> {ytdlp, ffmpeg, node}, refreshTools() -> Promise,
 //   localBinDir, dialog, shell, clipboard, getWindow() -> BrowserWindow|null,
 //   fs ({mkdirSync}; defaults to Node's fs), run (core/proc run; used for
@@ -67,7 +68,7 @@ const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 function registerClipGrabberIpc(rawIpcMain, deps) {
   const ipcMain = guardIpcMain(rawIpcMain, deps.allowedSenderUrl);
   const {
-    bridge, settings, queue, ytdlp, installYtDlp, updateYtDlp,
+    bridge, settings, library, queue, ytdlp, installYtDlp, updateYtDlp,
     getTools, refreshTools, localBinDir, dialog, shell, clipboard, getWindow,
   } = deps;
   const fs = deps.fs || require('fs');
@@ -198,7 +199,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   // With expectTimelineId, the current timeline must be that one (SWITCH_TIMELINE otherwise).
   ipcMain.handle('grabber:placeAgain', async (_e, args) => {
     const { videoId, height, offsetSec, expectTimelineId } = args || {};
-    const entry = settings.get().history.find((h) => h && h.videoId === videoId && h.height === height);
+    const entry = library.findByVideo(videoId, height)[0];
     if (!entry) throw new Error('That download is no longer in your history.');
     const { snapshot, destDir } = await captureTarget();
     if (expectTimelineId != null && (!snapshot || snapshot.timelineId !== expectTimelineId)) {
@@ -226,8 +227,25 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   }
   ipcMain.handle('grabber:destination', () => currentDestination());
 
-  ipcMain.handle('settings:get', () => settings.get());
-  ipcMain.handle('settings:update', (_e, patch) => settings.update(validateSettingsPatch(patch)));
+  // TODO(v2 Task 11): renderer reads library directly. Until then the Recent strip
+  // and the audio toggle keep reading the v1 field names, mapped back here (both
+  // settings:get and settings:update return this shape; the store keeps the result).
+  function settingsForRenderer(s) {
+    const history = library.list().slice(0, 50).map((e) => ({
+      videoId: e.videoId, url: e.url, title: e.title, channel: e.channel, thumbnail: e.thumbnail,
+      height: e.height, path: e.path, project: e.project, at: e.addedAt,
+    }));
+    return { ...s, history, bringAudio: s.importAudio };
+  }
+  ipcMain.handle('settings:get', () => settingsForRenderer(settings.get()));
+  ipcMain.handle('settings:update', (_e, patch) => {
+    const clean = validateSettingsPatch(patch);
+    if ('bringAudio' in clean) {
+      clean.importAudio = clean.bringAudio;
+      delete clean.bringAudio;
+    }
+    return settingsForRenderer(settings.update(clean));
+  });
   ipcMain.handle('settings:pickFolder', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { properties: ['openDirectory'] });
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
@@ -260,9 +278,9 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     }
   });
 
-  // Only files this app downloaded: history entries and finished jobs' results.
+  // Only files this app downloaded: library entries and finished jobs' results.
   function knownFile(target) {
-    if (settings.get().history.some((h) => h && h.path && samePath(h.path, target))) return true;
+    if (library.list().some((e) => e.path && samePath(e.path, target))) return true;
     return queue.list().some((j) => j.status === 'done' && j.result && j.result.path && samePath(j.result.path, target));
   }
   ipcMain.handle('shell:reveal', (_e, target) => {

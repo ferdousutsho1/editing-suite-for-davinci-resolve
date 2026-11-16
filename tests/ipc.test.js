@@ -20,7 +20,7 @@ const INFO = {
 };
 const URL1 = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 
-function setup({ probeInfo, ctx, ctxFn, state = {}, probeDelay = false, afterProbe = null, queueList = [], clipText = '', openPathResult = '', run, tools, versionTimeoutMs } = {}) {
+function setup({ probeInfo, ctx, ctxFn, state = {}, entries = [], probeDelay = false, afterProbe = null, queueList = [], clipText = '', openPathResult = '', run, tools, versionTimeoutMs } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
   const added = [];
@@ -33,9 +33,14 @@ function setup({ probeInfo, ctx, ctxFn, state = {}, probeDelay = false, afterPro
     globalRoot: 'D:/Downloads',
     projectFolders: {},
     binName: 'YouTube B-Roll',
-    history: [],
+    importAudio: false,
     watchClipboard: true,
     ...state,
+  };
+  // Library fake: newest-first LibraryEntry[]; findByVideo mirrors the real filter.
+  const library = {
+    list: () => entries,
+    findByVideo: (videoId, height) => entries.filter((e) => e.videoId === videoId && e.height === height),
   };
   const updates = [];
   const folderSets = [];
@@ -73,7 +78,7 @@ function setup({ probeInfo, ctx, ctxFn, state = {}, probeDelay = false, afterPro
   const mkdirs = [];
   const win = { isDestroyed: () => false, webContents: { send: (...a) => sent.push(a) } };
   registerClipGrabberIpc(ipcMain, {
-    bridge, settings, queue, ytdlp,
+    bridge, settings, library, queue, ytdlp,
     installYtDlp: async () => 'x', updateYtDlp: async () => 'ok',
     getTools: () => tools || { ytdlp: 'C:/yt-dlp.exe', ffmpeg: null, node: null },
     run: run || (async () => ({ code: 0, stdout: '2026.11.02\n', stderr: '' })),
@@ -174,13 +179,13 @@ test('probe cache keeps only the last 20 URLs', async () => {
   assert.equal(probes.length, 22);
 });
 
-test('placeAgain uses the newest matching history entry with a fresh snapshot', async () => {
+test('placeAgain uses the newest matching library entry with a fresh snapshot', async () => {
   const history = [
     { videoId: 'v1', height: 720, path: 'D:/new.mp4', url: 'https://www.youtube.com/watch?v=v1', title: 'T', channel: 'C', thumbnail: 'th' },
     { videoId: 'v1', height: 720, path: 'D:/old.mp4', url: 'https://www.youtube.com/watch?v=v1', title: 'T', channel: 'C', thumbnail: 'th' },
     { videoId: 'v1', height: 1080, path: 'D:/hd.mp4', url: 'https://www.youtube.com/watch?v=v1', title: 'T', channel: 'C', thumbnail: 'th' },
   ];
-  const { call, added } = setup({ state: { history } });
+  const { call, added } = setup({ entries: history });
   const id = await call('grabber:placeAgain', { videoId: 'v1', height: 720 });
   assert.equal(id, 'job-1');
   const job = added[0];
@@ -195,16 +200,16 @@ test('placeAgain uses the newest matching history entry with a fresh snapshot', 
 const H720 = [{ videoId: 'v1', height: 720, path: 'D:/new.mp4', url: 'https://www.youtube.com/watch?v=v1', title: 'T', channel: 'C', thumbnail: 'th' }];
 
 test('placeAgain with expectTimelineId places when the current timeline matches', async () => {
-  const { call, added } = setup({ state: { history: H720 } });
+  const { call, added } = setup({ entries: H720 });
   assert.equal(await call('grabber:placeAgain', { videoId: 'v1', height: 720, expectTimelineId: 'tl-1' }), 'job-1');
   assert.equal(added[0].snapshot.timelineId, 'tl-1');
 });
 
 test('placeAgain rejects SWITCH_TIMELINE when another timeline (or none) is current', async () => {
-  const other = setup({ state: { history: H720 } });
+  const other = setup({ entries: H720 });
   await assert.rejects(other.call('grabber:placeAgain', { videoId: 'v1', height: 720, expectTimelineId: 'tl-9' }), { message: 'SWITCH_TIMELINE' });
   assert.equal(other.added.length, 0);
-  const none = setup({ state: { history: H720 }, ctx: { connected: true, projectName: 'My Proj', projectMediaLocation: null, timeline: null } });
+  const none = setup({ entries: H720, ctx: { connected: true, projectName: 'My Proj', projectMediaLocation: null, timeline: null } });
   await assert.rejects(none.call('grabber:placeAgain', { videoId: 'v1', height: 720, expectTimelineId: 'tl-1' }), { message: 'SWITCH_TIMELINE' });
   assert.equal(none.added.length, 0);
 });
@@ -218,6 +223,29 @@ test('settings:update only passes whitelisted keys', async () => {
   const { call, updates } = setup();
   await call('settings:update', { quality: 720, history: [], evil: 1 });
   assert.deepEqual(updates, [{ quality: 720 }]);
+});
+
+test('settings:get and settings:update return the v1 shape: recent history from the library, bringAudio from importAudio', async () => {
+  const entries = [
+    { videoId: 'v2', url: 'u2', title: 'T2', channel: 'C', thumbnail: 'th', height: 720, path: 'D:/b.mp4', project: 'P', addedAt: '2026-02-01T00:00:00.000Z', tags: ['x'], missing: false },
+    { videoId: 'v1', url: 'u1', title: 'T1', channel: 'C', thumbnail: 'th', height: 1080, path: 'D:/a.mp4', project: null, addedAt: '2026-01-01T00:00:00.000Z', tags: [], missing: false },
+  ];
+  const { call } = setup({ entries, state: { importAudio: true } });
+  const got = await call('settings:get');
+  assert.deepEqual(got.history, [
+    { videoId: 'v2', url: 'u2', title: 'T2', channel: 'C', thumbnail: 'th', height: 720, path: 'D:/b.mp4', project: 'P', at: '2026-02-01T00:00:00.000Z' },
+    { videoId: 'v1', url: 'u1', title: 'T1', channel: 'C', thumbnail: 'th', height: 1080, path: 'D:/a.mp4', project: null, at: '2026-01-01T00:00:00.000Z' },
+  ]);
+  assert.equal(got.bringAudio, true);
+  assert.equal(got.importAudio, true);
+  const upd = await call('settings:update', { quality: 720 });
+  assert.equal(upd.history.length, 2);
+});
+
+test('settings:get caps the Recent history at 50', async () => {
+  const entries = Array.from({ length: 60 }, (_, i) => ({ videoId: 'v' + i, height: 720, path: 'D:/' + i + '.mp4', addedAt: 'a' }));
+  const { call } = setup({ entries });
+  assert.equal((await call('settings:get')).history.length, 50);
 });
 
 test('settings:pickFolder returns the chosen folder or null when cancelled', async () => {
@@ -251,9 +279,9 @@ test('enqueue snapshots the timeline before a slow probe, not after', async () =
 const BS = String.fromCharCode(92); // avoids escape confusion in Windows path literals
 const win = (...parts) => parts.join(BS);
 
-test('shell:reveal allows history paths and finished job results, case-insensitively', async () => {
+test('shell:reveal allows library paths and finished job results, case-insensitively', async () => {
   const { call, revealed } = setup({
-    state: { history: [{ videoId: 'v', height: 720, path: win('D:', 'Clips', 'a.mp4') }] },
+    entries: [{ videoId: 'v', height: 720, path: win('D:', 'Clips', 'a.mp4') }],
     queueList: [
       { id: '1', status: 'done', result: { path: win('D:', 'Clips', 'b.mp4') } },
       { id: '2', status: 'error', result: null },
@@ -266,7 +294,7 @@ test('shell:reveal allows history paths and finished job results, case-insensiti
 
 test('shell:reveal rejects unknown files and UNC paths', async () => {
   const unc = BS + BS + win('server', 'share', 'a.mp4');
-  const { call, revealed } = setup({ state: { history: [{ videoId: 'v', height: 720, path: unc }] } });
+  const { call, revealed } = setup({ entries: [{ videoId: 'v', height: 720, path: unc }] });
   await assert.rejects(call('shell:reveal', win('C:', 'Windows', 'cmd.exe')), { message: 'Unknown file' });
   await assert.rejects(call('shell:reveal', unc), { message: 'Unknown file' });
   await assert.rejects(call('shell:reveal', 42), { message: 'Unknown file' });
@@ -278,9 +306,9 @@ test('settings:update validates values and ignores non-updatable keys', async ()
   const root = win('D:', 'Downloads');
   await call('settings:update', {
     quality: '1080', globalRoot: root, binName: 'My Bin', bringAudio: true, watchClipboard: false,
-    projectFolders: { x: 'y' }, history: [],
+    projectFolders: { x: 'y' }, history: [], importAudio: false,
   });
-  assert.deepEqual(updates, [{ quality: 1080, globalRoot: root, binName: 'My Bin', bringAudio: true, watchClipboard: false }]);
+  assert.deepEqual(updates, [{ quality: 1080, globalRoot: root, binName: 'My Bin', importAudio: true, watchClipboard: false }]);
   await call('settings:update', { quality: 'best' });
   assert.deepEqual(updates[1], { quality: 'best' });
 });

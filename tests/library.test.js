@@ -1,0 +1,211 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createLibrary } = require('../plugin/core/library');
+
+function withDir(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-lib-'));
+  try {
+    return fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Deterministic ids and a clock that moves forward one second per call.
+function make(dir, extra = {}) {
+  let n = 0;
+  let t = Date.UTC(2026, 0, 1);
+  return createLibrary(dir, Object.assign({
+    exists: () => true,
+    now: () => new Date((t += 1000)).toISOString(),
+    newId: () => 'id' + (++n),
+  }, extra));
+}
+
+function fields(i, extra) {
+  return Object.assign({
+    videoId: 'v' + i,
+    url: 'https://youtu.be/v' + i,
+    title: 'Title ' + i,
+    channel: 'Channel ' + i,
+    thumbnail: 'th' + i,
+    duration: 60 + i,
+    height: 1080,
+    fps: 24,
+    codec: 'h264',
+    path: 'D:\\clips\\' + i + '.mp4',
+    project: 'P',
+  }, extra);
+}
+
+test('add then get', () => withDir((dir) => {
+  const lib = make(dir);
+  const e = lib.add(fields(1));
+  assert.equal(e.id, 'id1');
+  assert.deepEqual(e.tags, []);
+  assert.equal(e.lastUsedAt, null);
+  assert.equal(typeof e.addedAt, 'string');
+  assert.equal(e.missing, false);
+  assert.deepEqual(lib.get('id1'), e);
+  assert.equal(lib.get('nope'), null);
+  // persisted: a new instance sees it, without the computed "missing"
+  const again = make(dir).get('id1');
+  assert.equal(again.title, 'Title 1');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'library.json'), 'utf8')).entries[0].missing, undefined);
+  assert.equal(fs.existsSync(path.join(dir, 'library.json.tmp')), false);
+}));
+
+test('add with the same path (case-insensitive) updates instead of duplicating', () => withDir((dir) => {
+  const lib = make(dir);
+  const a = lib.add(fields(1));
+  lib.setTags(a.id, ['keep']);
+  const b = lib.add(fields(1, { path: 'd:\\CLIPS\\1.MP4', title: 'Renamed', height: 720 }));
+  assert.equal(b.id, a.id);
+  assert.equal(b.title, 'Renamed');
+  assert.equal(b.height, 720);
+  assert.deepEqual(b.tags, ['keep']);
+  assert.equal(lib.list().length, 1);
+}));
+
+test('list is newest first by addedAt', () => withDir((dir) => {
+  const lib = make(dir);
+  lib.add(fields(1));
+  lib.add(fields(2));
+  lib.add(fields(3));
+  assert.deepEqual(lib.list().map((e) => e.videoId), ['v3', 'v2', 'v1']);
+  // re-adding the first path with a fresh addedAt moves it to the top
+  lib.add(fields(1, { addedAt: '2030-01-01T00:00:00.000Z' }));
+  assert.deepEqual(lib.list().map((e) => e.videoId), ['v1', 'v3', 'v2']);
+}));
+
+test('list filters: query, project, height, tag', () => withDir((dir) => {
+  const lib = make(dir);
+  lib.add(fields(1, { title: 'Rainy Window', channel: 'Moods', project: 'A', height: 1080 }));
+  const two = lib.add(fields(2, { title: 'City Timelapse', channel: 'Urban Films', project: 'B', height: 2160 }));
+  lib.add(fields(3, { title: 'Forest', channel: 'Moods', project: 'A', height: 720 }));
+  lib.setTags(two.id, ['Night', 'city']);
+  const vids = (q) => lib.list(q).map((e) => e.videoId).sort();
+  assert.deepEqual(vids({ query: 'rainy' }), ['v1']);
+  assert.deepEqual(vids({ query: 'MOODS' }), ['v1', 'v3']);
+  assert.deepEqual(vids({ query: 'zzz' }), []);
+  assert.deepEqual(vids({ project: 'A' }), ['v1', 'v3']);
+  assert.deepEqual(vids({ height: 2160 }), ['v2']);
+  assert.deepEqual(vids({ tag: 'NIGHT' }), ['v2']);
+  assert.deepEqual(vids({ project: 'A', height: 720 }), ['v3']);
+  assert.deepEqual(vids({}), ['v1', 'v2', 'v3']);
+  assert.deepEqual(vids(), ['v1', 'v2', 'v3']);
+}));
+
+test('list marks missing files', () => withDir((dir) => {
+  const gone = new Set(['D:\\clips\\2.mp4']);
+  const lib = make(dir, { exists: (p) => !gone.has(p) });
+  lib.add(fields(1));
+  lib.add(fields(2));
+  const byVid = Object.fromEntries(lib.list().map((e) => [e.videoId, e.missing]));
+  assert.deepEqual(byVid, { v1: false, v2: true });
+  assert.equal(lib.get('id2').missing, true);
+}));
+
+test('setTags trims, de-duplicates case-insensitively and drops empties', () => withDir((dir) => {
+  const lib = make(dir);
+  const e = lib.add(fields(1));
+  const out = lib.setTags(e.id, ['  Sky ', 'sky', 'SKY', '', '   ', 'Sea']);
+  assert.deepEqual(out.tags, ['Sky', 'Sea']);
+  assert.deepEqual(make(dir).get(e.id).tags, ['Sky', 'Sea']);
+}));
+
+test('setTags rejects invalid input', () => withDir((dir) => {
+  const lib = make(dir);
+  const e = lib.add(fields(1));
+  const many = Array.from({ length: 21 }, (_, i) => 't' + i);
+  assert.throws(() => lib.setTags(e.id, many), { message: 'Invalid tags' });
+  assert.throws(() => lib.setTags(e.id, ['x'.repeat(41)]), { message: 'Invalid tags' });
+  assert.throws(() => lib.setTags(e.id, 'nope'), { message: 'Invalid tags' });
+  assert.throws(() => lib.setTags(e.id, [1]), { message: 'Invalid tags' });
+  // the limits themselves are fine
+  assert.equal(lib.setTags(e.id, Array.from({ length: 20 }, (_, i) => 't' + i)).tags.length, 20);
+  assert.equal(lib.setTags(e.id, ['x'.repeat(40)]).tags[0].length, 40);
+}));
+
+test('touch sets lastUsedAt', () => withDir((dir) => {
+  const lib = make(dir);
+  const e = lib.add(fields(1));
+  lib.touch(e.id);
+  const t = lib.get(e.id).lastUsedAt;
+  assert.equal(typeof t, 'string');
+  assert.equal(make(dir).get(e.id).lastUsedAt, t);
+  assert.doesNotThrow(() => lib.touch('nope'));
+}));
+
+test('remove deletes the entry', () => withDir((dir) => {
+  const lib = make(dir);
+  const a = lib.add(fields(1));
+  lib.add(fields(2));
+  lib.remove(a.id);
+  assert.equal(lib.get(a.id), null);
+  assert.equal(lib.list().length, 1);
+  assert.equal(make(dir).list().length, 1);
+  assert.doesNotThrow(() => lib.remove('nope'));
+}));
+
+test('findByVideo returns matches newest first, including missing files', () => withDir((dir) => {
+  const lib = make(dir, { exists: () => false });
+  lib.add(fields(1, { path: 'D:\\a.mp4' }));
+  lib.add(fields(1, { path: 'D:\\b.mp4' }));
+  lib.add(fields(1, { path: 'D:\\c.mp4', height: 720 }));
+  lib.add(fields(2, { path: 'D:\\d.mp4' }));
+  assert.deepEqual(lib.findByVideo('v1', 1080).map((e) => e.path), ['D:\\b.mp4', 'D:\\a.mp4']);
+  assert.deepEqual(lib.findByVideo('v1', 720).map((e) => e.path), ['D:\\c.mp4']);
+  assert.deepEqual(lib.findByVideo('nope', 1080), []);
+}));
+
+function v1(i) {
+  return {
+    videoId: 'v' + i, url: 'https://youtu.be/v' + i, title: 'T' + i, channel: 'C', thumbnail: 't',
+    height: 1080, path: 'D:\\x\\' + i + '.mp4', project: 'P', at: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+  };
+}
+
+test('migrateHistory maps v1 entries once and is a no-op the second time', () => withDir((dir) => {
+  const lib = make(dir);
+  const history = [v1(3), v1(2), v1(1)]; // v1 history is newest first
+  lib.migrateHistory(history);
+  const list = lib.list();
+  assert.equal(list.length, 3);
+  assert.deepEqual(list.map((e) => e.videoId), ['v3', 'v2', 'v1']);
+  assert.deepEqual(list[0].tags, []);
+  assert.equal(list[0].addedAt, history[0].at);
+  assert.equal(list[0].project, 'P');
+  assert.equal(list[0].path, 'D:\\x\\3.mp4');
+  lib.migrateHistory([v1(9)]);
+  assert.equal(make(dir).list().length, 3);
+  assert.equal(make(dir).findByVideo('v9', 1080).length, 0);
+}));
+
+test('migrateHistory with nothing to migrate still marks the library as migrated', () => withDir((dir) => {
+  const lib = make(dir);
+  lib.migrateHistory([]);
+  assert.equal(fs.existsSync(path.join(dir, 'library.json')), true);
+  lib.migrateHistory([v1(1)]);
+  assert.equal(lib.list().length, 0);
+}));
+
+test('migrateHistory tolerates junk', () => withDir((dir) => {
+  const lib = make(dir);
+  lib.migrateHistory([null, 5, v1(1), { title: 'no path' }]);
+  assert.equal(lib.list().length, 1);
+}));
+
+test('a corrupt library.json is backed up to .bak and an empty library is used', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'library.json'), '{not json');
+  const lib = make(dir);
+  assert.deepEqual(lib.list(), []);
+  assert.equal(fs.readFileSync(path.join(dir, 'library.json.bak'), 'utf8'), '{not json');
+  lib.add(fields(1));
+  assert.equal(make(dir).list().length, 1);
+}));

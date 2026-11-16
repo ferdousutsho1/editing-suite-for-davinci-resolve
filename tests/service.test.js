@@ -35,10 +35,12 @@ function makeJob(extra) {
 }
 
 function setup({ history = [], existing = new Set(), downloadImpl, importImpl, encoder, bringAudio = false, projectName = 'Proj', probeImpl } = {}) {
-  const calls = { download: [], copyFile: [], mkdirSync: [], importFile: [], placeClip: [], addHistory: [], progress: [], getProjectName: 0, probe: [] };
-  const settings = {
-    get: () => ({ binName: 'YouTube B-Roll', bringAudio, history }),
-    addHistory: (e) => { calls.addHistory.push(e); },
+  const calls = { download: [], copyFile: [], mkdirSync: [], importFile: [], placeClip: [], libraryAdd: [], progress: [], getProjectName: 0, probe: [] };
+  const settings = { get: () => ({ binName: 'YouTube B-Roll', importAudio: bringAudio }) };
+  // `history` here is the library's newest-first LibraryEntry[].
+  const library = {
+    list: () => history,
+    add: (e) => { calls.libraryAdd.push(e); return e; },
   };
   const bridge = {
     getProjectName: async () => { calls.getProjectName++; return typeof projectName === 'function' ? projectName() : projectName; },
@@ -63,11 +65,11 @@ function setup({ history = [], existing = new Set(), downloadImpl, importImpl, e
   };
   const tools = { ytdlp: 'yt-dlp.exe', ffmpeg: 'ffmpeg.exe' };
   const probe = probeImpl ? async (url, opts) => { calls.probe.push([url, opts]); return probeImpl(url, opts); } : undefined;
-  const service = createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, probe });
+  const service = createGrabberService({ settings, library, bridge, ytdlp, fs, tools, encoder, probe });
   return { service, calls, tools };
 }
 
-test('no cache: downloads, imports, places, records history; returns {path, placed}', async () => {
+test('no cache: downloads, imports, places, records it in the library; returns {path, placed}', async () => {
   const { service, calls, tools } = setup();
   const r = await service.runJob(makeJob(), { signal: new AbortController().signal, onProgress: (p) => calls.progress.push(p) });
   assert.equal(calls.download.length, 1);
@@ -110,7 +112,7 @@ test('R19: a cached job reports the cached height', async () => {
   assert.deepEqual(calls.progress[0], { phase: 'downloading', height: 1080 });
 });
 
-test('bringAudio from settings is passed to placeClip', async () => {
+test('importAudio from settings is passed to placeClip as bringAudio', async () => {
   const { service, calls } = setup({ bringAudio: true });
   await service.runJob(makeJob(), {});
   assert.equal(calls.placeClip[0][2].bringAudio, true);
@@ -145,7 +147,7 @@ test('importToResolve false: bridge never called, placed is null, history still 
   assert.equal(calls.placeClip.length, 0);
   assert.equal(r.placed, null);
   assert.equal(r.path, FILE);
-  assert.equal(calls.addHistory.length, 1);
+  assert.equal(calls.libraryAdd.length, 1);
 });
 
 test('snapshot with marks null: imports but does not place; NO_MARKS', async () => {
@@ -164,11 +166,11 @@ test('snapshot null: imports but does not place; NO_MARKS', async () => {
   assert.deepEqual(r.placed, { placed: false, reason: 'NO_MARKS' });
 });
 
-test('addHistory is called once with the full entry', async () => {
+test('library.add is called once with the full entry', async () => {
   const { service, calls } = setup();
   await service.runJob(makeJob(), {});
-  assert.equal(calls.addHistory.length, 1);
-  const h = calls.addHistory[0];
+  assert.equal(calls.libraryAdd.length, 1);
+  const h = calls.libraryAdd[0];
   assert.equal(h.videoId, 'abc');
   assert.equal(h.url, 'https://youtu.be/abc');
   assert.equal(h.title, 'My Clip');
@@ -177,22 +179,23 @@ test('addHistory is called once with the full entry', async () => {
   assert.equal(h.height, 1080);
   assert.equal(h.path, FILE);
   assert.equal(h.project, 'Proj');
-  assert.ok(!Number.isNaN(Date.parse(h.at)));
+  assert.ok(!Number.isNaN(Date.parse(h.addedAt)));
+  assert.equal('at' in h, false);
 });
 
-test('history project is null without a snapshot', async () => {
+test('library project is null without a snapshot', async () => {
   const { service, calls } = setup();
   await service.runJob(makeJob({ snapshot: null, importToResolve: false }), {});
-  assert.equal(calls.addHistory[0].project, null);
+  assert.equal(calls.libraryAdd[0].project, null);
 });
 
-test('history is recorded before import, so a failed import still leaves it', async () => {
+test('the library entry is recorded before import, so a failed import still leaves it', async () => {
   const { service, calls } = setup({
     importImpl: async () => { throw new Error('Resolve not reachable'); },
   });
   await assert.rejects(() => service.runJob(makeJob(), {}), /Resolve not reachable/);
-  assert.equal(calls.addHistory.length, 1);
-  assert.equal(calls.addHistory[0].path, FILE);
+  assert.equal(calls.libraryAdd.length, 1);
+  assert.equal(calls.libraryAdd[0].path, FILE);
 });
 
 test('cached job (R2): skips pickFormats and uses the file via findCached with cached.height', async () => {
@@ -203,7 +206,7 @@ test('cached job (R2): skips pickFormats and uses the file via findCached with c
   const r = await service.runJob(makeJob({ info: null, quality: 'best', cached: { path: hist[0].path, height: 720 } }), {});
   assert.equal(calls.download.length, 0);
   assert.equal(r.path, hist[0].path);
-  assert.equal(calls.addHistory[0].height, 720);
+  assert.equal(calls.libraryAdd[0].height, 720);
 });
 
 test('cached job (R2): copies when the file lives in another folder', async () => {
@@ -223,7 +226,7 @@ test('cached job (R2): file gone throws FILE_MISSING and nothing downloads or im
   );
   assert.equal(calls.download.length, 0);
   assert.equal(calls.importFile.length, 0);
-  assert.equal(calls.addHistory.length, 0);
+  assert.equal(calls.libraryAdd.length, 0);
 });
 
 test('quality unavailable surfaces QUALITY_UNAVAILABLE', async () => {
@@ -250,7 +253,7 @@ test('R11: retries only once', async () => {
   });
   await assert.rejects(() => service.runJob(makeJob(), {}), /YouTube refused this download/);
   assert.equal(calls.download.length, 2);
-  assert.equal(calls.addHistory.length, 0);
+  assert.equal(calls.libraryAdd.length, 0);
 });
 
 test('R11: never retries on CANCELLED', async () => {
@@ -330,7 +333,7 @@ test('PROJECT_CHANGED: another project is open, so nothing is imported; the file
   assert.equal(calls.download.length, 1);
   assert.equal(calls.importFile.length, 0);
   assert.equal(calls.placeClip.length, 0);
-  assert.equal(calls.addHistory.length, 1);
+  assert.equal(calls.libraryAdd.length, 1);
   assert.deepEqual(r, { path: FILE, placed: { placed: false, reason: 'PROJECT_CHANGED', projectName: 'Proj' } });
 });
 
@@ -379,7 +382,7 @@ test('a file already at the destination (not in history) is used, never download
   assert.equal(calls.download.length, 0);
   assert.equal(r.path, FILE);
   assert.equal(calls.importFile[0][0], FILE);
-  assert.equal(calls.addHistory[0].path, FILE);
+  assert.equal(calls.libraryAdd[0].path, FILE);
 });
 
 // ---- R11 scope (final review minor #18)
@@ -405,7 +408,7 @@ test('R11: a re-probe that changes the height downloads and records the new heig
   });
   const r = await service.runJob(makeJob({ quality: 'best' }), { onProgress: (p) => calls.progress.push(p) });
   assert.equal(r.path, path.join(DEST, 'My Clip [abc] 720p.mp4'));
-  assert.equal(calls.addHistory[0].height, 720);
+  assert.equal(calls.libraryAdd[0].height, 720);
   assert.deepEqual(calls.progress.filter((p) => 'height' in p).map((p) => p.height), [1440, 720]);
 });
 

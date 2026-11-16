@@ -3,17 +3,21 @@
 const fs = require('fs');
 const path = require('path');
 
-const HISTORY_LIMIT = 200;
-
 function DEFAULTS(documentsDir) {
   return {
     quality: 1080,
     globalRoot: path.join(documentsDir, 'Editing Suite', 'Downloads'),
     projectFolders: {},
-    bringAudio: false,
     binName: 'YouTube B-Roll',
     watchClipboard: true,
+    // v1 download history: only read once, to seed the library (see library.migrateHistory).
     history: [],
+    importAudio: false,
+    scaling: 'fill',
+    clipColor: { enabled: true, color: 'Orange' },
+    creditMarker: { enabled: true, color: 'Blue' },
+    sceneDetection: { enabled: true, sensitivity: 'medium' },
+    defaultTags: [],
   };
 }
 
@@ -32,9 +36,12 @@ function createSettings(dir, defaults) {
 
   function normalize(obj) {
     const s = Object.assign(clone(defaults), obj);
+    // v1 stored this as bringAudio; an explicit importAudio wins.
+    if (typeof obj.bringAudio === 'boolean' && !('importAudio' in obj)) s.importAudio = obj.bringAudio;
+    delete s.bringAudio;
     if (!isPlainObject(s.projectFolders)) s.projectFolders = {};
     if (!Array.isArray(s.history)) s.history = [];
-    s.history = s.history.slice(0, HISTORY_LIMIT);
+    if (!Array.isArray(s.defaultTags)) s.defaultTags = [];
     return s;
   }
 
@@ -77,15 +84,6 @@ function createSettings(dir, defaults) {
       if (folder == null) delete folders[project];
       else folders[project] = folder;
       state = normalize(Object.assign({}, state, { projectFolders: folders }));
-      save();
-      return clone(state);
-    },
-    addHistory(entry) {
-      // A re-import of the same file moves to the top instead of duplicating.
-      const same = (h) => h && h.videoId === entry.videoId && h.height === entry.height
-        && String(h.path).toLowerCase() === String(entry.path).toLowerCase();
-      const rest = state.history.filter((h) => !same(h));
-      state = normalize(Object.assign({}, state, { history: [clone(entry)].concat(rest) }));
       save();
       return clone(state);
     },

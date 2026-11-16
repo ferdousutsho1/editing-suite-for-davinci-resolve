@@ -37,12 +37,48 @@ test('DEFAULTS: shape', () => {
     quality: 1080,
     globalRoot: path.join('C:\\Docs', 'Editing Suite', 'Downloads'),
     projectFolders: {},
-    bringAudio: false,
     binName: 'YouTube B-Roll',
     watchClipboard: true,
     history: [],
+    importAudio: false,
+    scaling: 'fill',
+    clipColor: { enabled: true, color: 'Orange' },
+    creditMarker: { enabled: true, color: 'Blue' },
+    sceneDetection: { enabled: true, sensitivity: 'medium' },
+    defaultTags: [],
   });
 });
+
+test('a stored bringAudio migrates to importAudio and is removed', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ bringAudio: true, quality: 720 }));
+  const got = createSettings(dir, defaults).get();
+  assert.equal(got.importAudio, true);
+  assert.equal('bringAudio' in got, false);
+  assert.equal(got.quality, 720);
+  // an explicit importAudio wins over a stale bringAudio
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ bringAudio: true, importAudio: false }));
+  const got2 = createSettings(dir, defaults).get();
+  assert.equal(got2.importAudio, false);
+  assert.equal('bringAudio' in got2, false);
+  // a stored false migrates too
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ bringAudio: false }));
+  assert.equal(createSettings(dir, defaults).get().importAudio, false);
+}));
+
+test('new defaults are present when loading an old settings file', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ quality: 720 }));
+  const got = createSettings(dir, defaults).get();
+  assert.equal(got.scaling, 'fill');
+  assert.deepEqual(got.clipColor, { enabled: true, color: 'Orange' });
+  assert.deepEqual(got.defaultTags, []);
+}));
+
+test('addHistory is gone; history stays readable for the one-time migration', () => withDir((dir) => {
+  const s = createSettings(dir, defaults);
+  assert.equal(s.addHistory, undefined);
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ history: [entry(1), entry(2)] }));
+  assert.equal(createSettings(dir, defaults).get().history.length, 2);
+}));
 
 test('fresh dir returns defaults', () => withDir((dir) => {
   const s = createSettings(dir, defaults);
@@ -83,32 +119,4 @@ test('setProjectFolder sets and clears', () => withDir((dir) => {
   assert.deepEqual(createSettings(dir, defaults).get().projectFolders, { P1: 'D:\\p1' });
   s.setProjectFolder('P1', null);
   assert.deepEqual(createSettings(dir, defaults).get().projectFolders, {});
-}));
-
-test('history keeps newest 200, newest first', () => withDir((dir) => {
-  const s = createSettings(dir, defaults);
-  for (let i = 0; i < 205; i++) s.addHistory(entry(i));
-  const h = createSettings(dir, defaults).get().history;
-  assert.equal(h.length, 200);
-  assert.equal(h[0].videoId, 'v204');
-  assert.equal(h[199].videoId, 'v5');
-}));
-
-test('addHistory moves a re-imported item to the top instead of duplicating it', () => withDir((dir) => {
-  const s = createSettings(dir, defaults);
-  const a = Object.assign(entry(1), { height: 1080, path: 'D:\Media\a.mp4' });
-  const b = Object.assign(entry(2), { height: 1080, path: 'D:\Media\b.mp4' });
-  s.addHistory(a);
-  s.addHistory(b);
-  // Same videoId, height and path (case-insensitive): replaces the old entry.
-  s.addHistory(Object.assign({}, a, { path: 'd:\media\A.MP4', at: 'later' }));
-  const h = createSettings(dir, defaults).get().history;
-  assert.equal(h.length, 2);
-  assert.equal(h[0].videoId, 'v1');
-  assert.equal(h[0].at, 'later');
-  assert.equal(h[1].videoId, 'v2');
-  // A different height or path is a different item.
-  s.addHistory(Object.assign({}, a, { height: 720 }));
-  s.addHistory(Object.assign({}, a, { path: 'D:\Other\a.mp4' }));
-  assert.equal(s.get().history.length, 4);
 }));

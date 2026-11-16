@@ -8,6 +8,7 @@ const WorkflowIntegration = require('./WorkflowIntegration.node');
 const { createBridge } = require('./core/resolve-bridge');
 const { createResolveConnection } = require('./core/resolve-connection');
 const { createSettings, DEFAULTS } = require('./core/settings');
+const { createLibrary } = require('./core/library');
 const { locateTools, installYtDlp, updateYtDlp, detectEncoder } = require('./core/tools');
 const ytdlp = require('./apps/clip-grabber/ytdlp');
 const { createQueue } = require('./apps/clip-grabber/queue');
@@ -123,6 +124,8 @@ app.whenReady().then(async () => {
     allowedPermission(permission, (details && details.requestingUrl) || requestingOrigin));
 
   const settings = createSettings(path.join(app.getPath('appData'), 'EditingSuite'), DEFAULTS(app.getPath('documents')));
+  const library = createLibrary(path.join(app.getPath('appData'), 'EditingSuite'));
+  library.migrateHistory(settings.get().history); // one-time: v1 history -> library
   try {
     await refreshTools();
   } catch (err) {
@@ -131,6 +134,7 @@ app.whenReady().then(async () => {
 
   const service = createGrabberService({
     settings,
+    library,
     bridge,
     ytdlp,
     fs: { existsSync: fs.existsSync, mkdirSync: fs.mkdirSync, copyFile: fs.promises.copyFile },
@@ -143,6 +147,7 @@ app.whenReady().then(async () => {
   registerClipGrabberIpc(ipcMain, {
     bridge,
     settings,
+    library,
     queue,
     ytdlp,
     installYtDlp,

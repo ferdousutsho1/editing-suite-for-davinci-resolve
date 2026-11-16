@@ -30,7 +30,7 @@ function pick(info, quality) {
 }
 
 // One job end to end: choose formats -> cache check -> download/copy ->
-// import into Resolve -> place on the timeline. History is recorded as soon as
+// import into Resolve -> place on the timeline. The library entry is recorded as soon as
 // the file is in place, so a failed import still leaves a re-importable item.
 //
 // deps.fs needs existsSync, mkdirSync and a promise-returning copyFile
@@ -38,7 +38,9 @@ function pick(info, quality) {
 // returning one; it is only awaited when a transcode is needed.
 // deps.probe(url, {signal}) -> fresh yt-dlp info, bypassing any cache; used
 // once when a download says the chosen format is no longer available.
-function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, probe }) {
+// deps.library is the cross-project library store (core/library.js): every
+// finished download is recorded in it, and the cache lookup reads it.
+function createGrabberService({ settings, library, bridge, ytdlp, fs, tools, encoder, probe }) {
   function throwIfAborted(signal) {
     if (signal && signal.aborted) throw new Error('CANCELLED');
   }
@@ -63,7 +65,7 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, pro
       height = formats.height;
     }
     const plan = findCached(
-      state.history,
+      library.list(),
       { videoId: job.videoId, height, destDir: job.destDir },
       fs.existsSync,
     );
@@ -123,8 +125,8 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, pro
       }
     }
 
-    // 3. History first, so a failed import can be retried from history.
-    settings.addHistory({
+    // 3. Library first, so a failed import can be retried from the library.
+    library.add({
       videoId: job.videoId,
       url: job.url,
       title: job.title,
@@ -133,7 +135,7 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, pro
       height,
       path: filePath,
       project: (job.snapshot && job.snapshot.projectName) ?? null,
-      at: new Date().toISOString(),
+      addedAt: new Date().toISOString(),
     });
 
     // 4. Import and place. If the user opened another project during the
@@ -156,7 +158,7 @@ function createGrabberService({ settings, bridge, ytdlp, fs, tools, encoder, pro
       if (job.snapshot && job.snapshot.marks) {
         throwIfAborted(signal);
         placed = await bridge.placeClip(item, job.snapshot, {
-          bringAudio: state.bringAudio,
+          bringAudio: state.importAudio,
           offsetSec: job.offsetSec,
         });
       } else {
