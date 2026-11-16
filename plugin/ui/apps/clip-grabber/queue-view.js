@@ -1,7 +1,10 @@
 'use strict';
 
 // Clip Grabber queue rows and the Recent strip.
-// createQueueView(suite, store, {offsetFor(videoId)}) -> {queueEl, recentEl, render, dispose}
+// createQueueView(suite, store) -> {queueEl, recentEl, render, dispose}
+// v2 (Task 7): downloads only save to the library, so the v1 placement chips
+// ("Place on", "Import into") and Recent's "import again" are gone; the player
+// (Task 9) and the library rail (Task 11) take them over.
 (function () {
   var Shell = globalThis.Shell;
   var F = globalThis.ClipGrabberFormat;
@@ -20,14 +23,14 @@
     return img;
   }
 
-  function createQueueView(suite, store, opts) {
+  function createQueueView(suite, store) {
     var jobs = [];
     var rows = new Map(); // id -> row parts
     var prevStatus = new Map();
     var finishedAt = new Map();
     var progress = F.createProgressTracker();
     var inflight = F.createInFlight(CLICK_HOLD_MS);
-    var placedAgain = new Set(); // job ids whose "Place on" chip already queued a job
+    var requeued = new Set(); // job ids whose "Download again" already queued a job
     var primed = false; // no toasts for jobs already finished when we mounted
 
     var list = h('div', { class: 'queue-list' });
@@ -38,7 +41,7 @@
     var recentEl = h('section', { class: 'recent', 'aria-labelledby': 'cg-recent-h', hidden: true },
       h('div', { class: 'section-head' },
         h('h3', { id: 'cg-recent-h', class: 'section-label', text: 'Recent' }),
-        h('span', { class: 'section-hint', text: 'Click to import again — no re-download. Right-click to show the file.' })),
+        h('span', { class: 'section-hint', text: 'Click to show the file.' })),
       grid);
 
     // ---- Actions --------------------------------------------------------
@@ -50,84 +53,16 @@
       else { el.removeAttribute('aria-busy'); el.removeAttribute('aria-disabled'); }
     }
 
-    // Runs placeAgain at most once at a time per key. Resolves true when a job was queued.
-    function placeAgain(key, el, args, label, timelineName) {
-      var p = inflight.run(key, function () {
-        setBusy(el, true);
-        return suite.grabber.placeAgain(args);
-      });
-      if (!p) return Promise.resolve(false);
-      return p.then(function () { return true; }, function (err) {
-        var m = Shell.errorText(err);
-        if (m === 'SWITCH_TIMELINE') {
-          Shell.toast('Switch to ' + (timelineName || 'that timeline') + ' first, then click again', { kind: 'warn' });
-        } else {
-          Shell.toast("Couldn't " + label + ': ' + m, { kind: 'error' });
-        }
-        return false;
-      }).then(function (ok) {
-        setTimeout(function () { if (!inflight.busy(key)) setBusy(el, false); }, CLICK_HOLD_MS + 20);
-        return ok;
-      });
-    }
-
-    // TIMELINE_CHANGED: place on the timeline the job was meant for, once the
-    // user is back on it (the main process checks expectTimelineId). Once that
-    // queued a job, the chip stays done so it cannot place the clip twice.
-    function placeJobAgain(job, el) {
-      if (placedAgain.has(job.id)) return;
-      placeAgain('job:' + job.id, el, {
-        videoId: job.videoId,
-        height: job.height,
-        offsetSec: job.offsetSec || 0,
-        expectTimelineId: job.timelineId || undefined,
-      }, 'place the clip', job.timelineName).then(function (ok) {
-        if (!ok) return;
-        placedAgain.add(job.id);
-        var r = rows.get(job.id);
-        if (r) { r.chipKey = null; render(); }
-      });
-    }
-
-    // PROJECT_CHANGED: the file is saved but was not imported. Import it (from
-    // history) once the project it was meant for is open again.
-    function projectOpen(name) {
-      var ctx = store.state.ctx;
-      return !!(ctx && ctx.connected && name != null && ctx.projectName === name);
-    }
-    function importJobInto(job, el, projectName) {
-      if (placedAgain.has(job.id)) return;
-      if (!projectOpen(projectName)) {
-        Shell.toast('Open ' + (projectName || 'that project') + ' first', { kind: 'warn' });
-        return;
-      }
-      placeAgain('job:' + job.id, el, {
-        videoId: job.videoId,
-        height: job.height,
-        offsetSec: job.offsetSec || 0,
-      }, 'import the clip').then(function (ok) {
-        if (!ok) return;
-        placedAgain.add(job.id);
-        var r = rows.get(job.id);
-        if (r) { r.chipKey = null; render(); }
-      });
-    }
-
-    // FILE_MISSING: the history file is gone; download the same video again.
+    // FILE_MISSING: the file is gone; download the same video again at the same height.
     function downloadJobAgain(job, el) {
-      if (placedAgain.has(job.id) || !job.url) return;
+      if (requeued.has(job.id) || !job.url || !job.height) return;
       var p = inflight.run('dl:' + job.id, function () {
         setBusy(el, true);
-        return suite.grabber.enqueue({
-          url: job.url,
-          quality: F.requeueQuality(job.height),
-          offsetSec: job.offsetSec || 0,
-          importToResolve: true,
-        });
+        return suite.grabber.download({ url: job.url, height: job.height });
       });
       if (!p) return;
       p.then(function () {
-        placedAgain.add(job.id);
+        requeued.add(job.id);
         var r = rows.get(job.id);
         if (r) { r.chipKey = null; render(); }
       }, function (err) {
@@ -135,14 +70,6 @@
       }).then(function () {
         setTimeout(function () { if (!inflight.busy('dl:' + job.id)) setBusy(el, false); }, CLICK_HOLD_MS + 20);
       });
-    }
-
-    function syncImportButton(btn, projectName) {
-      var open = projectOpen(projectName);
-      btn.setAttribute('aria-disabled', open ? 'false' : 'true');
-      btn.classList.toggle('is-waiting', !open);
-      btn.title = open ? 'Import the saved file into ' + projectName
-        : 'Open ' + (projectName || 'that project') + ' in Resolve first';
     }
 
     function reveal(filePath) {
@@ -235,34 +162,23 @@
       if (FINISHED[job.status]) r.cancel.disabled = false;
 
       var chip = F.resultChip(job, pass);
-      if (chip.action && placedAgain.has(job.id)) {
-        chip = { kind: 'neutral', text: 'Sent to the queue',
-          tooltip: chip.action === 'placeAgain' ? 'A new row places this clip again' : 'A new row handles this clip' };
+      // Only "Download again" is still an action; v1 placement chips are never shown.
+      if (chip.action && chip.action !== 'downloadAgain') chip = { kind: 'neutral', text: 'Saved' };
+      if (chip.action && requeued.has(job.id)) {
+        chip = { kind: 'neutral', text: 'Sent to the queue', tooltip: 'A new row downloads this clip again' };
       }
       var key = chip.kind + '|' + chip.text + '|' + (chip.tooltip || '');
       if (key !== r.chipKey) {
         r.chipKey = key;
         Shell.clear(r.chipSlot);
-        r.importBtn = null;
-        if (chip.action === 'placeAgain') {
-          var b = h('button', { class: 'chip chip--action', type: 'button', text: chip.text, title: chip.tooltip });
-          b.addEventListener('click', function () { placeJobAgain(job, b); });
-          r.chipSlot.appendChild(b);
-        } else if (chip.action === 'downloadAgain') {
+        if (chip.action === 'downloadAgain') {
           var d = h('button', { class: 'chip chip--action', type: 'button', text: chip.text, title: chip.tooltip });
           d.addEventListener('click', function () { downloadJobAgain(job, d); });
           r.chipSlot.appendChild(d);
-        } else if (chip.action === 'importInto') {
-          var imp = h('button', { class: 'chip chip--action', type: 'button', text: chip.actionText });
-          imp.addEventListener('click', function () { importJobInto(job, imp, chip.projectName); });
-          r.importBtn = { el: imp, projectName: chip.projectName };
-          r.chipSlot.appendChild(h('span', { class: 'chip chip--' + chip.kind, text: chip.text, title: chip.tooltip || null }));
-          r.chipSlot.appendChild(imp);
         } else {
           r.chipSlot.appendChild(h('span', { class: 'chip chip--' + chip.kind, text: chip.text, title: chip.tooltip || null }));
         }
       }
-      if (r.importBtn) syncImportButton(r.importBtn.el, r.importBtn.projectName);
     }
 
     // Active and queued jobs first, in queue order; then finished, newest first.
@@ -304,43 +220,10 @@
       }
       if (job.status !== 'done') return;
       var result = job.result || {};
-      var placed = result.placed;
-      if (!placed) {
-        Shell.toast('Saved “' + title + '”', {
-          kind: 'success',
-          action: result.path ? { label: 'Show file', onClick: function () { reveal(result.path); } } : null,
-        });
-        return;
-      }
-      if (placed.placed) {
-        var tl = F.trackLabel(placed.trackIndex);
-        Shell.toast('Placed on ' + (tl || 'the timeline') + (placed.timelineName ? ' in ' + placed.timelineName : ''), { kind: 'success' });
-        if (placed.shortBySec > 0) {
-          Shell.toast('Clip ran out ' + Number(placed.shortBySec).toFixed(1) + 's early', { kind: 'warn' });
-        }
-        return;
-      }
-      var chip = F.resultChip(job);
-      if (placed.reason === 'PROJECT_CHANGED') {
-        Shell.toast('Saved “' + title + '” — open ' + (placed.projectName || 'its project') + ' to import it', {
-          kind: 'warn',
-          action: { label: chip.actionText, onClick: function () {
-            var r = rows.get(job.id);
-            importJobInto(job, r && r.importBtn ? r.importBtn.el : null, placed.projectName);
-          } },
-        });
-        return;
-      }
-      if (placed.reason === 'TIMELINE_CHANGED') {
-        Shell.toast('The timeline changed during the download — the clip is in the Media Pool.', {
-          kind: 'warn',
-          action: { label: chip.text, onClick: function () { placeJobAgain(job, rows.get(job.id) && rows.get(job.id).chipSlot.firstChild); } },
-        });
-      } else if (placed.reason === 'NO_MARKS') {
-        Shell.toast('No In/Out marks — added “' + title + '” to the Media Pool', { kind: 'info' });
-      } else {
-        Shell.toast('Added to the Media Pool. ' + (chip.tooltip || ''), { kind: placed.reason === 'OFFSET_PAST_END' ? 'warn' : 'info' });
-      }
+      Shell.toast('Saved “' + title + '” to your library', {
+        kind: 'success',
+        action: result.path ? { label: 'Show file', onClick: function () { reveal(result.path); } } : null,
+      });
     }
 
     function onJobs(next) {
@@ -374,16 +257,15 @@
         var tile = h('button', {
           class: 'recent-tile',
           type: 'button',
-          title: (e.title || '') + '\nClick to import again · right-click to show the file',
+          title: (e.title || '') + '\nClick to show the file',
         },
         h('div', { class: 'recent-thumb', 'aria-hidden': 'true' },
           thumbImg(e.thumbnail),
           e.height ? h('span', { class: 'recent-badge', text: e.height + 'p' }) : null),
         h('span', { class: 'recent-title', text: e.title || 'Untitled video' }));
-        tile.setAttribute('aria-label', 'Import again: ' + (e.title || 'video') + (e.height ? ', ' + e.height + 'p' : ''));
+        tile.setAttribute('aria-label', 'Show file: ' + (e.title || 'video') + (e.height ? ', ' + e.height + 'p' : ''));
         tile.addEventListener('click', function () {
-          placeAgain('tile:' + e.videoId + ':' + e.height, tile,
-            { videoId: e.videoId, height: e.height, offsetSec: opts.offsetFor(e.videoId) }, 'import it again');
+          if (e.path) reveal(e.path);
         });
         tile.addEventListener('contextmenu', function (ev) {
           ev.preventDefault();
@@ -397,8 +279,6 @@
     var unsubJobs = suite.grabber.onJobs(onJobs);
     var unsubStore = store.subscribe(function (state, patch) {
       if ('settings' in patch) renderRecent();
-      // "Import into <project>" is only live while that project is open.
-      if ('ctx' in patch) rows.forEach(function (r) { if (r.importBtn) syncImportButton(r.importBtn.el, r.importBtn.projectName); });
     });
     suite.grabber.list().then(function (j) { if (!primed) onJobs(j); }, function (err) { console.error(err); });
     var tick = setInterval(render, TICK_MS);

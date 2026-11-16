@@ -59,19 +59,14 @@
     var statusDot = h('span', { class: 'status-dot', 'aria-hidden': 'true' });
     var statusText = h('span', { class: 'status-text' });
     var statusLine = h('div', { class: 'status', role: 'status', 'aria-live': 'polite' }, statusDot, statusText);
-    var btnDownload = h('button', { class: 'btn', type: 'button', text: 'Download', disabled: true,
-      title: 'Save the file only' });
-    var btnImport = h('button', { class: 'btn btn--primary', type: 'button', disabled: true },
-      Shell.icon('download', 15, 2.2), h('span', { text: 'Download & Import' }));
-    var actionRow = h('div', { class: 'action-row' }, statusLine, h('div', { class: 'action-btns' }, btnDownload, btnImport));
+    // v2: downloads go to the library only; importing and placing happen from the
+    // player (Task 9), so the v1 "Download & Import" button is gone.
+    var btnDownload = h('button', { class: 'btn btn--primary', type: 'button', disabled: true,
+      title: 'Save the file to your library' },
+      Shell.icon('download', 15, 2.2), h('span', { text: 'Download' }));
+    var actionRow = h('div', { class: 'action-row' }, statusLine, h('div', { class: 'action-btns' }, btnDownload));
 
-    var queueView = CG.createQueueView(suite, store, {
-      offsetFor: function (videoId) {
-        if (!current || (current.normalized.videoId || current.meta.id) !== videoId) return 0;
-        var o = readOffset();
-        return typeof o === 'number' ? o : 0;
-      },
-    });
+    var queueView = CG.createQueueView(suite, store);
     disposers.push(queueView.dispose);
 
     root.appendChild(h('div', { class: 'cg' }, header, urlRow, card, actionRow, queueView.queueEl, queueView.recentEl));
@@ -190,7 +185,7 @@
         value: res.normalized.startSec != null ? F.clock(res.normalized.startSec) : '',
       });
       startInput.addEventListener('input', updateButtons);
-      startInput.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !btnImport.disabled) grab(true); });
+      startInput.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !btnDownload.disabled) grab(); });
       startError = h('span', { id: 'cg-start-err', class: 'field-error', 'aria-live': 'polite' });
 
       destText = h('span', { class: 'dest-path' });
@@ -281,7 +276,6 @@
       }
       var ok = !!current && card.classList.contains('card--ready') && selected != null && !bad && !inflight.busy('grab');
       btnDownload.disabled = !ok;
-      btnImport.disabled = !ok;
     }
 
     // ---- Save to ----------------------------------------------------------
@@ -504,13 +498,26 @@
     disposers.push(function () { window.removeEventListener('focus', onFocus); });
 
     // ---- Download -------------------------------------------------------
-    function grab(importToResolve) {
+    // The v1 quality key as a download height: 'best' is the tallest real quality.
+    // TODO(v2 Task 10): the quality list will hand out heights directly.
+    function heightFor(res, key) {
+      if (key !== 'best') return Number(key);
+      var q = (res.qualities || [])[0];
+      if (q) return q.height;
+      var nums = res.options.filter(function (o) { return o.available && typeof o.key === 'number'; })
+        .map(function (o) { return o.key; });
+      return nums.length ? Math.max.apply(null, nums) : null;
+    }
+
+    function grab() {
       var offset = readOffset();
       if (!current || selected == null || typeof offset !== 'number') return;
       var res = current;
       var opt = res.options.find(function (o) { return o.key === selected; });
+      var height = heightFor(res, selected);
+      if (height == null) return;
       var p = inflight.run('grab', function () {
-        return suite.grabber.enqueue({ url: res.normalized.url, quality: selected, offsetSec: offset, importToResolve: importToResolve });
+        return suite.grabber.download({ url: res.normalized.url, height: height });
       });
       if (!p) return;
       updateButtons();
@@ -525,8 +532,7 @@
       setTimeout(updateButtons, CLICK_HOLD_MS + 20);
       p.then(updateButtons, updateButtons);
     }
-    btnDownload.addEventListener('click', function () { grab(false); });
-    btnImport.addEventListener('click', function () { grab(true); });
+    btnDownload.addEventListener('click', function () { grab(); });
 
     // ---- Start ----------------------------------------------------------
     setCard('empty');
