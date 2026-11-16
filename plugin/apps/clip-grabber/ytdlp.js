@@ -244,6 +244,7 @@ async function download(
 
 module.exports = {
   PROGRESS_TEMPLATE,
+  commonArgs,
   buildProbeArgs,
   buildDownloadArgs,
   buildTranscodeArgs,
