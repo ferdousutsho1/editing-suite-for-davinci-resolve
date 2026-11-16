@@ -23,7 +23,7 @@ function killTree(child) {
   }
 }
 
-function run(cmd, args = [], { signal, onLine, cwd } = {}) {
+function run(cmd, args = [], { signal, onLine, cwd, onSpawn } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
       reject(new Error('CANCELLED'));
@@ -36,6 +36,11 @@ function run(cmd, args = [], { signal, onLine, cwd } = {}) {
     } catch (err) {
       reject(err);
       return;
+    }
+
+    // Let the caller adjust the live child (e.g. lower its priority); never let it break the run.
+    if (onSpawn) {
+      try { onSpawn(child); } catch { /* ignore consumer errors */ }
     }
 
     let stdout = '';

@@ -88,3 +88,23 @@ test('onLine is not called after cancel', async () => {
   await assert.rejects(pending, /CANCELLED/);
   assert.equal(afterAbort, 0);
 });
+
+test('onSpawn receives the child process right after spawn', async () => {
+  let seen = null;
+  const r = await run(process.execPath, ['-e', 'process.exit(0)'], {
+    onSpawn: (child) => {
+      seen = child;
+    },
+  });
+  assert.equal(r.code, 0);
+  assert.ok(seen && typeof seen.pid === 'number');
+});
+
+test('a throwing onSpawn does not break the run', async () => {
+  const r = await run(process.execPath, ['-e', 'process.exit(0)'], {
+    onSpawn: () => {
+      throw new Error('boom');
+    },
+  });
+  assert.equal(r.code, 0);
+});

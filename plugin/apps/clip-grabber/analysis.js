@@ -1,0 +1,258 @@
+'use strict';
+
+// Background analysis of a downloaded clip: a thumbnail filmstrip, shot-change times and an
+// on-demand preview proxy, all built with ffmpeg beside the clip. Main process only.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { EventEmitter } = require('events');
+const proc = require('../../core/proc');
+
+const SENSITIVITY = { low: 0.45, medium: 0.35, high: 0.25 };
+const FRAME_WIDTH = 160;
+const FILMSTRIP_FILE = 'filmstrip.jpg';
+const SCENES_FILE = 'scenes.json';
+const PROXY_FILE = 'proxy.mp4';
+const PROXY_PART = 'proxy.part.mp4';
+
+function filmstripCount(durationSec) {
+  const n = Math.round((Number(durationSec) || 0) / 2);
+  return Math.min(120, Math.max(20, n));
+}
+
+function buildFilmstripArgs(input, output, { durationSec, count }) {
+  const fps = Number((count / durationSec).toPrecision(6));
+  return [
+    '-hide_banner', '-nostdin',
+    '-i', input,
+    '-vf', `fps=${fps},scale=${FRAME_WIDTH}:-2,tile=${count}x1`,
+    '-frames:v', '1', '-q:v', '4', '-y',
+    output,
+  ];
+}
+
+function buildSceneArgs(input, threshold) {
+  return [
+    '-hide_banner', '-nostdin',
+    '-i', input,
+    '-vf', `select='gt(scene,${threshold})',showinfo`,
+    '-an', '-f', 'null', '-',
+  ];
+}
+
+// showinfo reports on stderr; one `pts_time:` per selected frame.
+function parseSceneTimes(stderr, { minGapSec = 0.5 } = {}) {
+  const times = [];
+  const re = /pts_time:\s*(-?\d+(?:\.\d+)?)/g;
+  let m;
+  while ((m = re.exec(String(stderr || ''))) !== null) {
+    const t = Number(m[1]);
+    if (Number.isFinite(t) && t >= 0) times.push(t);
+  }
+  times.sort((a, b) => a - b);
+  const out = [];
+  for (const t of times) {
+    const rounded = Math.round(t * 1000) / 1000;
+    const last = out[out.length - 1];
+    // Strictly after the last kept cut (de-dupe), and at least minGapSec away from it.
+    if (out.length === 0 || (rounded > last && rounded - last >= minGapSec - 1e-9)) out.push(rounded);
+  }
+  return out;
+}
+
+function buildProxyArgs(input, output) {
+  return [
+    '-hide_banner', '-nostdin',
+    '-i', input,
+    '-vf', 'scale=-2:540',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+    '-c:a', 'aac', '-b:a', '128k',
+    '-movflags', '+faststart', '-y',
+    output,
+  ];
+}
+
+function cacheDirFor(entry) {
+  return path.join(path.dirname(entry.path), '.editingsuite-cache', `${entry.videoId}-${entry.height}`);
+}
+
+function parseProbeDuration(stderr) {
+  const m = /Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(String(stderr || ''));
+  if (!m) return null;
+  const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+  return sec > 0 ? sec : null;
+}
+
+function createAnalyzer({
+  run = proc.run,
+  getFfmpeg,
+  settings,
+  exists = fs.existsSync,
+  mkdir = (dir) => fs.mkdirSync(dir, { recursive: true }),
+  writeFile = fs.writeFileSync,
+  readFile = (file) => fs.readFileSync(file, 'utf8'),
+  rename = fs.renameSync,
+  lowPriority = true,
+} = {}) {
+  const emitter = new EventEmitter();
+  // id -> {status: 'queued'|'running'|'ready'|'failed', ...result}
+  const states = new Map();
+  const proxies = new Map(); // id -> Promise<string>
+  const jobs = [];
+  let pumping = false;
+
+  const onSpawn = lowPriority
+    ? (child) => {
+        try {
+          os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+        } catch { /* the process may already have exited */ }
+      }
+    : undefined;
+
+  function runFfmpeg(ffmpeg, args) {
+    return run(ffmpeg, args, onSpawn ? { onSpawn } : {});
+  }
+
+  async function ffmpegPath() {
+    const p = await getFfmpeg();
+    if (!p) throw new Error('ffmpeg not found');
+    return p;
+  }
+
+  function readCache(entry) {
+    const dir = cacheDirFor(entry);
+    const filmstrip = path.join(dir, FILMSTRIP_FILE);
+    const scenesFile = path.join(dir, SCENES_FILE);
+    try {
+      if (!exists(filmstrip) || !exists(scenesFile)) return null;
+      const j = JSON.parse(readFile(scenesFile));
+      if (!j || !Array.isArray(j.scenes) || !Number.isFinite(j.frames)) return null;
+      return { status: 'ready', filmstrip, frames: j.frames, scenes: j.scenes };
+    } catch {
+      return null;
+    }
+  }
+
+  function view(s) {
+    return Object.assign({}, s, s.scenes ? { scenes: s.scenes.slice() } : {});
+  }
+
+  async function probeDuration(ffmpeg, entry) {
+    const r = await run(ffmpeg, ['-hide_banner', '-i', entry.path], onSpawn ? { onSpawn } : {});
+    return parseProbeDuration(r && r.stderr);
+  }
+
+  async function analyze(entry) {
+    const ffmpeg = await ffmpegPath();
+    const dir = cacheDirFor(entry);
+    mkdir(dir);
+
+    let durationSec = Number(entry.duration);
+    if (!(durationSec > 0)) durationSec = await probeDuration(ffmpeg, entry);
+    if (!(durationSec > 0)) throw new Error('could not determine clip duration');
+
+    const count = filmstripCount(durationSec);
+    const filmstrip = path.join(dir, FILMSTRIP_FILE);
+    await runFfmpeg(ffmpeg, buildFilmstripArgs(entry.path, filmstrip, { durationSec, count }));
+    if (!exists(filmstrip)) throw new Error('filmstrip was not produced');
+
+    let scenes = [];
+    const cfg = (settings && settings.get && settings.get().sceneDetection) || {};
+    if (cfg.enabled !== false) {
+      const threshold = SENSITIVITY[cfg.sensitivity] || SENSITIVITY.medium;
+      const r = await runFfmpeg(ffmpeg, buildSceneArgs(entry.path, threshold));
+      scenes = parseSceneTimes(r && r.stderr);
+    }
+
+    // scenes.json is written last: its presence marks a complete analysis.
+    writeFile(path.join(dir, SCENES_FILE), JSON.stringify({ scenes, frames: count, durationSec }));
+    return { status: 'ready', filmstrip, frames: count, scenes };
+  }
+
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (jobs.length) await jobs.shift()();
+    } finally {
+      pumping = false;
+    }
+  }
+
+  function schedule(job) {
+    jobs.push(job);
+    pump();
+  }
+
+  function finish(entry, state) {
+    states.set(entry.id, state);
+    emitter.emit('ready', entry.id, view(state));
+  }
+
+  emitter.enqueue = (entry) => {
+    if (!entry || states.has(entry.id)) return;
+    const cached = readCache(entry);
+    if (cached) {
+      states.set(entry.id, cached);
+      // Deferred so a listener attached right after enqueue still hears it.
+      process.nextTick(() => emitter.emit('ready', entry.id, view(cached)));
+      return;
+    }
+    states.set(entry.id, { status: 'queued' });
+    schedule(async () => {
+      states.set(entry.id, { status: 'running' });
+      let state;
+      try {
+        state = await analyze(entry);
+      } catch (err) {
+        state = { status: 'failed', error: err && err.message ? err.message : String(err) };
+      }
+      finish(entry, state);
+    });
+  };
+
+  emitter.status = (entry) => {
+    const known = states.get(entry.id);
+    if (known) return view(known);
+    const cached = readCache(entry);
+    if (cached) {
+      states.set(entry.id, cached);
+      return view(cached);
+    }
+    return { status: 'none' };
+  };
+
+  emitter.proxy = (entry) => {
+    const dir = cacheDirFor(entry);
+    const out = path.join(dir, PROXY_FILE);
+    if (exists(out)) return Promise.resolve(out);
+    if (proxies.has(entry.id)) return proxies.get(entry.id);
+    const p = new Promise((resolve, reject) => {
+      schedule(async () => {
+        try {
+          if (exists(out)) { resolve(out); return; }
+          const ffmpeg = await ffmpegPath();
+          mkdir(dir);
+          const part = path.join(dir, PROXY_PART);
+          await runFfmpeg(ffmpeg, buildProxyArgs(entry.path, part));
+          rename(part, out);
+          resolve(out);
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    proxies.set(entry.id, p);
+    // A failed build may be retried; a finished one is found on disk next time.
+    p.then(() => proxies.delete(entry.id), () => proxies.delete(entry.id));
+    return p;
+  };
+
+  return emitter;
+}
+
+module.exports = {
+  SENSITIVITY, filmstripCount, buildFilmstripArgs, buildSceneArgs, parseSceneTimes,
+  buildProxyArgs, cacheDirFor, parseProbeDuration, createAnalyzer,
+};

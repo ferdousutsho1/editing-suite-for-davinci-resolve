@@ -1,0 +1,277 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const analysis = require('../plugin/apps/clip-grabber/analysis');
+
+const {
+  SENSITIVITY, filmstripCount, buildFilmstripArgs, buildSceneArgs, parseSceneTimes,
+  buildProxyArgs, cacheDirFor, createAnalyzer,
+} = analysis;
+
+function tmpRoot() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-test-'));
+}
+
+function makeEntry(root, extra = {}) {
+  return Object.assign(
+    { id: 'e1', videoId: 'abc', height: 1080, path: path.join(root, 'clip.mp4'), duration: 10 },
+    extra,
+  );
+}
+
+const SHOWINFO = [
+  '[Parsed_showinfo_1 @ 0000] n:   0 pts:  30 pts_time:1.2      duration: 1',
+  '[Parsed_showinfo_1 @ 0000] n:   1 pts:  45 pts_time:1.5      duration: 1',
+  '[Parsed_showinfo_1 @ 0000] n:   2 pts: 120 pts_time:4.0      duration: 1',
+  '[Parsed_showinfo_1 @ 0000] n:   3 pts: 120 pts_time:4.0      duration: 1',
+  '[Parsed_showinfo_1 @ 0000] n:   4 pts: 292 pts_time:9.75     duration: 1',
+].join('\n');
+
+// A fake ffmpeg: writes the output file named by the last arg, or reports showinfo on stderr.
+function fakeRun(calls, { failOn } = {}) {
+  return async (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    if (failOn && failOn(args)) throw new Error('ffmpeg exploded');
+    if (args.includes('-f') && args.includes('null')) return { code: 0, stdout: '', stderr: SHOWINFO };
+    const out = args[args.length - 1];
+    if (out && out !== '-') fs.writeFileSync(out, 'x');
+    return { code: 0, stdout: '', stderr: '' };
+  };
+}
+
+function waitReady(analyzer, id) {
+  return new Promise((resolve) => {
+    analyzer.on('ready', (entryId, st) => {
+      if (entryId === id) resolve(st);
+    });
+  });
+}
+
+function make(run, settingsValue = { sceneDetection: { enabled: true, sensitivity: 'medium' } }) {
+  return createAnalyzer({
+    run,
+    getFfmpeg: () => 'ffmpeg',
+    settings: { get: () => settingsValue },
+    lowPriority: false,
+  });
+}
+
+test('SENSITIVITY thresholds', () => {
+  assert.deepEqual(SENSITIVITY, { low: 0.45, medium: 0.35, high: 0.25 });
+});
+
+test('filmstripCount clamps round(d / 2) to 20..120', () => {
+  assert.equal(filmstripCount(10), 20);
+  assert.equal(filmstripCount(100), 50);
+  assert.equal(filmstripCount(1000), 120);
+  assert.equal(filmstripCount(0), 20);
+});
+
+test('buildFilmstripArgs carries the pinned flags', () => {
+  const a = buildFilmstripArgs('in.mp4', 'out.jpg', { durationSec: 100, count: 50 });
+  const vf = a[a.indexOf('-vf') + 1];
+  assert.equal(vf, 'fps=0.5,scale=160:-2,tile=50x1');
+  assert.ok(a.join(' ').includes('-frames:v 1 -q:v 4 -y'));
+  assert.equal(a[a.indexOf('-i') + 1], 'in.mp4');
+  assert.equal(a[a.length - 1], 'out.jpg');
+});
+
+test('buildSceneArgs selects on the scene score and shows info', () => {
+  const a = buildSceneArgs('in.mp4', 0.35);
+  assert.equal(a[a.indexOf('-vf') + 1], "select='gt(scene,0.35)',showinfo");
+  assert.ok(a.join(' ').endsWith('-an -f null -'));
+});
+
+test('parseSceneTimes de-duplicates and enforces the minimum gap', () => {
+  assert.deepEqual(parseSceneTimes(SHOWINFO), [1.2, 4.0, 9.75]);
+  assert.deepEqual(parseSceneTimes(SHOWINFO, { minGapSec: 0 }), [1.2, 1.5, 4.0, 9.75]);
+  assert.deepEqual(parseSceneTimes('no showinfo here'), []);
+  assert.deepEqual(parseSceneTimes(''), []);
+});
+
+test('buildProxyArgs makes a 540p H.264 + AAC faststart file', () => {
+  const a = buildProxyArgs('in.mp4', 'p.mp4');
+  const s = a.join(' ');
+  assert.ok(s.includes('-vf scale=-2:540 -c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 128k -movflags +faststart -y'));
+  assert.equal(a[a.length - 1], 'p.mp4');
+});
+
+test('cacheDirFor sits beside the clip', () => {
+  const e = { path: path.join('C:', 'v', 'clip.mp4'), videoId: 'abc', height: 720 };
+  assert.equal(cacheDirFor(e), path.join('C:', 'v', '.editingsuite-cache', 'abc-720'));
+});
+
+test('analyzer: enqueueing the same entry twice runs filmstrip + scenes once', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(fakeRun(calls));
+  const entry = makeEntry(root);
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(calls.length, 2);
+  assert.equal(st.status, 'ready');
+  const s = analyzer.status(entry);
+  assert.equal(s.status, 'ready');
+  assert.equal(s.frames, 20);
+  assert.deepEqual(s.scenes, [1.2, 4.0, 9.75]);
+  assert.equal(s.filmstrip, path.join(cacheDirFor(entry), 'filmstrip.jpg'));
+  const json = JSON.parse(fs.readFileSync(path.join(cacheDirFor(entry), 'scenes.json'), 'utf8'));
+  assert.deepEqual(json, { scenes: [1.2, 4.0, 9.75], frames: 20, durationSec: 10 });
+  assert.equal(calls[0].args[calls[0].args.indexOf('-i') + 1], entry.path);
+});
+
+test('analyzer: an existing cache is ready with no ffmpeg run', async () => {
+  const root = tmpRoot();
+  const entry = makeEntry(root);
+  const dir = cacheDirFor(entry);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'filmstrip.jpg'), 'x');
+  fs.writeFileSync(path.join(dir, 'scenes.json'), JSON.stringify({ scenes: [2.5], frames: 33, durationSec: 66 }));
+  const calls = [];
+  const analyzer = make(fakeRun(calls));
+  const s = analyzer.status(entry);
+  assert.equal(s.status, 'ready');
+  assert.equal(s.frames, 33);
+  assert.deepEqual(s.scenes, [2.5]);
+  analyzer.enqueue(entry);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls.length, 0);
+});
+
+test('analyzer: a corrupt cache is not ready', () => {
+  const root = tmpRoot();
+  const entry = makeEntry(root);
+  const dir = cacheDirFor(entry);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'filmstrip.jpg'), 'x');
+  fs.writeFileSync(path.join(dir, 'scenes.json'), '{nope');
+  assert.notEqual(make(fakeRun([])).status(entry).status, 'ready');
+});
+
+test('analyzer: a run failure sets failed and still emits ready', async () => {
+  const root = tmpRoot();
+  const analyzer = make(fakeRun([], { failOn: () => true }));
+  const entry = makeEntry(root);
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(st.status, 'failed');
+  assert.equal(analyzer.status(entry).status, 'failed');
+});
+
+test('analyzer: scene detection off leaves scenes empty and skips the scene pass', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(fakeRun(calls), { sceneDetection: { enabled: false, sensitivity: 'medium' } });
+  const entry = makeEntry(root);
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(st.status, 'ready');
+  assert.deepEqual(analyzer.status(entry).scenes, []);
+  assert.equal(calls.length, 1);
+});
+
+test('analyzer: sensitivity setting picks the scene threshold', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(fakeRun(calls), { sceneDetection: { enabled: true, sensitivity: 'high' } });
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(makeEntry(root));
+  await ready;
+  const sceneCall = calls.find((c) => c.args.includes('null'));
+  assert.ok(sceneCall.args.join(' ').includes('gt(scene,0.25)'));
+});
+
+test('analyzer: a missing duration is probed from ffmpeg -i stderr', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const base = fakeRun(calls);
+  const run = async (cmd, args, opts) => {
+    if (args.length === 3 && args[1] === '-i') {
+      calls.push({ cmd, args, opts });
+      return { code: 1, stdout: '', stderr: '  Duration: 00:01:40.50, start: 0.000000, bitrate: 1000 kb/s' };
+    }
+    return base(cmd, args, opts);
+  };
+  const analyzer = make(run);
+  const entry = makeEntry(root, { duration: null });
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  await ready;
+  const s = analyzer.status(entry);
+  assert.equal(s.status, 'ready');
+  assert.equal(s.frames, 50);
+});
+
+test('analyzer: entries run one at a time', async () => {
+  const root = tmpRoot();
+  let active = 0;
+  let maxActive = 0;
+  const base = fakeRun([]);
+  const run = async (cmd, args, opts) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, 15));
+    try {
+      return await base(cmd, args, opts);
+    } finally {
+      active -= 1;
+    }
+  };
+  const analyzer = make(run);
+  const a = makeEntry(root, { id: 'a', videoId: 'va' });
+  const b = makeEntry(root, { id: 'b', videoId: 'vb' });
+  const done = Promise.all([waitReady(analyzer, 'a'), waitReady(analyzer, 'b')]);
+  analyzer.enqueue(a);
+  analyzer.enqueue(b);
+  await done;
+  assert.equal(maxActive, 1);
+});
+
+test('analyzer: lowPriority passes onSpawn and tolerates a dead pid', async () => {
+  const root = tmpRoot();
+  const seen = [];
+  const run = async (cmd, args, opts) => {
+    seen.push(typeof opts.onSpawn);
+    // A pid that does not exist: setPriority throws, which must be swallowed.
+    opts.onSpawn({ pid: 2147483646 });
+    return fakeRun([])(cmd, args, opts);
+  };
+  const analyzer = createAnalyzer({
+    run,
+    getFfmpeg: () => 'ffmpeg',
+    settings: { get: () => ({ sceneDetection: { enabled: true, sensitivity: 'medium' } }) },
+  });
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(makeEntry(root));
+  const st = await ready;
+  assert.equal(st.status, 'ready');
+  assert.ok(seen.length > 0 && seen.every((t) => t === 'function'));
+});
+
+test('analyzer: proxy builds once and reuses the file', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(fakeRun(calls));
+  const entry = makeEntry(root);
+  const p1 = await analyzer.proxy(entry);
+  const p2 = await analyzer.proxy(entry);
+  assert.equal(p1, path.join(cacheDirFor(entry), 'proxy.mp4'));
+  assert.equal(p2, p1);
+  assert.ok(fs.existsSync(p1));
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].args.join(' ').includes('scale=-2:540'));
+});
+
+test('analyzer: a proxy failure rejects', async () => {
+  const root = tmpRoot();
+  const analyzer = make(fakeRun([], { failOn: () => true }));
+  await assert.rejects(analyzer.proxy(makeEntry(root)), /ffmpeg exploded/);
+});
