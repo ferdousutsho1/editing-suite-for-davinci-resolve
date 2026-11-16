@@ -65,7 +65,7 @@ function createGrabberService({ settings, library, bridge, ytdlp, fs, tools, enc
       height = formats.height;
     }
     const plan = findCached(
-      library.list(),
+      library.findByVideo(job.videoId, height),
       { videoId: job.videoId, height, destDir: job.destDir },
       fs.existsSync,
     );

@@ -17,7 +17,8 @@ function clone(v) {
   return JSON.parse(JSON.stringify(v));
 }
 
-const samePath = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+// Same rule as the IPC layer's samePath: resolved, case-insensitive (so D:/a.mp4 == D:\a.mp4).
+const pathKey = (p) => path.resolve(String(p)).toLowerCase();
 
 // Trimmed, case-insensitively de-duplicated, empties dropped. Throws on bad input.
 function normalizeTags(tags) {
@@ -45,6 +46,7 @@ function createLibrary(dir, {
   exists = fs.existsSync,
   now = () => new Date().toISOString(),
   newId = crypto.randomUUID,
+  readFileSync = fs.readFileSync,
 } = {}) {
   const file = path.join(dir, 'library.json');
   const tmp = file + '.tmp';
@@ -53,14 +55,21 @@ function createLibrary(dir, {
   function load() {
     let raw;
     try {
-      raw = fs.readFileSync(file, 'utf8');
+      raw = readFileSync(file, 'utf8');
     } catch (e) {
-      return [];
+      // Only a missing file means an empty library; anything else (EACCES, EBUSY...)
+      // must not be treated as empty, or the next save would wipe the real file.
+      if (e && e.code === 'ENOENT') return [];
+      throw new Error(`Library could not be read: ${e && e.code}`);
     }
     try {
       const parsed = JSON.parse(raw);
       if (!parsed || !Array.isArray(parsed.entries)) throw new Error('library is malformed');
-      return parsed.entries.filter((e) => e && typeof e === 'object' && e.id && e.path);
+      const kept = parsed.entries.filter((e) => e && typeof e === 'object' && e.id && typeof e.path === 'string' && e.path);
+      if (kept.length !== parsed.entries.length) {
+        try { fs.copyFileSync(file, bak); } catch (_) { /* best effort */ }
+      }
+      return kept;
     } catch (e) {
       try { fs.copyFileSync(file, bak); } catch (_) { /* best effort */ }
       return [];
@@ -105,18 +114,36 @@ function createLibrary(dir, {
   }
 
   return {
-    list({ query, project, height, tag } = {}) {
+    // Filters, sorts, applies `limit`, and only then checks the disk (once per returned entry).
+    list({ query, project, height, tag, limit } = {}) {
       const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
       const t = typeof tag === 'string' ? tag.trim().toLowerCase() : '';
-      return entries
+      const found = entries
         .filter((e) => {
           if (q && !`${e.title || ''}\n${e.channel || ''}`.toLowerCase().includes(q)) return false;
           if (project !== undefined && e.project !== project) return false;
           if (height !== undefined && e.height !== height) return false;
           if (t && !(e.tags || []).some((x) => x.toLowerCase() === t)) return false;
           return true;
-        })
-        .map(view);
+        });
+      const n = Number.isInteger(limit) && limit >= 0 ? limit : found.length;
+      return found.slice(0, n).map(view);
+    },
+
+    // Raw accessors for internal callers: clones, no disk check, no `missing`.
+    entries() {
+      return clone(entries);
+    },
+
+    findByPath(p) {
+      if (typeof p !== 'string' || !p) return null;
+      const key = pathKey(p);
+      const e = entries.find((x) => pathKey(x.path) === key);
+      return e ? clone(e) : null;
+    },
+
+    has(p) {
+      return this.findByPath(p) !== null;
     },
 
     get(id) {
@@ -127,8 +154,10 @@ function createLibrary(dir, {
     // A second add of the same file (path, case-insensitive) updates that entry.
     add(fields) {
       const f = fields || {};
+      if (typeof f.path !== 'string' || !f.path) throw new Error('Invalid library entry');
       const at = now();
-      const i = entries.findIndex((x) => samePath(x.path, f.path));
+      const key = pathKey(f.path);
+      const i = entries.findIndex((x) => pathKey(x.path) === key);
       if (i === -1) {
         const e = build(f, newId(), at);
         entries.unshift(e);
@@ -187,7 +216,7 @@ function createLibrary(dir, {
       const migrated = [];
       for (const h of Array.isArray(history) ? history : []) {
         if (!h || typeof h !== 'object' || !h.path) continue;
-        if (migrated.some((e) => samePath(e.path, h.path))) continue;
+        if (typeof h.path !== 'string' || migrated.some((e) => pathKey(e.path) === pathKey(h.path))) continue;
         migrated.push(build({
           videoId: h.videoId, url: h.url, title: h.title, channel: h.channel, thumbnail: h.thumbnail,
           height: h.height, path: h.path, project: h.project, tags: [], addedAt: h.at,

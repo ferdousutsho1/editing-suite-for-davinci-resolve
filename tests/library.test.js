@@ -209,3 +209,81 @@ test('a corrupt library.json is backed up to .bak and an empty library is used',
   lib.add(fields(1));
   assert.equal(make(dir).list().length, 1);
 }));
+
+test('list({limit}) filters, sorts and slices before touching the disk', () => withDir((dir) => {
+  let calls = 0;
+  const lib = make(dir, { exists: () => { calls++; return true; } });
+  for (let i = 1; i <= 10; i++) lib.add(fields(i));
+  calls = 0;
+  const top = lib.list({ limit: 2 });
+  assert.deepEqual(top.map((e) => e.videoId), ['v10', 'v9']);
+  assert.equal(calls, 2);
+  calls = 0;
+  assert.equal(lib.list({ query: 'title 1', limit: 1 }).length, 1);
+  assert.equal(calls, 1);
+}));
+
+test('findByPath, has and entries never touch the disk', () => withDir((dir) => {
+  let calls = 0;
+  const lib = make(dir, { exists: () => { calls++; return true; } });
+  const a = lib.add(fields(1));
+  lib.add(fields(2));
+  calls = 0;
+  assert.equal(lib.findByPath('d:\\CLIPS\\1.mp4').id, a.id);
+  assert.equal(lib.findByPath('D:\\nope.mp4'), null);
+  assert.equal(lib.findByPath(42), null);
+  assert.equal(lib.has('D:/clips/2.mp4'), true);
+  assert.equal(lib.has('D:\\other.mp4'), false);
+  const raw = lib.entries();
+  assert.equal(raw.length, 2);
+  assert.equal('missing' in raw[0], false);
+  raw[0].title = 'changed'; // a clone
+  assert.notEqual(lib.entries()[0].title, 'changed');
+  assert.equal(calls, 0);
+}));
+
+test('add rejects a missing or non-string path', () => withDir((dir) => {
+  const lib = make(dir);
+  for (const bad of [undefined, null, '', 42, {}]) {
+    assert.throws(() => lib.add(fields(1, { path: bad })), { message: 'Invalid library entry' });
+  }
+  assert.throws(() => lib.add(), { message: 'Invalid library entry' });
+  assert.equal(lib.list().length, 0);
+}));
+
+test('paths that differ only by slash style or case are the same entry', () => withDir((dir) => {
+  const lib = make(dir);
+  const a = lib.add(fields(1, { path: 'D:/clips/a.mp4' }));
+  const b = lib.add(fields(1, { path: 'D:\\Clips\\A.mp4', title: 'again' }));
+  assert.equal(b.id, a.id);
+  assert.equal(lib.list().length, 1);
+  assert.equal(lib.has('d:\\CLIPS/a.MP4'), true);
+}));
+
+test('a read error other than ENOENT is rethrown, not treated as an empty library', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'library.json'), JSON.stringify({ version: 1, entries: [] }));
+  const readFileSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  assert.throws(() => make(dir, { readFileSync }), { message: 'Library could not be read: EACCES' });
+  assert.equal(fs.existsSync(path.join(dir, 'library.json.bak')), false);
+  // a missing file is still just an empty library
+  const enoent = () => { throw Object.assign(new Error('nope'), { code: 'ENOENT' }); };
+  assert.deepEqual(make(dir, { readFileSync: enoent }).list(), []);
+}));
+
+test('dropping malformed entries on load keeps a .bak of the original file', () => withDir((dir) => {
+  const good = { id: 'g', path: 'D:\\g.mp4', title: 'good', tags: [], addedAt: '2026-01-01T00:00:00.000Z' };
+  const original = JSON.stringify({ version: 1, entries: [good, { id: 'bad' }, null, { id: 'x', path: 5 }] });
+  fs.writeFileSync(path.join(dir, 'library.json'), original);
+  const lib = make(dir);
+  assert.deepEqual(lib.list().map((e) => e.id), ['g']);
+  assert.equal(fs.readFileSync(path.join(dir, 'library.json.bak'), 'utf8'), original);
+  // a clean file makes no .bak
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'es-lib-'));
+  try {
+    fs.writeFileSync(path.join(dir2, 'library.json'), JSON.stringify({ version: 1, entries: [good] }));
+    make(dir2);
+    assert.equal(fs.existsSync(path.join(dir2, 'library.json.bak')), false);
+  } finally {
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+}));

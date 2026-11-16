@@ -125,7 +125,13 @@ app.whenReady().then(async () => {
 
   const settings = createSettings(path.join(app.getPath('appData'), 'EditingSuite'), DEFAULTS(app.getPath('documents')));
   const library = createLibrary(path.join(app.getPath('appData'), 'EditingSuite'));
-  library.migrateHistory(settings.get().history); // one-time: v1 history -> library
+  try {
+    // One-time: v1 history -> library. settings.history stays in place
+    // (kept for rollback; v2 Task 7 clears it). A failure must not block the window.
+    library.migrateHistory(settings.get().history);
+  } catch (err) {
+    console.error('Editing Suite: migrating the v1 history failed', err);
+  }
   try {
     await refreshTools();
   } catch (err) {

@@ -231,7 +231,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   // and the audio toggle keep reading the v1 field names, mapped back here (both
   // settings:get and settings:update return this shape; the store keeps the result).
   function settingsForRenderer(s) {
-    const history = library.list().slice(0, 50).map((e) => ({
+    const history = library.list({ limit: 50 }).map((e) => ({
       videoId: e.videoId, url: e.url, title: e.title, channel: e.channel, thumbnail: e.thumbnail,
       height: e.height, path: e.path, project: e.project, at: e.addedAt,
     }));
@@ -280,7 +280,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
 
   // Only files this app downloaded: library entries and finished jobs' results.
   function knownFile(target) {
-    if (library.list().some((e) => e.path && samePath(e.path, target))) return true;
+    if (library.findByPath(target)) return true;
     return queue.list().some((j) => j.status === 'done' && j.result && j.result.path && samePath(j.result.path, target));
   }
   ipcMain.handle('shell:reveal', (_e, target) => {

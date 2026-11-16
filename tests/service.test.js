@@ -39,7 +39,7 @@ function setup({ history = [], existing = new Set(), downloadImpl, importImpl, e
   const settings = { get: () => ({ binName: 'YouTube B-Roll', importAudio: bringAudio }) };
   // `history` here is the library's newest-first LibraryEntry[].
   const library = {
-    list: () => history,
+    findByVideo: (videoId, height) => history.filter((e) => e.videoId === videoId && e.height === height),
     add: (e) => { calls.libraryAdd.push(e); return e; },
   };
   const bridge = {

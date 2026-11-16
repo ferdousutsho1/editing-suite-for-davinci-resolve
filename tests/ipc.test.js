@@ -39,7 +39,8 @@ function setup({ probeInfo, ctx, ctxFn, state = {}, entries = [], probeDelay = f
   };
   // Library fake: newest-first LibraryEntry[]; findByVideo mirrors the real filter.
   const library = {
-    list: () => entries,
+    list: ({ limit } = {}) => (limit == null ? entries : entries.slice(0, limit)),
+    findByPath: (p) => entries.find((e) => path.resolve(e.path).toLowerCase() === path.resolve(p).toLowerCase()) || null,
     findByVideo: (videoId, height) => entries.filter((e) => e.videoId === videoId && e.height === height),
   };
   const updates = [];
