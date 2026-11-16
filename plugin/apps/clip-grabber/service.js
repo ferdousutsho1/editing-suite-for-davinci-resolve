@@ -6,10 +6,8 @@ const { findCached } = require('./cache');
 const { buildFilename } = require('../../core/paths');
 
 // Error codes that reach the user get a sentence here, in one place. The
-// queue keeps .code on the job (the UI offers "Download again" for
-// FILE_MISSING). CANCELLED is a status, not a message, and stays as it is.
+// queue keeps .code on the job. CANCELLED is a status, not a message, and stays as it is.
 const CODE_MESSAGES = {
-  FILE_MISSING: 'The saved file was moved or deleted. Download it again?',
   QUALITY_UNAVAILABLE: "That quality isn't available for this video.",
 };
 
@@ -29,10 +27,16 @@ function pick(info, quality) {
   }
 }
 
-// One job end to end: choose formats -> cache check -> download/copy ->
-// import into Resolve -> place on the timeline. The library entry is recorded as soon as
-// the file is in place, so a failed import still leaves a re-importable item.
+// The codec of the file on disk: VP9 is converted to H.265 for Resolve.
+const fileCodec = (formats) => (formats.transcode && formats.transcode.video ? 'hevc' : formats.codec);
+
+// One download job: choose formats -> cache check -> download/copy -> library
+// entry -> background analysis. Downloads never import or place: that happens
+// only when the user clicks Place (placer.js).
 //
+// job: {id, url, videoId, title, channel, thumbnail, duration, info, quality,
+//   destDir, projectName}. destDir and projectName are read when the user clicks
+//   Download (ipc.js), so the file goes where that project's files go.
 // deps.fs needs existsSync, mkdirSync and a promise-returning copyFile
 // (pass fs.promises.copyFile). deps.encoder is a string or an async function
 // returning one; it is only awaited when a transcode is needed.
@@ -40,7 +44,8 @@ function pick(info, quality) {
 // once when a download says the chosen format is no longer available.
 // deps.library is the cross-project library store (core/library.js): every
 // finished download is recorded in it, and the cache lookup reads it.
-function createGrabberService({ settings, library, bridge, ytdlp, fs, tools, encoder, probe }) {
+// deps.analyzer (analysis.js) gets every new entry for its filmstrip and scene cuts.
+function createGrabberService({ settings, library, analyzer, ytdlp, fs, tools, encoder, probe }) {
   function throwIfAborted(signal) {
     if (signal && signal.aborted) throw new Error('CANCELLED');
   }
@@ -52,28 +57,20 @@ function createGrabberService({ settings, library, bridge, ytdlp, fs, tools, enc
 
   async function runJob(job, { signal, onProgress } = {}) {
     const emit = (p) => { if (onProgress) onProgress(p); };
-    const state = settings.get();
     throwIfAborted(signal);
 
-    // 1. Formats and cache lookup. A re-import from history skips pickFormats.
-    let formats = null;
-    let height;
-    if (job.cached) {
-      height = job.cached.height;
-    } else {
-      formats = pick(job.info, job.quality);
-      height = formats.height;
-    }
+    // 1. Formats and cache lookup.
+    let formats = pick(job.info, job.quality);
+    let height = formats.height;
     const plan = findCached(
       library.findByVideo(job.videoId, height),
       { videoId: job.videoId, height, destDir: job.destDir },
       fs.existsSync,
     );
-    if (job.cached && plan.action === 'download') throw codedError('FILE_MISSING');
-    emit({ phase: 'downloading', height }); // lets the queue show it and place it again later
+    emit({ phase: 'downloading', height }); // lets the queue show the real height
 
     // Download `fm` into destDir. A file already at the destination (say, from
-    // before history was cleared) counts as downloaded: it is never overwritten.
+    // before the library was cleared) counts as downloaded: it is never overwritten.
     async function fetch(fm) {
       const destPath = path.join(job.destDir, buildFilename(job.title, job.videoId, fm.height));
       if (fs.existsSync(destPath)) return destPath;
@@ -124,48 +121,32 @@ function createGrabberService({ settings, library, bridge, ytdlp, fs, tools, enc
         }
       }
     }
+    throwIfAborted(signal);
 
-    // 3. Library first, so a failed import can be retried from the library.
-    library.add({
+    // 3. The library entry, then background analysis (filmstrip, scene cuts).
+    const info = job.info || {};
+    const duration = typeof job.duration === 'number' ? job.duration : (typeof info.duration === 'number' ? info.duration : null);
+    const entry = library.add({
       videoId: job.videoId,
       url: job.url,
       title: job.title,
       channel: job.channel,
       thumbnail: job.thumbnail,
+      duration,
       height,
+      fps: formats.fps ?? null,
+      codec: fileCodec(formats),
       path: filePath,
-      project: (job.snapshot && job.snapshot.projectName) ?? null,
-      addedAt: new Date().toISOString(),
+      project: job.projectName ?? null,
+      tags: settings.get().defaultTags || [],
     });
-
-    // 4. Import and place. If the user opened another project during the
-    // download, importing would put the clip in the wrong project: keep the
-    // file and let them import it from that project later.
-    let placed = null;
-    if (job.importToResolve) {
-      throwIfAborted(signal);
-      if (job.snapshot) {
-        const currentProject = await bridge.getProjectName();
-        if (job.snapshot.projectName !== currentProject) {
-          return {
-            path: filePath,
-            placed: { placed: false, reason: 'PROJECT_CHANGED', projectName: job.snapshot.projectName ?? null },
-          };
-        }
-      }
-      emit({ phase: 'importing' });
-      const item = await bridge.importFile(filePath, { binName: state.binName, comment: job.url });
-      if (job.snapshot && job.snapshot.marks) {
-        throwIfAborted(signal);
-        placed = await bridge.placeClip(item, job.snapshot, {
-          bringAudio: state.importAudio,
-          offsetSec: job.offsetSec,
-        });
-      } else {
-        placed = { placed: false, reason: 'NO_MARKS' };
-      }
+    try {
+      if (analyzer) analyzer.enqueue(entry);
+    } catch (err) {
+      // Analysis is a convenience: the download itself succeeded.
+      console.error('Editing Suite: queueing the analysis failed', err);
     }
-    return { path: filePath, placed };
+    return { path: filePath, entryId: entry.id };
   }
 
   return { runJob };

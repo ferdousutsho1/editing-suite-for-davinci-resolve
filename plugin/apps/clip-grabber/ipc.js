@@ -1,19 +1,52 @@
 'use strict';
 
-const { normalizeUrl } = require('./url');
+const nodeFs = require('fs');
 const path = require('path');
-const { qualityOptions, QUALITIES } = require('./formats');
+const { normalizeUrl } = require('./url');
+const { qualityOptions, availableQualities, QUALITIES } = require('./formats');
+const { createPlacer } = require('./placer');
+const { registerLibraryIpc } = require('./library-ipc');
 const { resolveDestination } = require('../../core/paths');
 const { guardIpcMain } = require('../../core/ipc-guard');
+const { normalizeTags } = require('../../core/library');
 
 const PROBE_CACHE_SIZE = 20;
 const INVALID_URL = "That doesn't look like a video link.";
+const NO_YTDLP = 'yt-dlp was not found. Install it from the settings.';
 const VERSION_TIMEOUT_MS = 5000;
+
+// Heights a download may ask for: the buckets availableQualities() reports.
+const DOWNLOAD_HEIGHTS = QUALITIES.filter((q) => typeof q === 'number');
+const PLACE_MODES = new Set(['slot', 'playhead', 'pool']);
+
+// search.js error codes (thrown as the message, or as .code for the timeout) as sentences.
+const SEARCH_MESSAGES = {
+  EMPTY_QUERY: 'Type something to search.',
+  QUERY_TOO_LONG: 'That search is too long.',
+  BAD_PAGE: 'Invalid page.',
+  SEARCH_TIMEOUT: 'Search took too long. Try again.',
+};
+
+// Resolve's clip colours and marker colours.
+const CLIP_COLORS = [
+  'Orange', 'Apricot', 'Yellow', 'Lime', 'Olive', 'Green', 'Teal', 'Navy',
+  'Blue', 'Purple', 'Violet', 'Pink', 'Tan', 'Beige', 'Brown', 'Chocolate',
+];
+const MARKER_COLORS = [
+  'Blue', 'Cyan', 'Green', 'Yellow', 'Red', 'Pink', 'Purple', 'Fuchsia',
+  'Rose', 'Lavender', 'Sky', 'Mint', 'Lemon', 'Sand', 'Cocoa', 'Cream',
+];
+const SCALING = ['fill', 'fit', 'off'];
+const SENSITIVITIES = ['low', 'medium', 'high'];
 
 // The renderer may only change these, each with a validator that returns the
 // cleaned value or undefined when invalid. The library is owned by the service and
 // projectFolders goes through the folder picker, so neither is updatable here.
 const BIN_NAME_ILLEGAL = /[\\/:*?"<>|]/;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const bool = (v) => (typeof v === 'boolean' ? v : undefined);
+const toggleWithColor = (colors) => (v) =>
+  (isObject(v) && typeof v.enabled === 'boolean' && colors.includes(v.color) ? { enabled: v.enabled, color: v.color } : undefined);
 const SETTINGS_VALIDATORS = {
   quality(v) {
     const q = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
@@ -21,9 +54,23 @@ const SETTINGS_VALIDATORS = {
   },
   globalRoot: (v) => (typeof v === 'string' && v.trim() && path.isAbsolute(v) ? v : undefined),
   binName: (v) => (typeof v === 'string' && v.trim() && v.length <= 60 && !BIN_NAME_ILLEGAL.test(v) ? v : undefined),
-  // v1 name; stored as importAudio (see settings:update).
-  bringAudio: (v) => (typeof v === 'boolean' ? v : undefined),
-  watchClipboard: (v) => (typeof v === 'boolean' ? v : undefined),
+  importAudio: bool,
+  // v1 name; stored as importAudio (see settings:update). TODO(v2 Task 11): drop once the renderer sends importAudio.
+  bringAudio: bool,
+  watchClipboard: bool,
+  scaling: (v) => (SCALING.includes(v) ? v : undefined),
+  clipColor: toggleWithColor(CLIP_COLORS),
+  creditMarker: toggleWithColor(MARKER_COLORS),
+  sceneDetection: (v) => (isObject(v) && typeof v.enabled === 'boolean' && SENSITIVITIES.includes(v.sensitivity)
+    ? { enabled: v.enabled, sensitivity: v.sensitivity } : undefined),
+  // The same rules as library tags.
+  defaultTags: (v) => {
+    try {
+      return normalizeTags(v);
+    } catch {
+      return undefined;
+    }
+  },
 };
 
 function validateSettingsPatch(patch) {
@@ -37,11 +84,11 @@ function validateSettingsPatch(patch) {
   return out;
 }
 
-// Only the fields the UI meta and formats.js read are kept.
+// Only the fields the UI meta and formats.js read are kept (fps and the sizes feed availableQualities).
 const INFO_FIELDS = ['id', 'title', 'channel', 'uploader', 'thumbnail', 'duration', 'webpage_url'];
 const FORMAT_FIELDS = [
-  'format_id', 'ext', 'vcodec', 'acodec', 'width', 'height', 'tbr', 'abr',
-  'format_note', 'language_preference', 'dynamic_range',
+  'format_id', 'ext', 'vcodec', 'acodec', 'width', 'height', 'tbr', 'abr', 'fps',
+  'filesize', 'filesize_approx', 'format_note', 'language_preference', 'dynamic_range',
 ];
 function pickFields(obj, fields) {
   const out = {};
@@ -55,24 +102,38 @@ function stripInfo(info) {
   return out;
 }
 
-const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
+
+// A grabber:place request with the right types, or null.
+function cleanPlaceRequest(req) {
+  if (!isObject(req)) return null;
+  const { entryId, mode, startSec, endSec, withAudio } = req;
+  if (typeof entryId !== 'string' || !entryId || entryId.length > 200) return null;
+  if (!PLACE_MODES.has(mode)) return null;
+  if (typeof startSec !== 'number' || !Number.isFinite(startSec) || startSec < 0) return null;
+  if (endSec != null && !(typeof endSec === 'number' && Number.isFinite(endSec) && endSec > startSec)) return null;
+  if (withAudio !== undefined && typeof withAudio !== 'boolean') return null;
+  return { entryId, mode, startSec, endSec: endSec == null ? undefined : endSec, withAudio: withAudio === true };
+}
 
 // Registers every IPC channel the renderer uses. All collaborators are injected:
 //   bridge, settings, library, queue, ytdlp ({probe}), installYtDlp, updateYtDlp,
+//   analyzer (analysis.js), mediaRegistry (core/media-protocol.js), libraryStatus {ok, error},
+//   search (search.js search; default the real one), placer (default: createPlacer over Node's fs),
 //   getTools() -> {ytdlp, ffmpeg, node}, refreshTools() -> Promise,
 //   localBinDir, dialog, shell, clipboard, getWindow() -> BrowserWindow|null,
-//   fs ({mkdirSync}; defaults to Node's fs), run (core/proc run; used for
+//   fs ({mkdirSync, existsSync, promises.rm}; defaults to Node's fs), run (core/proc run; used for
 //   `yt-dlp --version`), versionTimeoutMs (default 5000),
 //   allowedSenderUrl (required: the UI page's file:// URL; every other sender is rejected).
 function registerClipGrabberIpc(rawIpcMain, deps) {
   const ipcMain = guardIpcMain(rawIpcMain, deps.allowedSenderUrl);
   const {
-    bridge, settings, library, queue, ytdlp, installYtDlp, updateYtDlp,
+    bridge, settings, library, queue, ytdlp, installYtDlp, updateYtDlp, analyzer, mediaRegistry,
     getTools, refreshTools, localBinDir, dialog, shell, clipboard, getWindow,
   } = deps;
-  const fs = deps.fs || require('fs');
+  const fs = deps.fs || nodeFs;
   const run = deps.run || require('../../core/proc').run;
+  const search = deps.search || require('./search').search;
   const versionTimeoutMs = deps.versionTimeoutMs != null ? deps.versionTimeoutMs : VERSION_TIMEOUT_MS;
 
   // `yt-dlp --version`, cached per path (null on failure or timeout). Refreshed
@@ -119,7 +180,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   async function infoFor(normalized, { force = false } = {}) {
     if (!force && probeCache.has(normalized.url)) return probeCache.get(normalized.url);
     const tools = getTools();
-    if (!tools || !tools.ytdlp) throw new Error('yt-dlp was not found. Install it from the settings.');
+    if (!tools || !tools.ytdlp) throw new Error(NO_YTDLP);
     const info = stripInfo(await ytdlp.probe(normalized.url, tools));
     remember(normalized.url, info);
     return info;
@@ -137,19 +198,21 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     });
   }
 
-  // Snapshot of the timeline the clip is meant for, plus where the file goes.
-  async function captureTarget() {
-    const ctx = await bridge.getContext();
-    const state = settings.get();
-    const tl = ctx.timeline;
-    const snapshot = tl
-      ? { projectName: ctx.projectName, timelineId: tl.id, timelineName: tl.name, marks: tl.marks }
-      : null;
-    const destDir = destinationFor(ctx, state);
-    return { snapshot, destDir };
-  }
-
-  const validOffset = (n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
+  // Every import and placement happens here, from the player's Place actions.
+  const placer = deps.placer || createPlacer({
+    bridge,
+    library,
+    settings,
+    fs: {
+      existsSync: nodeFs.existsSync,
+      mkdirSync: nodeFs.mkdirSync,
+      copyFile: nodeFs.promises.copyFile,
+      rename: nodeFs.promises.rename,
+      unlink: nodeFs.promises.unlink,
+    },
+    destinationFor: (ctx) => destinationFor(ctx, settings.get()),
+    getContext: () => bridge.getContext(),
+  });
 
   ipcMain.handle('resolve:context', () => bridge.getContext());
 
@@ -165,16 +228,37 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
         thumbnail: info.thumbnail || null,
         duration: info.duration == null ? null : info.duration,
       },
+      qualities: availableQualities(info),
+      // TODO(v2 Task 10): the v1 quality pills read this; drop it with them.
       options: qualityOptions(info),
       normalized,
     };
   });
 
-  ipcMain.handle('grabber:enqueue', async (_e, args) => {
-    const { url, quality, offsetSec, importToResolve } = args || {};
+  // YouTube search through yt-dlp. page arrives from the renderer as whatever it sent.
+  ipcMain.handle('grabber:search', async (_e, args) => {
+    const a = isObject(args) ? args : {};
+    const tools = getTools();
+    if (!tools || !tools.ytdlp) throw new Error(NO_YTDLP);
+    const page = a.page == null ? 1 : Number(a.page);
+    try {
+      return await search({ query: typeof a.query === 'string' ? a.query : '', cc: a.cc === true, page }, tools);
+    } catch (err) {
+      const sentence = err && (SEARCH_MESSAGES[err.code] || SEARCH_MESSAGES[err.message]);
+      if (sentence) throw new Error(sentence);
+      throw err;
+    }
+  });
+
+  // Download only: the file goes to the library, then to background analysis.
+  // Where it goes (and which project it belongs to) is read at the click.
+  ipcMain.handle('grabber:download', async (_e, args) => {
+    const { url, height } = isObject(args) ? args : {};
+    if (!DOWNLOAD_HEIGHTS.includes(height)) throw new Error('Invalid download request');
     const normalized = parseUrl(url);
-    // Snapshot first: the probe can take seconds and the user may switch timelines meanwhile.
-    const { snapshot, destDir } = await captureTarget();
+    // Before the probe: it can take seconds and the user may switch projects meanwhile.
+    const ctx = await bridge.getContext();
+    const destDir = destinationFor(ctx, settings.get());
     const info = await infoFor(normalized);
     return queue.add({
       url: normalized.url,
@@ -182,12 +266,11 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
       title: info.title,
       channel: info.channel || info.uploader || null,
       thumbnail: info.thumbnail || null,
+      duration: typeof info.duration === 'number' ? info.duration : null,
       info,
-      quality,
-      offsetSec: validOffset(offsetSec),
-      importToResolve: !!importToResolve,
+      quality: height,
       destDir,
-      snapshot,
+      projectName: ctx.projectName ?? null,
     });
   });
 
@@ -195,28 +278,11 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
 
   ipcMain.handle('grabber:list', () => queue.list());
 
-  // Re-import or place a previous download; the newest matching history entry wins.
-  // With expectTimelineId, the current timeline must be that one (SWITCH_TIMELINE otherwise).
-  ipcMain.handle('grabber:placeAgain', async (_e, args) => {
-    const { videoId, height, offsetSec, expectTimelineId } = args || {};
-    const entry = library.findByVideo(videoId, height)[0];
-    if (!entry) throw new Error('That download is no longer in your history.');
-    const { snapshot, destDir } = await captureTarget();
-    if (expectTimelineId != null && (!snapshot || snapshot.timelineId !== expectTimelineId)) {
-      throw new Error('SWITCH_TIMELINE');
-    }
-    return queue.add({
-      url: entry.url,
-      videoId: entry.videoId,
-      title: entry.title,
-      channel: entry.channel,
-      thumbnail: entry.thumbnail,
-      cached: { path: entry.path, height: entry.height },
-      offsetSec: validOffset(offsetSec),
-      importToResolve: true,
-      destDir,
-      snapshot,
-    });
+  // Import and place a library clip (the player's Place in slot / at playhead / Add to Media Pool).
+  ipcMain.handle('grabber:place', (_e, req) => {
+    const clean = cleanPlaceRequest(req);
+    if (!clean) throw new Error('Invalid place request');
+    return placer.place(clean);
   });
 
   // Where a download would go right now, and whether it is this project's override.
@@ -278,14 +344,22 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     }
   });
 
-  // Only files this app downloaded: library entries and finished jobs' results.
-  function knownFile(target) {
-    if (library.findByPath(target)) return true;
-    return queue.list().some((j) => j.status === 'done' && j.result && j.result.path && samePath(j.result.path, target));
+  // Only files in the library: a path (the v1 Recent strip) or {entryId}. Every
+  // finished download is a library entry, and a deleted entry is no longer allowed.
+  function revealPath(target) {
+    if (typeof target === 'string') {
+      return target && !isUnc(target) && library.findByPath(target) ? target : null;
+    }
+    if (isObject(target) && typeof target.entryId === 'string') {
+      const entry = library.get(target.entryId);
+      return entry && entry.path && !isUnc(entry.path) ? entry.path : null;
+    }
+    return null;
   }
   ipcMain.handle('shell:reveal', (_e, target) => {
-    if (typeof target !== 'string' || !target || isUnc(target) || !knownFile(target)) throw new Error('Unknown file');
-    shell.showItemInFolder(path.resolve(target));
+    const p = revealPath(target);
+    if (!p) throw new Error('Unknown file');
+    shell.showItemInFolder(path.resolve(p));
   });
   // Opens the current destination folder, creating it first so it always opens.
   ipcMain.handle('shell:revealFolder', async () => {
@@ -304,6 +378,8 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     const win = getWindow();
     if (win && !win.isDestroyed()) win.webContents.send('grabber:jobs', jobs);
   });
+
+  registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, libraryStatus: deps.libraryStatus, getWindow, fs });
 }
 
-module.exports = { registerClipGrabberIpc, stripInfo };
+module.exports = { registerClipGrabberIpc, stripInfo, CLIP_COLORS, MARKER_COLORS };

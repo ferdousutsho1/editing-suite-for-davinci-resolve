@@ -5,23 +5,38 @@ const { contextBridge, ipcRenderer } = require('electron/renderer');
 
 const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 
+// Subscribes `callback` to a main-process event; returns an unsubscribe function.
+const subscribe = (channel) => (callback) => {
+  const listener = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+};
+
 contextBridge.exposeInMainWorld('suite', {
   resolve: {
     context: invoke('resolve:context'),
   },
   grabber: {
     probe: invoke('grabber:probe'),
-    enqueue: invoke('grabber:enqueue'),
+    search: invoke('grabber:search'),
+    download: invoke('grabber:download'),
     cancel: invoke('grabber:cancel'),
     list: invoke('grabber:list'),
-    placeAgain: invoke('grabber:placeAgain'),
+    place: invoke('grabber:place'),
     destination: invoke('grabber:destination'),
-    // Subscribes to job list updates; returns an unsubscribe function.
-    onJobs: (callback) => {
-      const listener = (_event, jobs) => callback(jobs);
-      ipcRenderer.on('grabber:jobs', listener);
-      return () => ipcRenderer.removeListener('grabber:jobs', listener);
-    },
+    onJobs: subscribe('grabber:jobs'),
+  },
+  library: {
+    list: invoke('library:list'),
+    get: invoke('library:get'),
+    setTags: invoke('library:setTags'),
+    delete: invoke('library:delete'),
+    status: invoke('library:status'),
+  },
+  analysis: {
+    get: invoke('analysis:get'),
+    proxy: invoke('analysis:proxy'),
+    onReady: subscribe('analysis:ready'),
   },
   settings: {
     get: invoke('settings:get'),

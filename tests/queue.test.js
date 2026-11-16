@@ -248,29 +248,40 @@ test('a throwing update listener does not wedge the queue', async () => {
   }
 });
 
-// ---- R19 job identity and timeline on JobState
+// ---- R19 job identity on JobState; v2 adds entryId
 
-test('R19: JobState carries videoId, timelineId and timelineName from the job and its snapshot', () => {
+test('R19: JobState carries videoId; v1 timeline and offset fields are gone', () => {
   const h = harness();
   const q = createQueue(h.runJob);
   const id = q.add(job({ videoId: 'v1', offsetSec: 45, snapshot: { timelineId: 'tl-1', timelineName: 'Main', marks: null } }));
   const s = byId(q, id);
   assert.equal(s.videoId, 'v1');
-  assert.equal(s.offsetSec, 45);
   assert.equal(s.height, null);
-  assert.equal(s.timelineId, 'tl-1');
-  assert.equal(s.timelineName, 'Main');
+  assert.equal(s.entryId, null);
+  for (const gone of ['offsetSec', 'timelineId', 'timelineName', 'placed']) assert.equal(gone in s, false, gone);
   const bare = q.add(job());
   assert.equal(byId(q, bare).videoId, null);
-  assert.equal(byId(q, bare).timelineId, null);
-  assert.equal(byId(q, bare).timelineName, null);
-  assert.equal(byId(q, bare).offsetSec, 0);
 });
 
-test('R19: a cached job starts with the cached height', () => {
-  const q = createQueue(harness().runJob);
-  const id = q.add(job({ videoId: 'v1', cached: { path: 'x.mp4', height: 720 } }));
-  assert.equal(byId(q, id).height, 720);
+test('a done job carries the entryId from its result; failed and cancelled jobs keep null', async () => {
+  const h = harness();
+  const q = createQueue(h.runJob);
+  const a = q.add(job({ videoId: 'v1' }));
+  const b = q.add(job({ videoId: 'v2' }));
+  const c = q.add(job({ videoId: 'v3' }));
+  h.calls[0].d.resolve({ path: 'D:/x.mp4', entryId: 'entry-1' });
+  await tick();
+  assert.equal(byId(q, a).status, 'done');
+  assert.equal(byId(q, a).entryId, 'entry-1');
+  assert.deepEqual(byId(q, a).result, { path: 'D:/x.mp4', entryId: 'entry-1' });
+  h.calls[1].d.reject(new Error('nope'));
+  await tick();
+  assert.equal(byId(q, b).entryId, null);
+  q.cancel(c);
+  h.calls[2].d.reject(new Error('CANCELLED'));
+  await tick();
+  assert.equal(byId(q, c).status, 'cancelled');
+  assert.equal(byId(q, c).entryId, null);
 });
 
 test('R19: a height-only progress event sets height without clearing progress, and emits', () => {

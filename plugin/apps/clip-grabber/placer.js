@@ -1,0 +1,160 @@
+'use strict';
+
+// Placement from the player: imports a library clip into the open project and puts
+// it on the timeline (In/Out slot or playhead) or only in the Media Pool.
+// Everything the placement depends on is read once, when the user clicks Place.
+
+const path = require('path');
+const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
+
+const MODES = new Set(['slot', 'playhead', 'pool']);
+// "To the end of the clip" when no endSec is given; freeRange clamps it to the clip length.
+const TO_END_SEC = 24 * 60 * 60;
+const MARKS_WARNING = 'Could not set the In/Out marks';
+const AUDIO_WARNING = 'Could not place the audio';
+// Copied onto the entry made for a copy in another project's folder.
+const COPY_FIELDS = ['videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'codec', 'tags'];
+
+const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+/**
+ * @param {object} deps
+ * @param {object} deps.bridge core/resolve-bridge (getProjectName, importFile, placeRange, addToMediaPool, clipInfo)
+ * @param {object} deps.library core/library
+ * @param {{get: () => object}} deps.settings
+ * @param {{existsSync, mkdirSync, copyFile, rename, unlink}} deps.fs copyFile/rename/unlink return promises
+ * @param {(ctx: object) => string} deps.destinationFor the download folder for a Resolve context
+ * @param {() => Promise<object>} deps.getContext the Resolve context (bridge.getContext)
+ */
+function createPlacer({ bridge, library, settings, fs, destinationFor, getContext }) {
+  let busy = false;
+
+  // The snapshot at the click. A stale context (the read timed out and the bridge
+  // answered with the last one) is read again once; still stale means Resolve is busy.
+  async function snapshot() {
+    let ctx = await getContext();
+    if (ctx && ctx.stale) ctx = await getContext();
+    return ctx || {};
+  }
+
+  // Copies `entry` into `dest` (never over an existing file) and returns the
+  // library entry for the copy: an existing one for that path, else a new one.
+  async function copyInto(entry, dest, projectName) {
+    const target = path.join(dest, path.basename(entry.path));
+    if (!fs.existsSync(target)) {
+      fs.mkdirSync(dest, { recursive: true });
+      // Copied under a temporary name first, so an interrupted copy never looks like a finished file.
+      const part = `${target}.part`;
+      try {
+        await fs.copyFile(entry.path, part);
+        await fs.rename(part, target);
+      } catch (err) {
+        try { await fs.unlink(part); } catch { /* best effort */ }
+        throw err;
+      }
+    }
+    const known = library.findByPath(target);
+    if (known) return library.get(known.id);
+    const fields = {};
+    for (const k of COPY_FIELDS) fields[k] = entry[k];
+    return library.add({ ...fields, path: target, project: projectName });
+  }
+
+  function optionsFor(entry, withAudio) {
+    const s = settings.get() || {};
+    const color = s.clipColor && s.clipColor.enabled ? s.clipColor.color : null;
+    const marker = s.creditMarker && s.creditMarker.enabled
+      ? {
+        color: s.creditMarker.color,
+        name: entry.title || path.basename(entry.path),
+        note: `${entry.channel || ''}\n${entry.url || ''}`,
+        customData: `editingsuite:${entry.videoId}`,
+      }
+      : null;
+    return { withAudio: !!withAudio, scaling: s.scaling || 'off', clipColor: color, marker };
+  }
+
+  async function run({ entryId, mode, startSec, endSec, withAudio }) {
+    const fail = (reason, extra = {}) => ({ ok: false, reason, mode, warnings: [], entryId, ...extra });
+
+    // 1. The snapshot: project, timeline, marks and playhead, as they are at the click.
+    //    Never read again after this: AppendToTimeline moves the playhead.
+    const ctx = await snapshot();
+    if (ctx.stale) return fail('RESOLVE_BUSY');
+    if (ctx.projectName == null) return fail('NO_PROJECT');
+    const tl = ctx.timeline;
+    if (mode !== 'pool' && !tl) return fail('NO_TIMELINE');
+    if (mode === 'slot' && !tl.marks) return fail('NO_MARKS');
+    if (mode === 'playhead' && !Number.isInteger(tl.playheadFrame)) return fail('NO_TIMELINE');
+
+    // 2. The file, in this project's download folder.
+    let entry = library.get(entryId);
+    if (!entry || !entry.path || !fs.existsSync(entry.path)) return fail('FILE_MISSING');
+    const dest = destinationFor(ctx);
+    if (!sameFolder(path.dirname(entry.path), dest)) {
+      entry = await copyInto(entry, dest, ctx.projectName);
+      if (!entry) return fail('FILE_MISSING');
+    }
+    const done = (outcome) => ({ ...outcome, entryId: entry.id });
+
+    // 3. A copy can take a while: the clip must still go into the project it was meant for.
+    if ((await bridge.getProjectName()) !== ctx.projectName) return done(fail('PROJECT_CHANGED'));
+
+    const s = settings.get() || {};
+    const item = await bridge.importFile(entry.path, { binName: s.binName, comment: entry.url });
+
+    // 4. Media Pool only: In/Out marks on the source clip. The clip is in the pool
+    //    either way, so marks that can't be set are a warning, not a failure.
+    if (mode === 'pool') {
+      const warnings = [];
+      try {
+        const { fps, frames } = await bridge.clipInfo(item);
+        const range = freeRange({ startSec, endSec: endSec ?? TO_END_SEC, tlFps: fps, clipFps: fps, clipFrames: frames });
+        const marks = await bridge.addToMediaPool(item, {
+          inFrame: range.startFrame,
+          outFrame: exclusiveToInclusiveOut(range.endFrame),
+        });
+        if (!marks || !marks.ok) warnings.push(MARKS_WARNING);
+      } catch {
+        warnings.push(MARKS_WARNING);
+      }
+      library.touch(entry.id);
+      return done({ ok: true, mode, warnings });
+    }
+
+    // 5. On the timeline captured at the click (placeRange re-checks TIMELINE_CHANGED).
+    const target = mode === 'slot'
+      ? { kind: 'slot', timelineId: tl.id, timelineName: tl.name, marks: tl.marks, offsetSec: startSec }
+      : {
+        kind: 'playhead', timelineId: tl.id, timelineName: tl.name, recordFrame: tl.playheadFrame,
+        startSec, endSec: endSec ?? TO_END_SEC,
+      };
+    const r = await bridge.placeRange(item, target, optionsFor(entry, withAudio)) || {};
+    if (!r.placed) return done(fail(r.reason || 'APPEND_FAILED'));
+    const warnings = Array.isArray(r.warnings) ? r.warnings.slice() : [];
+    if (withAudio && r.audioPlaced === false) warnings.push(AUDIO_WARNING);
+    library.touch(entry.id);
+    return done({ ok: true, mode, trackIndex: r.trackIndex, shortBySec: r.shortBySec || 0, warnings });
+  }
+
+  /**
+   * @param {{entryId: string, mode: 'slot'|'playhead'|'pool', startSec: number, endSec?: number, withAudio?: boolean}} req
+   * @returns {Promise<{ok: boolean, reason?: string, mode: string, trackIndex?: number, shortBySec?: number, warnings: string[], entryId: string}>}
+   */
+  async function place(req) {
+    const r = req || {};
+    // One placement at a time: a second click must not take its snapshot mid-placement.
+    if (busy) return { ok: false, reason: 'BUSY', mode: r.mode, warnings: [], entryId: r.entryId };
+    if (!MODES.has(r.mode)) throw new Error('Invalid place request');
+    busy = true;
+    try {
+      return await run(r);
+    } finally {
+      busy = false;
+    }
+  }
+
+  return { place };
+}
+
+module.exports = { createPlacer };

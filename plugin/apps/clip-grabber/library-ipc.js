@@ -1,0 +1,149 @@
+'use strict';
+
+// Library, analysis and media IPC for Clip Grabber. The renderer never sees a
+// file path here: library files, filmstrips and proxies go out as es-media ids
+// (core/media-protocol.js), registered only when they are handed out. Scenes and
+// filmstrip frame counts travel over IPC, so es-media serves only the video, the
+// proxy and filmstrip.jpg.
+
+const path = require('path');
+const { cacheDirFor } = require('./analysis');
+
+const FILMSTRIP_FILE = 'filmstrip.jpg';
+const CACHE_ROOT = '.editingsuite-cache';
+const MAX_ID_LENGTH = 200;
+
+const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
+
+// The entry's own analysis folder, or null when its name would point anywhere
+// else (a corrupt videoId such as '../x'): deleting must never reach outside it.
+function safeCacheDir(entry) {
+  const dir = cacheDirFor(entry);
+  const root = path.join(path.dirname(entry.path), CACHE_ROOT);
+  const name = path.basename(dir);
+  if (path.dirname(dir) !== root || name === '.' || name === '..') return null;
+  return dir;
+}
+
+// Only the filters library.list understands, each of the right type.
+function cleanFilters(f) {
+  const out = {};
+  if (!f || typeof f !== 'object') return out;
+  if (typeof f.query === 'string') out.query = f.query;
+  if (typeof f.project === 'string' || f.project === null) out.project = f.project;
+  if (Number.isInteger(f.height)) out.height = f.height;
+  if (typeof f.tag === 'string') out.tag = f.tag;
+  if (Number.isInteger(f.limit) && f.limit >= 0) out.limit = f.limit;
+  return out;
+}
+
+/**
+ * Registers library:*, analysis:* and the analysis:ready event.
+ * @param {object} ipcMain an ipcMain already wrapped by guardIpcMain
+ * @param {object} deps {library, analyzer, mediaRegistry, libraryStatus: {ok, error},
+ *   getWindow, fs: {existsSync, promises: {rm}}}
+ */
+function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, libraryStatus, getWindow, fs }) {
+  const status = libraryStatus || { ok: true, error: null };
+
+  function mediaView(entry) {
+    if (!entry) return null;
+    const { path: file, ...rest } = entry;
+    const strip = path.join(cacheDirFor(entry), FILMSTRIP_FILE);
+    let hasStrip = false;
+    try { hasStrip = fs.existsSync(strip); } catch { /* treat as absent */ }
+    return {
+      ...rest,
+      mediaId: mediaRegistry.register(file),
+      cache: { filmstrip: hasStrip ? mediaRegistry.register(strip) : null },
+    };
+  }
+
+  function analysisView(state) {
+    const s = state || { status: 'none' };
+    const ready = s.status === 'ready';
+    const out = {
+      status: s.status,
+      filmstripId: ready && s.filmstrip ? mediaRegistry.register(s.filmstrip) : null,
+      frames: ready && Number.isFinite(s.frames) ? s.frames : null,
+      scenes: ready && Array.isArray(s.scenes) ? s.scenes.slice() : null,
+    };
+    if (s.error) out.error = String(s.error);
+    return out;
+  }
+
+  function entryOrThrow(id) {
+    if (!validId(id)) throw new Error('Invalid library id');
+    const entry = library.get(id);
+    if (!entry) throw new Error('Unknown library entry');
+    return entry;
+  }
+
+  ipcMain.handle('library:status', () => ({ ok: !!status.ok, error: status.error == null ? null : String(status.error) }));
+
+  ipcMain.handle('library:list', (_e, filters) => library.list(cleanFilters(filters)).map(mediaView));
+
+  ipcMain.handle('library:get', (_e, id) => {
+    if (!validId(id)) throw new Error('Invalid library id');
+    return mediaView(library.get(id));
+  });
+
+  // library.setTags validates the tags and throws 'Invalid tags'.
+  ipcMain.handle('library:setTags', (_e, id, tags) => {
+    if (!validId(id)) throw new Error('Invalid library id');
+    return mediaView(library.setTags(id, tags));
+  });
+
+  // Deletes the file from disk, then its analysis folder, then the entry. A file
+  // that can't be deleted (open in Resolve, say) keeps everything as it was.
+  ipcMain.handle('library:delete', async (_e, id) => {
+    if (!validId(id)) throw new Error('Invalid library id');
+    const entry = library.get(id);
+    if (!entry) return false;
+    try {
+      await fs.promises.rm(entry.path, { force: true });
+    } catch (err) {
+      const inUse = err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES');
+      throw new Error(inUse
+        ? 'The file could not be deleted. It may be open in Resolve or another app.'
+        : `The file could not be deleted: ${(err && err.message) || err}`);
+    }
+    const cacheDir = safeCacheDir(entry);
+    if (cacheDir) {
+      try {
+        await fs.promises.rm(cacheDir, { recursive: true, force: true });
+      } catch (err) {
+        console.error('Editing Suite: removing the analysis cache failed', err);
+      }
+    }
+    library.remove(id);
+    return true;
+  });
+
+  // Analysis is lazy for clips that never had one (e.g. migrated from v1): asking queues it.
+  ipcMain.handle('analysis:get', (_e, id) => {
+    const entry = entryOrThrow(id);
+    if (entry.missing) return analysisView({ status: 'failed', error: 'FILE_MISSING' });
+    let state = analyzer.status(entry);
+    if (state.status === 'none') {
+      analyzer.enqueue(entry);
+      state = analyzer.status(entry);
+      if (state.status === 'none') state = { status: 'queued' };
+    }
+    return analysisView(state);
+  });
+
+  // The 540p H.264 preview proxy, built on first use; resolves with its media id.
+  ipcMain.handle('analysis:proxy', async (_e, id) => {
+    const entry = entryOrThrow(id);
+    const file = await analyzer.proxy(entry);
+    return mediaRegistry.register(file);
+  });
+
+  analyzer.on('ready', (entryId, state) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('analysis:ready', { entryId, ...analysisView(state) });
+  });
+}
+
+module.exports = { registerLibraryIpc, safeCacheDir };

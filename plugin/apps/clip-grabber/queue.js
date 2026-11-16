@@ -9,7 +9,8 @@ const PHASE_STATUS = { downloading: 'downloading', converting: 'converting', imp
 const FINISHED = new Set(['done', 'error', 'cancelled']);
 
 // Runs jobs strictly one at a time, in the order they were added.
-// runJob(job, {signal, onProgress}) -> Promise<result>. A rejection whose
+// runJob(job, {signal, onProgress}) -> Promise<result>; a result's entryId (the
+// library entry of the download) is copied onto the done JobState. A rejection whose
 // message is CANCELLED marks the job cancelled; any other rejection is an error.
 // `now` is injectable so the progress throttle can be tested without timers.
 function createQueue(runJob, { now = Date.now } = {}) {
@@ -103,7 +104,12 @@ function createQueue(runJob, { now = Date.now } = {}) {
       }
     };
     p.then(
-      (result) => settle({ status: 'done', result, message: null }),
+      (result) => settle({
+        status: 'done',
+        result,
+        message: null,
+        entryId: result && typeof result.entryId === 'string' ? result.entryId : null,
+      }),
       (err) => {
         const message = err && err.message != null ? err.message : String(err);
         if (message === 'CANCELLED') settle({ status: 'cancelled', message: null });
@@ -140,10 +146,8 @@ function createQueue(runJob, { now = Date.now } = {}) {
         title: job.title == null ? null : job.title,
         thumbnail: job.thumbnail == null ? null : job.thumbnail,
         videoId: job.videoId == null ? null : job.videoId,
-        offsetSec: typeof job.offsetSec === 'number' && Number.isFinite(job.offsetSec) ? job.offsetSec : 0,
-        height: job.cached && job.cached.height != null ? job.cached.height : null,
-        timelineId: job.snapshot ? job.snapshot.timelineId ?? null : null,
-        timelineName: job.snapshot ? job.snapshot.timelineName ?? null : null,
+        height: null, // set by the service's first progress event
+        entryId: null, // the library entry, once the job is done
         status: 'queued',
         percent: null,
         speedBps: null,

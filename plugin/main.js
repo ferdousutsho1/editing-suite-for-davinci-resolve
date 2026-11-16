@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, protocol } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
@@ -8,11 +8,13 @@ const WorkflowIntegration = require('./WorkflowIntegration.node');
 const { createBridge } = require('./core/resolve-bridge');
 const { createResolveConnection } = require('./core/resolve-connection');
 const { createSettings, DEFAULTS } = require('./core/settings');
-const { createLibrary } = require('./core/library');
+const { openLibrary, migrateSettingsHistory } = require('./core/library');
+const { MEDIA_SCHEME, MEDIA_PRIVILEGES, createMediaRegistry, createProtocolHandler } = require('./core/media-protocol');
 const { locateTools, installYtDlp, updateYtDlp, detectEncoder } = require('./core/tools');
 const ytdlp = require('./apps/clip-grabber/ytdlp');
 const { createQueue } = require('./apps/clip-grabber/queue');
 const { createGrabberService } = require('./apps/clip-grabber/service');
+const { createAnalyzer } = require('./apps/clip-grabber/analysis');
 const { registerClipGrabberIpc } = require('./apps/clip-grabber/ipc');
 const { isAllowedUrl } = require('./core/ipc-guard');
 
@@ -22,6 +24,10 @@ const UI_FILE = path.join(__dirname, 'ui', 'index.html');
 const UI_URL = pathToFileURL(UI_FILE).href; // the only page allowed to call IPC
 
 let mainWindow = null;
+
+// es-media:// serves library videos, proxies and filmstrips to the sandboxed page by
+// opaque id (core/media-protocol.js). Schemes must be registered before app ready.
+protocol.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: MEDIA_PRIVILEGES }]);
 
 // Cached Resolve connection; a failed connection is retried on the next call,
 // and after cleanup nothing may (re)initialize the Resolve interface.
@@ -123,25 +129,31 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) =>
     allowedPermission(permission, (details && details.requestingUrl) || requestingOrigin));
 
-  const settings = createSettings(path.join(app.getPath('appData'), 'EditingSuite'), DEFAULTS(app.getPath('documents')));
-  const library = createLibrary(path.join(app.getPath('appData'), 'EditingSuite'));
-  try {
-    // One-time: v1 history -> library. settings.history stays in place
-    // (kept for rollback; v2 Task 7 clears it). A failure must not block the window.
-    library.migrateHistory(settings.get().history);
-  } catch (err) {
-    console.error('Editing Suite: migrating the v1 history failed', err);
-  }
+  // Only ids handed to the renderer resolve (registered by the library IPC); the window
+  // uses the default session, which is where `protocol` registers.
+  const mediaRegistry = createMediaRegistry();
+  protocol.handle(MEDIA_SCHEME, createProtocolHandler(mediaRegistry, { fs }));
+
+  const dataDir = path.join(app.getPath('appData'), 'EditingSuite');
+  const settings = createSettings(dataDir, DEFAULTS(app.getPath('documents')));
+  // An unreadable library.json must not block the window: the app runs on an empty
+  // in-memory library and library:status tells the UI why.
+  const { library, status: libraryStatus } = openLibrary(dataDir);
+  // One-time: v1 history -> library, then settings.history is cleared. Failures are logged.
+  migrateSettingsHistory(library, libraryStatus, settings);
   try {
     await refreshTools();
   } catch (err) {
     console.error('Editing Suite: locating tools failed', err);
   }
 
+  // Filmstrip, scene cuts and preview proxies, with the located ffmpeg (read at use time).
+  const analyzer = createAnalyzer({ getFfmpeg: async () => tools.ffmpeg, settings });
+
   const service = createGrabberService({
     settings,
     library,
-    bridge,
+    analyzer,
     ytdlp,
     fs: { existsSync: fs.existsSync, mkdirSync: fs.mkdirSync, copyFile: fs.promises.copyFile },
     tools,
@@ -154,6 +166,9 @@ app.whenReady().then(async () => {
     bridge,
     settings,
     library,
+    libraryStatus,
+    analyzer,
+    mediaRegistry,
     queue,
     ytdlp,
     installYtDlp,
