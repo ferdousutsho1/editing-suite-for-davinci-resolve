@@ -39,8 +39,15 @@ test('qualityOptions availability and converts', () => {
 });
 
 test('pickFormats 1080 prefers H.264 even when AV1 has higher tbr', () => assert.deepEqual(pickFormats(info, 1080), {
-  formatSpec: '137+140', height: 1080, codec: 'avc1', hdr: false, transcode: { video: false, audio: false },
+  formatSpec: '137+140', height: 1080, codec: 'avc1', fps: 60, hdr: false, transcode: { video: false, audio: false },
 }));
+
+test('pickFormats reports the chosen stream fps, null when yt-dlp gives none', () => {
+  const withFps = { formats: info.formats.map((f) => (f.format_id === '137' ? { ...f, fps: 29.97 } : f)) };
+  assert.equal(pickFormats(withFps, 1080).fps, 29.97);
+  const noFps = { formats: info.formats.map((f) => { const c = { ...f }; delete c.fps; return c; }) };
+  assert.equal(pickFormats(noFps, 1080).fps, null);
+});
 
 test('pickFormats 2160 falls back to AV1 over VP9', () => assert.equal(pickFormats(info, 2160).formatSpec, '401+140'));
 

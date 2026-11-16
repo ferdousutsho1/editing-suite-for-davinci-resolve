@@ -133,10 +133,10 @@ function freeRange({ startSec, endSec, tlFps, clipFps, clipFrames }) {
   };
 }
 
-// An exclusive end frame (as sourceRange / freeRange return it while
-// APPEND_END_INCLUSIVE is false) as the inclusive Out that Media Pool marks use.
+// The endFrame of a sourceRange / freeRange result (in the AppendToTimeline
+// convention, APPEND_END_INCLUSIVE) as the inclusive Out that Media Pool marks use.
 function exclusiveToInclusiveOut(endFrame) {
-  return endFrame - 1;
+  return APPEND_END_INCLUSIVE ? endFrame : endFrame - 1;
 }
 
 // Lowest track >= 2 with nothing overlapping [recStart, recEnd); tracks[0] is track 1 and never used.

@@ -169,6 +169,7 @@ function pickFormats(info, quality) {
   const video = chosen.f;
   const transcodeVideo = codec === 'vp9';
   const hdr = !isSdr(video);
+  const fps = num(video.fps) || null;
 
   // A combined stream is taken as-is; its own audio decides the audio transcode.
   if (chosen.hasAudio) {
@@ -176,6 +177,7 @@ function pickFormats(info, quality) {
       formatSpec: String(video.format_id),
       height,
       codec,
+      fps,
       hdr,
       transcode: { video: transcodeVideo, audio: !isAac(video) },
     };
@@ -186,6 +188,7 @@ function pickFormats(info, quality) {
     formatSpec: audio ? `${video.format_id}+${audio.format_id}` : String(video.format_id),
     height,
     codec,
+    fps,
     hdr,
     transcode: { video: transcodeVideo, audio: audio ? !isAac(audio) : false },
   };

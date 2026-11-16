@@ -2,8 +2,9 @@
 
 // es-media:// protocol core. Lets the sandboxed renderer's <video>/<img> load only files this
 // app downloaded, through opaque ids, with HTTP Range support so seeking works.
-// main.js (Task 7) registers MEDIA_SCHEME with MEDIA_PRIVILEGES before app ready and wraps
-// handleMediaRequest's result in `new Response(body, { status, headers })`.
+// main.js registers MEDIA_SCHEME with MEDIA_PRIVILEGES before app ready, then hands
+// createProtocolHandler(registry) to protocol.handle (it wraps handleMediaRequest's result
+// in `new Response(body, { status, headers })`).
 
 const nodeFs = require('fs');
 const path = require('path');
@@ -118,13 +119,26 @@ async function handleMediaRequest(request, registry, { fs = nodeFs } = {}) {
   const filePath = registry.resolve(id);
   if (!filePath) return notFound();
 
-  let stat;
+  // Open first, then stat the open handle: a file deleted between the registry check and
+  // here is a clean 404, and the stat and the stream are of the same file.
+  let fh;
   try {
-    stat = await fs.promises.stat(filePath);
+    fh = await fs.promises.open(filePath, 'r');
   } catch {
     return notFound();
   }
-  if (!stat.isFile()) return notFound();
+  const close = () => { fh.close().catch(() => {}); };
+  let stat;
+  try {
+    stat = await fh.stat();
+  } catch {
+    close();
+    return notFound();
+  }
+  if (!stat.isFile()) {
+    close();
+    return notFound();
+  }
 
   const size = stat.size;
   const baseHeaders = {
@@ -135,6 +149,7 @@ async function handleMediaRequest(request, registry, { fs = nodeFs } = {}) {
 
   const range = parseRange(getHeader(request.headers, 'range'), size);
   if (range === 'unsatisfiable') {
+    close();
     return { status: 416, headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` }, body: null };
   }
 
@@ -147,9 +162,13 @@ async function handleMediaRequest(request, registry, { fs = nodeFs } = {}) {
   if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
   const status = range ? 206 : 200;
 
-  if (isHead || length === 0) return { status, headers, body: null };
+  if (isHead || length === 0) {
+    close();
+    return { status, headers, body: null };
+  }
 
-  const stream = fs.createReadStream(filePath, { start, end });
+  // The stream owns the handle from here (autoClose closes it when the stream ends or is destroyed).
+  const stream = fh.createReadStream({ start, end });
   // Readable.toWeb destroys the node stream when the web stream is cancelled; the abort hook
   // covers a request that is aborted before anyone reads the body.
   if (request.signal && typeof request.signal.addEventListener === 'function') {
@@ -158,6 +177,20 @@ async function handleMediaRequest(request, registry, { fs = nodeFs } = {}) {
     else request.signal.addEventListener('abort', destroy, { once: true });
   }
   return { status, headers, body: Readable.toWeb(stream) };
+}
+
+// The protocol.handle callback main.js registers: Electron passes a fetch Request and
+// wants a Response back. The request's AbortSignal is passed on, so a cancelled
+// <video> range request closes its file.
+function createProtocolHandler(registry, { fs = nodeFs, Response: ResponseCtor = globalThis.Response } = {}) {
+  return async (req) => {
+    const r = await handleMediaRequest(
+      { url: req.url, headers: req.headers, method: req.method, signal: req.signal },
+      registry,
+      { fs },
+    );
+    return new ResponseCtor(r.body, { status: r.status, headers: r.headers });
+  };
 }
 
 module.exports = {
@@ -169,4 +202,5 @@ module.exports = {
   parseMediaUrl,
   createMediaRegistry,
   handleMediaRequest,
+  createProtocolHandler,
 };

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createLibrary } = require('../plugin/core/library');
+const { createLibrary, openLibrary, migrateSettingsHistory, normalizeTags } = require('../plugin/core/library');
 
 function withDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-lib-'));
@@ -287,3 +287,82 @@ test('dropping malformed entries on load keeps a .bak of the original file', () 
     fs.rmSync(dir2, { recursive: true, force: true });
   }
 }));
+
+// ---- startup (Task 7): an unreadable library must not block the window
+
+const denied = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+
+test('openLibrary: a readable library is ok', () => withDir((dir) => {
+  const { library, status } = openLibrary(dir);
+  assert.deepEqual(status, { ok: true, error: null });
+  library.add(fields(1));
+  assert.ok(fs.existsSync(path.join(dir, 'library.json')));
+}));
+
+test('openLibrary: an unreadable library.json gives an empty in-memory library that never writes', () => withDir((dir) => {
+  const file = path.join(dir, 'library.json');
+  const original = JSON.stringify({ version: 1, entries: [{ id: 'k', path: 'D:/k.mp4', tags: [] }] });
+  fs.writeFileSync(file, original);
+  const { library, status } = openLibrary(dir, { readFileSync: denied });
+  assert.deepEqual(status, { ok: false, error: 'Library could not be read: EACCES' });
+  assert.deepEqual(library.list(), []);
+  const e = library.add(fields(1));
+  assert.equal(library.get(e.id).title, 'Title 1', 'it still works for this session');
+  library.setTags(e.id, ['x']);
+  library.touch(e.id);
+  library.remove(e.id);
+  library.migrateHistory([{ videoId: 'h', path: 'D:/h.mp4', at: '2026-01-01T00:00:00Z' }]);
+  assert.equal(fs.readFileSync(file, 'utf8'), original, 'the real file is never overwritten');
+  assert.deepEqual(fs.readdirSync(dir), ['library.json']);
+}));
+
+test('migrateSettingsHistory: migrates once, then clears settings.history', () => withDir((dir) => {
+  const updates = [];
+  let state = { history: [{ videoId: 'h', url: 'u', title: 'T', height: 720, path: 'D:/h.mp4', at: '2026-01-01T00:00:00Z' }] };
+  const settings = { get: () => state, update: (p) => { updates.push(p); state = { ...state, ...p }; return state; } };
+  const { library, status } = openLibrary(dir);
+  migrateSettingsHistory(library, status, settings);
+  assert.deepEqual(library.list().map((e) => e.videoId), ['h']);
+  assert.deepEqual(updates, [{ history: [] }]);
+  migrateSettingsHistory(library, status, settings);
+  assert.equal(updates.length, 1, 'an empty history is not written again');
+}));
+
+test('migrateSettingsHistory: a library migrated earlier still gets the old history cleared', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'library.json'), JSON.stringify({ version: 1, entries: [] }));
+  const updates = [];
+  const settings = { get: () => ({ history: [{ path: 'D:/x.mp4' }] }), update: (p) => { updates.push(p); } };
+  const { library, status } = openLibrary(dir);
+  migrateSettingsHistory(library, status, settings);
+  assert.deepEqual(library.list(), [], 'never migrated twice');
+  assert.deepEqual(updates, [{ history: [] }]);
+}));
+
+test('migrateSettingsHistory: an unavailable library keeps settings.history', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'library.json'), '{}');
+  const updates = [];
+  const settings = { get: () => ({ history: [{ path: 'D:/x.mp4' }] }), update: (p) => { updates.push(p); } };
+  const { library, status } = openLibrary(dir, { readFileSync: denied });
+  migrateSettingsHistory(library, status, settings);
+  assert.deepEqual(updates, []);
+  assert.deepEqual(library.list(), []);
+}));
+
+test('migrateSettingsHistory: a failed migration keeps settings.history and does not throw', () => withDir((dir) => {
+  const updates = [];
+  const settings = { get: () => ({ history: [{ path: 'D:/x.mp4' }] }), update: (p) => { updates.push(p); } };
+  const library = { migrateHistory: () => { throw new Error('disk full'); } };
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    migrateSettingsHistory(library, { ok: true, error: null }, settings);
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(updates, []);
+}));
+
+test('normalizeTags is exported for the settings validator', () => {
+  assert.deepEqual(normalizeTags([' a ', 'A', 'b', '']), ['a', 'b']);
+  assert.throws(() => normalizeTags('a'), { message: 'Invalid tags' });
+});

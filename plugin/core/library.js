@@ -42,17 +42,21 @@ function normalizeTags(tags) {
 // The cross-project B-roll library: every download ever made, uncapped, in one
 // library.json under `dir`. Writes are atomic (tmp + rename); a corrupt file
 // is kept as library.json.bak and an empty library is used.
+// `memory: true` gives an empty library that never touches the disk (used when
+// library.json can't be read, so the real file is never overwritten).
 function createLibrary(dir, {
   exists = fs.existsSync,
   now = () => new Date().toISOString(),
   newId = crypto.randomUUID,
   readFileSync = fs.readFileSync,
+  memory = false,
 } = {}) {
   const file = path.join(dir, 'library.json');
   const tmp = file + '.tmp';
   const bak = file + '.bak';
 
   function load() {
+    if (memory) return [];
     let raw;
     try {
       raw = readFileSync(file, 'utf8');
@@ -77,6 +81,7 @@ function createLibrary(dir, {
   }
 
   function save() {
+    if (memory) return;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries }, null, 2));
     fs.renameSync(tmp, file);
@@ -212,7 +217,7 @@ function createLibrary(dir, {
     // One-time import of v1 settings.history. Runs only while library.json does
     // not exist; even an empty history writes the file, so it never runs twice.
     migrateHistory(history) {
-      if (fs.existsSync(file)) return;
+      if (memory || fs.existsSync(file)) return;
       const migrated = [];
       for (const h of Array.isArray(history) ? history : []) {
         if (!h || typeof h !== 'object' || !h.path) continue;
@@ -229,4 +234,32 @@ function createLibrary(dir, {
   };
 }
 
-module.exports = { createLibrary };
+// Opens the library at startup. An unreadable library.json must not block the
+// window: the app then runs on an empty in-memory library, and `status` says why
+// (the UI shows "Library unavailable: <error>").
+function openLibrary(dir, opts = {}) {
+  try {
+    return { library: createLibrary(dir, opts), status: { ok: true, error: null } };
+  } catch (err) {
+    console.error('Editing Suite: the library could not be opened', err);
+    return {
+      library: createLibrary(dir, { ...opts, memory: true }),
+      status: { ok: false, error: (err && err.message) || String(err) },
+    };
+  }
+}
+
+// One-time v1 history -> library, then settings.history is emptied. Skipped for
+// an unavailable library, and a failed migration keeps the history for next time.
+function migrateSettingsHistory(library, status, settings) {
+  if (!status || !status.ok) return;
+  try {
+    const history = settings.get().history;
+    library.migrateHistory(history);
+    if (Array.isArray(history) && history.length) settings.update({ history: [] });
+  } catch (err) {
+    console.error('Editing Suite: migrating the v1 history failed', err);
+  }
+}
+
+module.exports = { createLibrary, openLibrary, migrateSettingsHistory, normalizeTags };

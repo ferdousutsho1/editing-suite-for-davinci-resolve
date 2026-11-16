@@ -385,22 +385,26 @@ function createBridge(getResolve, {
       clipAspect = parseResolution(resolution);
       timelineAspect = aspectOf(width, height);
     }
-    result.warnings = await applyPlacementOptions(video.timelineItem, audioItem, {
+    const warnings = await applyPlacementOptions(video.timelineItem, audioItem, {
       scaling, clipColor, marker, clipAspect, timelineAspect, resolve,
     });
+    // Scaling was asked for but the shapes couldn't be compared: say so rather than skip silently.
+    if (SCALING[scaling] && (clipAspect == null || timelineAspect == null)) {
+      warnings.unshift('Could not check the clip shape for scaling');
+    }
+    result.warnings = warnings;
     return result;
   }
 
-  // v1 entry point, a thin wrapper kept for the v1 service until Task 7 moves it to placeRange.
-  async function placeClip(item, snapshot, { bringAudio = false, offsetSec = 0 } = {}) {
-    const target = snapshot && {
-      kind: 'slot',
-      timelineId: snapshot.timelineId,
-      timelineName: snapshot.timelineName,
-      marks: snapshot.marks,
-      offsetSec,
-    };
-    return placeRange(item, target, { withAudio: bringAudio, scaling: 'off', clipColor: null, marker: null });
+  // The imported clip's frame rate and length, as placement needs them. Unreadable values are null.
+  async function clipInfo(item) {
+    const [fps, frames] = await Promise.all([
+      soft(() => item.GetClipProperty('FPS')),
+      soft(() => item.GetClipProperty('Frames')),
+    ]);
+    const fpsNum = parseFloat(fps);
+    const framesNum = intOrNull(frames);
+    return { fps: validFps(fpsNum) ? fpsNum : null, frames: framesNum > 0 ? framesNum : null };
   }
 
   /**
@@ -422,7 +426,7 @@ function createBridge(getResolve, {
     }
   }
 
-  return { getContext, getProjectName, importFile, placeRange, placeClip, addToMediaPool };
+  return { getContext, getProjectName, importFile, placeRange, clipInfo, addToMediaPool };
 }
 
 module.exports = { createBridge, SCALE_FILL_VALUE, SCALE_FIT_VALUE };

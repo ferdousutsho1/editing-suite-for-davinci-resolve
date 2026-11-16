@@ -238,45 +238,59 @@ test('getContext logs and reports disconnected when a Resolve call throws', asyn
   assert.ok(logged.length >= 1);
 });
 
-// ---------------------------------------------------------------- placeClip
+// ---------------------------------------------------------------- slot placement (the v1 placeClip cases)
 
-test('placeClip: timeline changed -> TIMELINE_CHANGED and nothing appended', async () => {
+// The v1 placeClip wrapper is gone (Task 7); its cases run through placeRange
+// with a slot target and no placement options, as the wrapper did.
+function v1Bridge(getResolve) {
+  const bridge = createBridge(getResolve);
+  return {
+    placeClip: (item, snap, { bringAudio = false, offsetSec = 0 } = {}) => bridge.placeRange(
+      item,
+      snap && { kind: 'slot', timelineId: snap.timelineId, timelineName: snap.timelineName, marks: snap.marks, offsetSec },
+      { withAudio: bringAudio },
+    ),
+  };
+}
+
+
+test('slot (v1): timeline changed -> TIMELINE_CHANGED and nothing appended', async () => {
   const env = makeEnv({ id: 'B' });
-  const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
+  const r = await v1Bridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
   assert.deepEqual(r, { placed: false, reason: 'TIMELINE_CHANGED' });
   assert.equal(env.calls.append.length, 0);
 });
 
-test('placeClip: marks null -> NO_MARKS', async () => {
+test('slot (v1): marks null -> NO_MARKS', async () => {
   const env = makeEnv();
-  const r = await createBridge(async () => env.resolve)
+  const r = await v1Bridge(async () => env.resolve)
     .placeClip(fakeClip(), { ...SNAP, marks: null }, { bringAudio: false, offsetSec: 2 });
   assert.deepEqual(r, { placed: false, reason: 'NO_MARKS' });
   assert.equal(env.calls.append.length, 0);
 });
 
-test('placeClip: null snapshot or no current timeline -> NO_TIMELINE', async () => {
+test('slot (v1): null snapshot or no current timeline -> NO_TIMELINE', async () => {
   const env = makeEnv();
-  const bridge = createBridge(async () => env.resolve);
+  const bridge = v1Bridge(async () => env.resolve);
   assert.deepEqual(await bridge.placeClip(fakeClip(), null, { offsetSec: 0 }), { placed: false, reason: 'NO_TIMELINE' });
   const none = makeEnv({ timeline: false });
   assert.deepEqual(
-    await createBridge(async () => none.resolve).placeClip(fakeClip(), SNAP, { offsetSec: 0 }),
+    await v1Bridge(async () => none.resolve).placeClip(fakeClip(), SNAP, { offsetSec: 0 }),
     { placed: false, reason: 'NO_TIMELINE' },
   );
 });
 
-test('placeClip: invalid timeline fps -> NO_TIMELINE', async () => {
+test('slot (v1): invalid timeline fps -> NO_TIMELINE', async () => {
   const env = makeEnv({ tlFps: '' });
-  const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
+  const r = await v1Bridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
   assert.deepEqual(r, { placed: false, reason: 'NO_TIMELINE' });
   assert.equal(env.calls.append.length, 0);
 });
 
-test('placeClip places the marked length on the first free track >= V2', async () => {
+test('slot (v1) places the marked length on the first free track >= V2', async () => {
   const env = makeEnv(); // V1 occupied at the marks, V2 free
   const item = fakeClip({ fps: '30', frames: '3000' });
-  const r = await createBridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
+  const r = await v1Bridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
   assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0, warnings: [] });
   assert.equal(env.calls.append.length, 1);
   assert.deepEqual(env.calls.append[0], [
@@ -285,10 +299,10 @@ test('placeClip places the marked length on the first free track >= V2', async (
   assert.equal(env.calls.addTrack.length, 0);
 });
 
-test('placeClip adds a video track when all are busy, using oldCount + 1', async () => {
+test('slot (v1) adds a video track when all are busy, using oldCount + 1', async () => {
   const env = makeEnv({ video: [[[86400, 87000]], [[86400, 87000]]] });
   const item = fakeClip();
-  const r = await createBridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
+  const r = await v1Bridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
   assert.deepEqual(env.calls.addTrack, ['video']);
   assert.equal(env.calls.append.length, 1);
   assert.equal(env.calls.append[0][0].trackIndex, 3);
@@ -296,10 +310,10 @@ test('placeClip adds a video track when all are busy, using oldCount + 1', async
   assert.equal(r.placed, true);
 });
 
-test('placeClip with bringAudio makes a second append with mediaType 2', async () => {
+test('slot (v1) with bringAudio makes a second append with mediaType 2', async () => {
   const env = makeEnv({ audio: [[[86000, 87000]], []] });
   const item = fakeClip();
-  const r = await createBridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: true, offsetSec: 2 });
+  const r = await v1Bridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: true, offsetSec: 2 });
   assert.equal(r.placed, true);
   assert.equal(env.calls.append.length, 2);
   assert.deepEqual(env.calls.append[1], [
@@ -307,78 +321,78 @@ test('placeClip with bringAudio makes a second append with mediaType 2', async (
   ]);
 });
 
-test('placeClip bringAudio adds an audio track when the audio tracks are busy', async () => {
+test('slot (v1) bringAudio adds an audio track when the audio tracks are busy', async () => {
   const env = makeEnv({ audio: [[[86000, 87000]]] });
-  await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: true, offsetSec: 2 });
+  await v1Bridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: true, offsetSec: 2 });
   assert.deepEqual(env.calls.addTrack, ['audio']);
   assert.equal(env.calls.append[1][0].trackIndex, 2);
 });
 
-test('placeClip: offset past the end -> OFFSET_PAST_END', async () => {
+test('slot (v1): offset past the end -> OFFSET_PAST_END', async () => {
   const env = makeEnv();
-  const r = await createBridge(async () => env.resolve)
+  const r = await v1Bridge(async () => env.resolve)
     .placeClip(fakeClip({ fps: '30', frames: '3000' }), SNAP, { bringAudio: false, offsetSec: 100 });
   assert.deepEqual(r, { placed: false, reason: 'OFFSET_PAST_END' });
   assert.equal(env.calls.append.length, 0);
 });
 
-test('placeClip: unusable clip properties -> NO_TIMELINE', async () => {
+test('slot (v1): unusable clip properties -> NO_TIMELINE', async () => {
   const env = makeEnv();
-  const r = await createBridge(async () => env.resolve)
+  const r = await v1Bridge(async () => env.resolve)
     .placeClip(fakeClip({ fps: 'x', frames: '3000' }), SNAP, { bringAudio: false, offsetSec: 2 });
   assert.deepEqual(r, { placed: false, reason: 'NO_TIMELINE' });
 });
 
-test('placeClip: a slot that no source length fits -> EMPTY_RANGE', async () => {
+test('slot (v1): a slot that no source length fits -> EMPTY_RANGE', async () => {
   const env = makeEnv({ tlFps: '60' });
   // R22b: one 24 fps source frame places 2 frames at 60 fps, past a 1-frame mark.
   const item = fakeClip({ fps: '24', frames: '3000' });
-  const r = await createBridge(async () => env.resolve)
+  const r = await v1Bridge(async () => env.resolve)
     .placeClip(item, { ...SNAP, marks: { in: 100, out: 100, durationFrames: 1 } }, { bringAudio: false, offsetSec: 0 });
   assert.deepEqual(r, { placed: false, reason: 'EMPTY_RANGE' });
   assert.equal(env.calls.append.length, 0);
 });
 
-test('placeClip: one source frame left still places one frame (R22b)', async () => {
+test('slot (v1): one source frame left still places one frame (R22b)', async () => {
   const env = makeEnv();
   const item = fakeClip({ fps: '60', frames: '3000' });
-  const r = await createBridge(async () => env.resolve)
+  const r = await v1Bridge(async () => env.resolve)
     .placeClip(item, SNAP, { bringAudio: false, offsetSec: 2999 / 60 });
   assert.equal(r.placed, true);
   assert.equal(env.calls.append[0][0].startFrame, 2999);
   assert.equal(env.calls.append[0][0].endFrame, 3000);
 });
 
-test('placeClip: a non-finite offsetSec -> NO_TIMELINE, as in v1', async () => {
+test('slot (v1): a non-finite offsetSec -> NO_TIMELINE, as in v1', async () => {
   for (const offsetSec of [NaN, Infinity, -1]) {
     const env = makeEnv();
-    const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec });
+    const r = await v1Bridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec });
     assert.deepEqual(r, { placed: false, reason: 'NO_TIMELINE' }, String(offsetSec));
     assert.equal(env.calls.append.length, 0);
   }
 });
 
-test('placeClip reports shortBySec when the clip ends before the marked length', async () => {
+test('slot (v1) reports shortBySec when the clip ends before the marked length', async () => {
   const env = makeEnv();
   // 90 source frames left of 150 wanted -> 2 s short at 30 fps.
-  const r = await createBridge(async () => env.resolve)
+  const r = await v1Bridge(async () => env.resolve)
     .placeClip(fakeClip({ fps: '30', frames: '150' }), SNAP, { bringAudio: false, offsetSec: 2 });
   assert.equal(r.placed, true);
   assert.equal(r.shortBySec, 2);
   assert.equal(env.calls.append[0][0].endFrame, 150);
 });
 
-test('placeClip: empty or falsy AppendToTimeline result -> APPEND_FAILED', async () => {
+test('slot (v1): empty or falsy AppendToTimeline result -> APPEND_FAILED', async () => {
   for (const result of [[], null, false]) {
     const env = makeEnv();
     env.appendResult = result;
-    const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
+    const r = await v1Bridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: false, offsetSec: 2 });
     assert.deepEqual(r, { placed: false, reason: 'APPEND_FAILED' });
   }
 });
 
-test('placeClip: Resolve unreachable -> NO_TIMELINE', async () => {
-  const r = await createBridge(async () => null).placeClip(fakeClip(), SNAP, { offsetSec: 2 });
+test('slot (v1): Resolve unreachable -> NO_TIMELINE', async () => {
+  const r = await v1Bridge(async () => null).placeClip(fakeClip(), SNAP, { offsetSec: 2 });
   assert.deepEqual(r, { placed: false, reason: 'NO_TIMELINE' });
 });
 
@@ -468,10 +482,10 @@ test('getContext with only V1 plans a new V2 without reading V1', async () => {
   assert.deepEqual(reads, []);
 });
 
-test('placeClip never reads the items on V1 or A1', async () => {
+test('slot (v1) never reads the items on V1 or A1', async () => {
   const env = makeEnv({ audio: [[[86000, 87000]], []] });
   const reads = countReads(env);
-  const r = await createBridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: true, offsetSec: 2 });
+  const r = await v1Bridge(async () => env.resolve).placeClip(fakeClip(), SNAP, { bringAudio: true, offsetSec: 2 });
   assert.equal(r.placed, true);
   assert.ok(!reads.includes('video:1') && !reads.includes('audio:1'), reads.join(','));
   assert.ok(reads.includes('video:2') && reads.includes('audio:2'));
@@ -672,8 +686,19 @@ test('options: a non-numeric constant on the resolve object falls back to the me
   assert.deepEqual(env.appended[0].calls, [['SetProperty', 'Scaling', SCALE_FILL_VALUE]]);
 });
 
-test('options: no scaling for a matching aspect, for scaling off, or for an unknown resolution', async () => {
-  const cases = [['1920x1080', 'fill'], ['1280x720', 'fill'], ['1080x1920', 'off'], ['', 'fill'], ['abc', 'fit']];
+test('options: an unreadable clip resolution skips scaling with a warning', async () => {
+  for (const [resolution, scaling] of [['', 'fill'], ['abc', 'fit']]) {
+    const env = makeEnv();
+    const r = await createBridge(async () => env.resolve)
+      .placeRange(fakeClip({ resolution }), PLAYHEAD, { ...NO_OPTS, scaling });
+    assert.equal(r.placed, true);
+    assert.deepEqual(r.warnings, ['Could not check the clip shape for scaling'], `${resolution} ${scaling}`);
+    assert.deepEqual(env.appended[0].calls, []);
+  }
+});
+
+test('options: no scaling for a matching aspect or for scaling off', async () => {
+  const cases = [['1920x1080', 'fill'], ['1280x720', 'fill'], ['1080x1920', 'off'], ['', 'off']];
   for (const [resolution, scaling] of cases) {
     const env = makeEnv();
     const r = await createBridge(async () => env.resolve)
@@ -729,11 +754,25 @@ test('options: false answers become warnings too', async () => {
   ]);
 });
 
-test('placeClip wrapper applies no options', async () => {
+test('placeRange without options applies none', async () => {
   const env = makeEnv();
-  await createBridge(async () => env.resolve)
-    .placeClip(fakeClip({ resolution: '1080x1920' }), SNAP, { bringAudio: false, offsetSec: 2 });
+  const r = await createBridge(async () => env.resolve).placeRange(fakeClip({ resolution: '1080x1920' }), SLOT);
+  assert.deepEqual(r.warnings, []);
   assert.deepEqual(env.appended[0].calls, []);
+});
+
+test('the v1 placeClip wrapper is gone', () => {
+  assert.equal('placeClip' in createBridge(async () => null), false);
+});
+
+// ---------------------------------------------------------------- clipInfo
+
+test('clipInfo reads the clip FPS and frame count', async () => {
+  const bridge = createBridge(async () => null);
+  assert.deepEqual(await bridge.clipInfo(fakeClip({ fps: '29.97', frames: '1800' })), { fps: 29.97, frames: 1800 });
+  assert.deepEqual(await bridge.clipInfo(fakeClip({ fps: 'x', frames: '' })), { fps: null, frames: null });
+  const broken = { GetClipProperty: async () => { throw new Error('gone'); } };
+  assert.deepEqual(await bridge.clipInfo(broken), { fps: null, frames: null });
 });
 
 // ---------------------------------------------------------------- addToMediaPool
@@ -806,7 +845,7 @@ test('placeRange never throws after a successful append when the option reads re
   const r = await createBridge(async () => env.resolve)
     .placeRange(item, PLAYHEAD, { ...NO_OPTS, scaling: 'fill', clipColor: 'Orange' });
   assert.equal(r.placed, true);
-  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(r.warnings, ['Could not check the clip shape for scaling']);
   assert.deepEqual(env.appended[0].calls, [['SetClipColor', 'Orange']], 'scaling skipped, colour still applied');
 
   const env2 = makeEnv();
@@ -818,7 +857,13 @@ test('placeRange never throws after a successful append when the option reads re
   };
   const r2 = await createBridge(async () => env2.resolve).placeRange(clip, PLAYHEAD, { ...NO_OPTS, scaling: 'fill' });
   assert.equal(r2.placed, true);
+  assert.deepEqual(r2.warnings, ['Could not check the clip shape for scaling']);
   assert.deepEqual(env2.appended[0].calls, []);
+
+  // With scaling off nothing is read, so nothing is warned about.
+  const env3 = makeEnv();
+  const r3 = await createBridge(async () => env3.resolve).placeRange(clip, PLAYHEAD, { ...NO_OPTS, scaling: 'off' });
+  assert.deepEqual(r3.warnings, []);
 });
 
 test('options: the audio item is coloured even when the video SetClipColor fails', async () => {

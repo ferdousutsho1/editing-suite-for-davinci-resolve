@@ -12,6 +12,7 @@ const {
   parseRange,
   createMediaRegistry,
   handleMediaRequest,
+  createProtocolHandler,
 } = require('../plugin/core/media-protocol');
 
 function withDir(fn) {
@@ -233,13 +234,21 @@ test('cancelling the body closes the underlying file descriptor', () =>
     const reg = createMediaRegistry();
     const id = reg.register(file);
     const streams = [];
+    // The stream comes from the FileHandle opened for the request.
     const spyFs = {
       ...fs,
-      promises: fs.promises,
-      createReadStream(...args) {
-        const s = fs.createReadStream(...args);
-        streams.push(s);
-        return s;
+      promises: {
+        ...fs.promises,
+        async open(...args) {
+          const fh = await fs.promises.open(...args);
+          const create = fh.createReadStream.bind(fh);
+          fh.createReadStream = (...a) => {
+            const s = create(...a);
+            streams.push(s);
+            return s;
+          };
+          return fh;
+        },
       },
     };
     const res = await handleMediaRequest(req(id), reg, { fs: spyFs });
@@ -253,4 +262,60 @@ test('cancelling the body closes the underlying file descriptor', () =>
     }
     assert.equal(streams[0].closed, true);
     assert.equal(streams[0].destroyed, true);
+  }));
+
+test('a file deleted after the registry check gives 404 (open first, then stat)', () =>
+  withDir(async (dir) => {
+    const file = path.join(dir, 'gone.mp4');
+    // The registry still believes the file exists: the deletion lands between resolve and open.
+    const reg = createMediaRegistry({ exists: () => true });
+    const id = reg.register(file);
+    const res = await handleMediaRequest(req(id), reg, { fs });
+    assert.equal(res.status, 404);
+    assert.equal(res.body, null);
+  }));
+
+test('the file is opened once and the handle is closed when nothing is streamed', () =>
+  withDir(async (dir) => {
+    const file = path.join(dir, 'a.mp4');
+    fs.writeFileSync(file, Buffer.alloc(100));
+    const reg = createMediaRegistry();
+    const id = reg.register(file);
+    const handles = [];
+    const spyFs = {
+      ...fs,
+      promises: {
+        ...fs.promises,
+        async open(...args) {
+          const fh = await fs.promises.open(...args);
+          handles.push(fh);
+          return fh;
+        },
+        stat() { throw new Error('stat by path must not be used'); },
+      },
+    };
+    let res = await handleMediaRequest({ ...req(id), method: 'HEAD' }, reg, { fs: spyFs });
+    assert.equal(res.status, 200);
+    res = await handleMediaRequest(req(id, 'bytes=500-'), reg, { fs: spyFs });
+    assert.equal(res.status, 416);
+    assert.equal(handles.length, 2);
+    // A closed FileHandle has fd -1.
+    for (const fh of handles) assert.equal(fh.fd, -1);
+  }));
+
+test('createProtocolHandler wraps the result in a Response for protocol.handle', () =>
+  withDir(async (dir) => {
+    const file = path.join(dir, 'a.mp4');
+    fs.writeFileSync(file, Buffer.from(Array.from({ length: 100 }, (_, i) => i)));
+    const reg = createMediaRegistry();
+    const id = reg.register(file);
+    const handler = createProtocolHandler(reg, { fs });
+    const res = await handler(new Request(`es-media://file/${id}`, { headers: { Range: 'bytes=10-19' } }));
+    assert.ok(res instanceof Response);
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('Content-Range'), 'bytes 10-19/100');
+    assert.equal(res.headers.get('Content-Type'), 'video/mp4');
+    assert.deepEqual([...Buffer.from(await res.arrayBuffer())], [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    const missing = await handler(new Request(`es-media://file/${'b'.repeat(32)}`));
+    assert.equal(missing.status, 404);
   }));
