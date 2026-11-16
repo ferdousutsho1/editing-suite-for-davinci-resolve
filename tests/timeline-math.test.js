@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, markRange, sourceRange, pickTrack, timecodeToFrames, freeRange,
+  placedLength, exclusiveToInclusiveOut,
 } = require('../plugin/core/timeline-math');
 
 test('markRange: duration follows the measured out-mark convention', () => {
@@ -23,16 +24,18 @@ test('markRange: null without both in and out', () => {
 test('sourceRange: mixed fps 24 tl / 30 clip', () => {
   const r = sourceRange({ offsetSec: 2, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 3000 });
   assert.equal(r.startFrame, 60);
-  assert.equal(r.srcFrames, 150);
+  // R22b: Resolve floors the placed length, so 151 source frames place floor(120.8) = 120.
+  assert.equal(r.srcFrames, 151);
   assert.equal(r.placedTlFrames, 120);
   assert.equal(r.shortBySec, 0);
-  assert.equal(r.endFrame, 210); // literal, valid while APPEND_END_INCLUSIVE is false
+  assert.equal(r.endFrame, 211); // literal, valid while APPEND_END_INCLUSIVE is false
   assert.equal(r.endFrame, r.startFrame + r.srcFrames - (APPEND_END_INCLUSIVE ? 1 : 0));
 });
 
 test('sourceRange: 23.976 tl / 29.97 clip', () => {
   const r = sourceRange({ offsetSec: 0, durationTlFrames: 48, tlFps: 23.976, clipFps: 29.97, clipFrames: 3000 });
-  assert.equal(r.srcFrames, 60);
+  assert.equal(r.srcFrames, 61); // R22b: floor(61 x 0.8) = 48
+  assert.equal(r.placedTlFrames, 48);
 });
 
 test('sourceRange: clip runs out', () => {
@@ -97,12 +100,12 @@ test('pickTrack: item starting exactly at recEnd is not an overlap', () => {
 });
 
 test('sourceRange: zero-length placement throws EMPTY_RANGE', () => {
-  // 1 source frame left, which rounds to 0 timeline frames
-  assert.throws(
-    () => sourceRange({ offsetSec: 4.99, durationTlFrames: 120, tlFps: 24, clipFps: 60, clipFrames: 300 }),
-    /EMPTY_RANGE/
-  );
-  // 1 timeline frame at 60 fps against a 24 fps clip rounds to 0 source frames
+  // R22b: Resolve places at least 1 timeline frame (measured: 1 frame of 59.94 on 24 -> 1),
+  // so 1 source frame left is no longer empty.
+  const one = sourceRange({ offsetSec: 4.99, durationTlFrames: 120, tlFps: 24, clipFps: 60, clipFrames: 300 });
+  assert.equal(one.srcFrames, 1);
+  assert.equal(one.placedTlFrames, 1);
+  // 1 timeline frame at 60 fps against a 24 fps clip: even 1 source frame places 2
   assert.throws(
     () => sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: 60, clipFps: 24, clipFrames: 300 }),
     /EMPTY_RANGE/
@@ -131,26 +134,23 @@ test('sourceRange: 25 fps timeline / 24 fps source never places past the marked 
   const one = sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: 25, clipFps: 24, clipFrames: 100000 });
   assert.equal(one.srcFrames, 1);
   assert.equal(one.placedTlFrames, 1);
-  // 120 tl frames at 25 = 4.8 s = 115.2 source frames: 115 places 120.
-  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 25, clipFps: 24, clipFrames: 100000 }).srcFrames, 115);
+  // R22b: 116 source frames place floor(120.83) = 120 (was 115 under rounding).
+  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 25, clipFps: 24, clipFrames: 100000 }).srcFrames, 116);
 });
 
-test('sourceRange: exact ratios are not lost to floating point; srcFrames fits the R22 definition', () => {
-  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 48, tlFps: 23.976, clipFps: 29.97, clipFrames: 3000 }).srcFrames, 60);
-  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 3000 }).srcFrames, 150);
+test('sourceRange: exact ratios are not lost to floating point; srcFrames is the largest that fits (R22b)', () => {
+  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 48, tlFps: 23.976, clipFps: 29.97, clipFrames: 3000 }).srcFrames, 61);
+  assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 3000 }).srcFrames, 151);
   for (const d of [1, 7, 100, 1000, 12345]) {
     assert.equal(sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps: 29.97, clipFps: 29.97, clipFrames: 1e6 }).srcFrames, d);
     const tl = 23.976, clip = 59.94;
     const src = sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps: tl, clipFps: clip, clipFrames: 1e6 }).srcFrames;
-    assert.ok(Math.round((src * tl) / clip) <= d, `${d}: ${src} frames place past the mark`);
-    assert.ok(Math.abs(src - (d * clip) / tl) <= 0.5 + 1e-6, `${d}: ${src} is not the nearest count`);
+    assert.equal(placedLength(src, clip, tl), d, `${d}: ${src} frames do not fill the mark`);
+    assert.ok(placedLength(src + 1, clip, tl) > d, `${d}: ${src} is not the largest count`);
   }
-  // tl 23.976 / clip 59.94 at d=1: 3 source frames place 1, 4 would place 2.
-  const tl = 23.976, clip = 59.94;
-  const src = sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: tl, clipFps: clip, clipFrames: 1e6 }).srcFrames;
-  assert.equal(src, 3);
-  assert.ok(Math.round((src * tl) / clip) <= 1);
-  assert.ok(Math.round(((src + 1) * tl) / clip) > 1);
+  // tl 23.976 / clip 59.94 at d=1: 4 source frames place 1 (measured), 5 place 2 (measured).
+  const src = sourceRange({ offsetSec: 0, durationTlFrames: 1, tlFps: 23.976, clipFps: 59.94, clipFrames: 1e6 }).srcFrames;
+  assert.equal(src, 4);
 });
 
 // ---- R22: near-equal frame rates fill the mark exactly, still without overshoot
@@ -186,6 +186,95 @@ test('sourceRange: sweep over common frame-rate pairings never overshoots and fa
   }
 });
 
+// ---------------------------------------------------------------- R22b: measured placement length
+
+// Measured in Resolve Studio 21.1 (Task 6 fix round 1): AppendToTimeline of n source frames
+// (source start 0 and 7 gave identical lengths) -> TimelineItem.GetDuration(). 474 samples, all
+// match max(1, floor(n x tlRate / clipRate)) with exact NTSC rates (N x 1000/1001).
+const MEASURED_N = [1, 2, 3, 4, 5, 7, 10, 11, 13, 50, 100, 119, 120, 121, 200, 239];
+const MEASURED = {
+  29.97: {
+    30: [1, 1, 2, 3, 4, 6, 9, 10, 12, 49, 99, 118, 119, 120, 199, 238],
+    24: [1, 2, 3, 4, 6, 8, 12, 13, 16, 62, 124, 148, 149, 151, 249, 298],
+    23.976: [1, 2, 3, 5, 6, 8, 12, 13, 16, 62, 125, 148, 150, 151, 250, 298],
+    59.94: [1, 1, 1, 2, 2, 3, 5, 5, 6, 25, 50, 59, 60, 60, 100, 119],
+    25: [1, 2, 3, 4, 5, 8, 11, 13, 15, 59, 119, 142, 143, 145, 239, 286],
+  },
+  23.976: {
+    30: [1, 1, 2, 3, 3, 5, 7, 8, 10, 39, 79, 95, 95, 96, 159, 191],
+    24: [1, 1, 2, 3, 4, 6, 9, 10, 12, 49, 99, 118, 119, 120, 199, 238],
+    23.976: [1, 2, 3, 4, 5, 7, 10, 11, 13, 50, 100, 119, 120, 121, 200, 239],
+    59.94: [1, 1, 1, 1, 2, 2, 4, 4, 5, 20, 40, 47, 48, 48, 80, 95],
+    25: [1, 1, 2, 3, 4, 6, 9, 10, 12, 47, 95, 114, 115, 116, 191, 229],
+  },
+  24: {
+    30: [1, 1, 2, 3, 4, 5, 8, 8, 10, 40, 80, 95, 96, 96, 160, 191],
+    24: [1, 2, 3, 4, 5, 7, 10, 11, 13, 50, 100, 119, 120, 121, 200, 239],
+    23.976: [1, 2, 3, 4, 5, 7, 10, 11, 13, 50, 100, 119, 120, 121, 200, 239],
+    59.94: [1, 1, 1, 1, 2, 2, 4, 4, 5, 20, 40, 47, 48, 48, 80, 95],
+    25: [1, 1, 2, 3, 4, 6, 9, 10, 12, 48, 96, 114, 115, 116, 192, 229],
+  },
+};
+
+test('placedLength matches every length measured in Resolve 21.1', () => {
+  for (const [tl, byClip] of Object.entries(MEASURED)) {
+    for (const [clip, lengths] of Object.entries(byClip)) {
+      MEASURED_N.forEach((n, i) => {
+        assert.equal(placedLength(n, Number(clip), Number(tl)), lengths[i], `${n} frames of ${clip} on ${tl}`);
+      });
+    }
+  }
+});
+
+test('placedLength: under 1 source frame places nothing', () => {
+  assert.equal(placedLength(0, 30, 24), 0);
+  assert.equal(placedLength(-3, 30, 24), 0);
+});
+
+test('R22b: a 120-frame slot is filled exactly at 30-on-29.97 and 24-on-23.976', () => {
+  const a = sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 29.97, clipFps: 30, clipFrames: 100000 });
+  assert.equal(a.placedTlFrames, 120);
+  assert.equal(a.srcFrames, 121);
+  const b = sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 23.976, clipFps: 24, clipFrames: 100000 });
+  assert.equal(b.placedTlFrames, 120);
+  assert.equal(b.srcFrames, 121);
+});
+
+test('R22b sweep: never past Out, and exactly the slot wherever some source length achieves it', () => {
+  const tlRates = [29.97, 23.976, 24, 25, 30, 50, 59.94, 60];
+  const clipRates = [30, 24, 23.976, 59.94, 25, 29.97, 50, 60];
+  for (const tlFps of tlRates) {
+    for (const clipFps of clipRates) {
+      for (const d of [1, 2, 13, 120, 1000]) {
+        const label = `tl ${tlFps} / clip ${clipFps} / ${d} frames`;
+        // Is d reachable by any source length? placedLength is monotonic, so search near d x clip / tl.
+        const guess = Math.floor((d * clipFps) / tlFps);
+        let achievable = false;
+        for (let src = Math.max(1, guess - 3); src <= guess + 3; src++) {
+          if (placedLength(src, clipFps, tlFps) === d) achievable = true;
+        }
+        let r;
+        try {
+          r = sourceRange({ offsetSec: 0, durationTlFrames: d, tlFps, clipFps, clipFrames: 1e6 });
+        } catch (e) {
+          assert.equal(e.message, 'EMPTY_RANGE', `${label}: unexpected error ${e.message}`);
+          assert.ok(!achievable, `${label}: achievable but EMPTY_RANGE`);
+          continue;
+        }
+        assert.ok(r.placedTlFrames <= d, `${label}: placed ${r.placedTlFrames}`);
+        assert.equal(r.placedTlFrames, placedLength(r.srcFrames, clipFps, tlFps), label);
+        if (achievable) assert.equal(r.placedTlFrames, d, `${label}: achievable but placed ${r.placedTlFrames}`);
+      }
+    }
+  }
+});
+
+test('exclusiveToInclusiveOut turns an exclusive end frame into an inclusive Media Pool Out', () => {
+  assert.equal(exclusiveToInclusiveOut(210), 209);
+  const r = freeRange({ startSec: 2, endSec: 7, tlFps: 24, clipFps: 30, clipFrames: 3000 });
+  assert.equal(exclusiveToInclusiveOut(r.endFrame), 209);
+});
+
 // ---------------------------------------------------------------- timecodeToFrames
 
 test('timecodeToFrames: non-drop counts nominal frames from 00:00:00:00', () => {
@@ -215,6 +304,25 @@ test('timecodeToFrames accepts ; or : before the frames field', () => {
 });
 
 test('timecodeToFrames: 29.97 without drop frame counts 30 frame numbers a second', () => {
+  assert.equal(timecodeToFrames('00:01:00:00', 29.97, false), 1800);
+});
+
+test('timecodeToFrames: a ; separator at 30/60 nominal implies drop frame even when the flag is false', () => {
+  assert.equal(timecodeToFrames('00:10:00;00', 29.97, false), 17982);
+  assert.equal(timecodeToFrames('01:00:00;00', 59.94, false), 215784);
+  assert.equal(timecodeToFrames('00:01:00;02', 30, false), 1800);
+});
+
+test('timecodeToFrames rejects drop-frame labels that do not exist', () => {
+  assert.throws(() => timecodeToFrames('00:01:00;00', 29.97, true), /BAD_TIMECODE/);
+  assert.throws(() => timecodeToFrames('00:01:00;01', 29.97, true), /BAD_TIMECODE/);
+  assert.throws(() => timecodeToFrames('00:01:00:01', 29.97, true), /BAD_TIMECODE/);
+  assert.throws(() => timecodeToFrames('00:02:00;03', 59.94, true), /BAD_TIMECODE/);
+  // every 10th minute keeps its labels, and non-zero seconds are never dropped
+  assert.equal(timecodeToFrames('00:10:00;00', 29.97, true), 17982);
+  assert.equal(timecodeToFrames('00:00:00;00', 29.97, true), 0);
+  assert.equal(timecodeToFrames('00:01:01;00', 29.97, true), 1828);
+  // a non-drop timeline has no such gaps
   assert.equal(timecodeToFrames('00:01:00:00', 29.97, false), 1800);
 });
 
@@ -252,8 +360,16 @@ test('freeRange: endSec <= startSec, a start past the end, or under 1 frame -> E
   assert.throws(() => freeRange({ ...base, startSec: 5, endSec: 4 }), /EMPTY_RANGE/);
   assert.throws(() => freeRange({ ...base, startSec: 100, endSec: 101 }), /EMPTY_RANGE/);
   assert.throws(() => freeRange({ ...base, startSec: 1, endSec: 1.01 }), /EMPTY_RANGE/);
-  // one 60 fps source frame is under half a 24 fps timeline frame
-  assert.throws(() => freeRange({ startSec: 0, endSec: 1 / 60, tlFps: 24, clipFps: 60, clipFrames: 3000 }), /EMPTY_RANGE/);
+});
+
+test('freeRange: placed length follows the measured rule; 1 source frame places at least 1', () => {
+  const one = freeRange({ startSec: 0, endSec: 1 / 60, tlFps: 24, clipFps: 60, clipFrames: 3000 });
+  assert.equal(one.srcFrames, 1);
+  assert.equal(one.placedTlFrames, 1);
+  // 121 frames of 30 on 29.97 place 120 (measured), not round(120.88) = 121
+  const r = freeRange({ startSec: 0, endSec: 121 / 30, tlFps: 29.97, clipFps: 30, clipFrames: 3000 });
+  assert.equal(r.srcFrames, 121);
+  assert.equal(r.placedTlFrames, 120);
 });
 
 test('freeRange: BAD_FPS and BAD_INPUT as sourceRange', () => {

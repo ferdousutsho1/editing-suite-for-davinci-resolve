@@ -53,6 +53,10 @@ function parseResolution(resolution) {
   return m ? aspectOf(m[1], m[2]) : null;
 }
 
+// A Resolve read whose failure must not fail the caller: a rejection (or a
+// synchronous throw) answers null instead.
+const soft = (fn) => Promise.resolve().then(fn).catch(() => null);
+
 const intOrNull = (v) => {
   const n = parseInt(v, 10);
   return Number.isFinite(n) ? n : null;
@@ -167,10 +171,11 @@ function createBridge(getResolve, {
           tl.GetStartFrame(),
           tl.GetSetting('timelineFrameRate'),
           tl.GetMarkInOut(),
-          tl.GetCurrentTimecode(),
-          tl.GetSetting('timelineDropFrameTimecode'),
-          tl.GetSetting('timelineResolutionWidth'),
-          tl.GetSetting('timelineResolutionHeight'),
+          // v2 additions are soft: a failure only nulls playheadFrame / dropFrame / width / height.
+          soft(() => tl.GetCurrentTimecode()),
+          soft(() => tl.GetSetting('timelineDropFrameTimecode')),
+          soft(() => tl.GetSetting('timelineResolutionWidth')),
+          soft(() => tl.GetSetting('timelineResolutionHeight')),
         ]);
         const fpsNum = parseFloat(fpsSetting);
         const fps = validFps(fpsNum) ? fpsNum : null;
@@ -290,11 +295,8 @@ function createBridge(getResolve, {
       await attempt('Could not set scaling', async () => videoItem.SetProperty('Scaling', await scalingValue(resolve, scaling)));
     }
     if (clipColor) {
-      await attempt('Could not set clip color', async () => {
-        const results = [await videoItem.SetClipColor(clipColor)];
-        if (audioItem) results.push(await audioItem.SetClipColor(clipColor));
-        return !results.includes(false);
-      });
+      await attempt('Could not set clip color', () => videoItem.SetClipColor(clipColor));
+      if (audioItem) await attempt('Could not set audio clip color', () => audioItem.SetClipColor(clipColor));
     }
     if (marker) {
       await attempt('Could not add the credit marker', () =>
@@ -333,7 +335,7 @@ function createBridge(getResolve, {
     try {
       if (target.kind === 'slot') {
         range = sourceRange({
-          offsetSec: target.offsetSec || 0,
+          offsetSec: target.offsetSec ?? 0, // NaN / Infinity -> BAD_INPUT -> NO_TIMELINE
           durationTlFrames: target.marks.durationFrames,
           tlFps,
           clipFps,
@@ -374,10 +376,11 @@ function createBridge(getResolve, {
     let clipAspect = null;
     let timelineAspect = null;
     if (SCALING[scaling]) {
+      // After a successful append nothing may throw: a failed read just skips scaling.
       const [resolution, width, height] = await Promise.all([
-        item.GetClipProperty('Resolution'),
-        timeline.GetSetting('timelineResolutionWidth'),
-        timeline.GetSetting('timelineResolutionHeight'),
+        soft(() => item.GetClipProperty('Resolution')),
+        soft(() => timeline.GetSetting('timelineResolutionWidth')),
+        soft(() => timeline.GetSetting('timelineResolutionHeight')),
       ]);
       clipAspect = parseResolution(resolution);
       timelineAspect = aspectOf(width, height);
@@ -400,8 +403,15 @@ function createBridge(getResolve, {
     return placeRange(item, target, { withAudio: bringAudio, scaling: 'off', clipColor: null, marker: null });
   }
 
-  // Media Pool In/Out marks on the source clip. outFrame is inclusive, as Media Pool
-  // marks are (measured in 21.1: SetMarkInOut(60, 209) reads back {in: 60, out: 209}).
+  /**
+   * Sets Media Pool In/Out marks on the source clip.
+   * `outFrame` is INCLUSIVE, as Media Pool marks are (measured in 21.1: SetMarkInOut(60, 209)
+   * reads back {in: 60, out: 209}). For a sourceRange / freeRange result pass
+   * {inFrame: range.startFrame, outFrame: exclusiveToInclusiveOut(range.endFrame)}.
+   * @param {object} item MediaPoolItem
+   * @param {{inFrame: number, outFrame: number}} marks integer source frames, inFrame <= outFrame
+   * @returns {Promise<{ok: boolean}>}
+   */
   async function addToMediaPool(item, { inFrame, outFrame } = {}) {
     if (!Number.isInteger(inFrame) || !Number.isInteger(outFrame) || inFrame < 0 || outFrame < inFrame) return { ok: false };
     try {
