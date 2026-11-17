@@ -80,11 +80,16 @@ function createMediaRegistry({ exists = nodeFs.existsSync } = {}) {
     }
   }
 
+  // Forgets a path (a deleted library file): its id no longer resolves. True when it was known.
+  function unregister(absPath) {
+    return paths.delete(idFor(absPath));
+  }
+
   function clear() {
     paths.clear();
   }
 
-  return { idFor, register, resolve, clear };
+  return { idFor, register, unregister, resolve, clear };
 }
 
 // Only `es-media://file/<32 hex>` is valid; returns the id or null.

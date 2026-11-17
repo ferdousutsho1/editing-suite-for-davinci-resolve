@@ -207,7 +207,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
       existsSync: nodeFs.existsSync,
       mkdirSync: nodeFs.mkdirSync,
       copyFile: nodeFs.promises.copyFile,
-      rename: nodeFs.promises.rename,
+      link: nodeFs.promises.link,
       unlink: nodeFs.promises.unlink,
     },
     destinationFor: (ctx) => destinationFor(ctx, settings.get()),

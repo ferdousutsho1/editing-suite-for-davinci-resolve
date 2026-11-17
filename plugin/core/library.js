@@ -156,8 +156,10 @@ function createLibrary(dir, {
       return e ? view(e) : null;
     },
 
-    // A second add of the same file (path, case-insensitive) updates that entry.
-    add(fields) {
+    // A second add of the same file (path, case-insensitive) updates that entry, but
+    // keeps what the user curated: its tags (unless replaceTags) and a known project
+    // (a null project never overwrites one). `tags` is otherwise for new entries.
+    add(fields, { replaceTags = false } = {}) {
       const f = fields || {};
       if (typeof f.path !== 'string' || !f.path) throw new Error('Invalid library entry');
       const at = now();
@@ -174,9 +176,10 @@ function createLibrary(dir, {
       const merged = Object.assign({}, old);
       for (const k of FIELDS) {
         if (k === 'tags' || k === 'lastUsedAt' || k === 'addedAt') continue;
+        if (k === 'project' && f.project == null) continue;
         if (f[k] !== undefined) merged[k] = f[k];
       }
-      if (Array.isArray(f.tags)) merged.tags = normalizeTags(f.tags);
+      if (replaceTags && Array.isArray(f.tags)) merged.tags = normalizeTags(f.tags);
       if (f.addedAt) merged.addedAt = f.addedAt;
       if (f.lastUsedAt) merged.lastUsedAt = f.lastUsedAt;
       entries[i] = merged;

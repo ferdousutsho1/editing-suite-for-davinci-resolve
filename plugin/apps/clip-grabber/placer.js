@@ -5,6 +5,7 @@
 // Everything the placement depends on is read once, when the user clicks Place.
 
 const path = require('path');
+const { constants: { COPYFILE_EXCL } } = require('fs');
 const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
 
 const MODES = new Set(['slot', 'playhead', 'pool']);
@@ -22,7 +23,7 @@ const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).t
  * @param {object} deps.bridge core/resolve-bridge (getProjectName, importFile, placeRange, addToMediaPool, clipInfo)
  * @param {object} deps.library core/library
  * @param {{get: () => object}} deps.settings
- * @param {{existsSync, mkdirSync, copyFile, rename, unlink}} deps.fs copyFile/rename/unlink return promises
+ * @param {{existsSync, mkdirSync, copyFile, link, unlink}} deps.fs copyFile/link/unlink return promises
  * @param {(ctx: object) => string} deps.destinationFor the download folder for a Resolve context
  * @param {() => Promise<object>} deps.getContext the Resolve context (bridge.getContext)
  */
@@ -37,6 +38,24 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     return ctx || {};
   }
 
+  // Puts the finished `part` at `target` without ever replacing a file there: a
+  // hard link fails with EEXIST instead of overwriting. Where links are not
+  // supported (exFAT, some network drives) an exclusive copy does the same.
+  // A target that appeared meanwhile is reused.
+  async function placeWithoutOverwrite(part, target) {
+    try {
+      await fs.link(part, target);
+      return;
+    } catch (err) {
+      if (err && err.code === 'EEXIST') return;
+    }
+    try {
+      await fs.copyFile(part, target, COPYFILE_EXCL);
+    } catch (err) {
+      if (!(err && err.code === 'EEXIST')) throw err;
+    }
+  }
+
   // Copies `entry` into `dest` (never over an existing file) and returns the
   // library entry for the copy: an existing one for that path, else a new one.
   async function copyInto(entry, dest, projectName) {
@@ -47,10 +66,9 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
       const part = `${target}.part`;
       try {
         await fs.copyFile(entry.path, part);
-        await fs.rename(part, target);
-      } catch (err) {
+        await placeWithoutOverwrite(part, target);
+      } finally {
         try { await fs.unlink(part); } catch { /* best effort */ }
-        throw err;
       }
     }
     const known = library.findByPath(target);
@@ -71,7 +89,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
         customData: `editingsuite:${entry.videoId}`,
       }
       : null;
-    return { withAudio: !!withAudio, scaling: s.scaling || 'off', clipColor: color, marker };
+    return { withAudio: !!withAudio, scaling: s.scaling || 'fill', clipColor: color, marker };
   }
 
   async function run({ entryId, mode, startSec, endSec, withAudio }) {

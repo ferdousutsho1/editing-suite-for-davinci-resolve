@@ -319,3 +319,13 @@ test('createProtocolHandler wraps the result in a Response for protocol.handle',
     const missing = await handler(new Request(`es-media://file/${'b'.repeat(32)}`));
     assert.equal(missing.status, 404);
   }));
+
+test('registry: unregister makes an id unknown (case-insensitively); unknown paths are a no-op', () => {
+  const reg = createMediaRegistry({ exists: () => true });
+  const id = reg.register('D:/Clips/A.mp4');
+  assert.equal(reg.unregister('d:/clips/a.MP4'), true);
+  assert.equal(reg.resolve(id), null);
+  assert.equal(reg.unregister('D:/never.mp4'), false);
+  // registering again brings back the same id
+  assert.equal(reg.register('D:/Clips/A.mp4'), id);
+});

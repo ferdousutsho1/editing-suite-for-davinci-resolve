@@ -366,3 +366,23 @@ test('normalizeTags is exported for the settings validator', () => {
   assert.deepEqual(normalizeTags([' a ', 'A', 'b', '']), ['a', 'b']);
   assert.throws(() => normalizeTags('a'), { message: 'Invalid tags' });
 });
+
+// ---- fix round 1: a re-add (re-download) never wipes tags or the project
+
+test('add on an existing path keeps its tags unless replaceTags is set', () => withDir((dir) => {
+  const lib = make(dir);
+  const a = lib.add(fields(1, { tags: ['first'] }));
+  lib.setTags(a.id, ['rain', 'mood']);
+  assert.deepEqual(lib.add(fields(1, { tags: ['broll'] })).tags, ['rain', 'mood']);
+  assert.deepEqual(lib.add(fields(1, { tags: ['broll'] }), { replaceTags: true }).tags, ['broll']);
+  // a new entry still takes the given tags
+  assert.deepEqual(lib.add(fields(2, { tags: ['broll'] })).tags, ['broll']);
+}));
+
+test('add on an existing path never overwrites the project with null', () => withDir((dir) => {
+  const lib = make(dir);
+  lib.add(fields(1, { project: 'Client Edit' }));
+  assert.equal(lib.add(fields(1, { project: null })).project, 'Client Edit');
+  assert.equal(lib.add(fields(1, { project: undefined })).project, 'Client Edit');
+  assert.equal(lib.add(fields(1, { project: 'Other' })).project, 'Other');
+}));

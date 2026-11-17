@@ -10,6 +10,7 @@ const path = require('path');
 const { cacheDirFor } = require('./analysis');
 
 const FILMSTRIP_FILE = 'filmstrip.jpg';
+const PROXY_FILE = 'proxy.mp4';
 const CACHE_ROOT = '.editingsuite-cache';
 const MAX_ID_LENGTH = 200;
 
@@ -117,6 +118,9 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
       }
     }
     library.remove(id);
+    // The file is gone: its ids must not resolve again, even if a file reappears there.
+    const dir = cacheDirFor(entry);
+    for (const p of [entry.path, path.join(dir, FILMSTRIP_FILE), path.join(dir, PROXY_FILE)]) mediaRegistry.unregister(p);
     return true;
   });
 

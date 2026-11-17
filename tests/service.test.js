@@ -334,3 +334,35 @@ test('a cache copy whose target already exists uses it and never copies over it'
   assert.equal(calls.download.length, 0);
   assert.equal(r.path, FILE);
 });
+
+// ---- fix round 1: against the REAL library store
+
+test('a re-download that hits the cache keeps the entry tags and project (real createLibrary)', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { createLibrary } = require('../plugin/core/library');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-svc-'));
+  try {
+    const library = createLibrary(dir, { exists: () => true });
+    const first = library.add({ videoId: 'abc', url: 'https://youtu.be/abc', title: 'My Clip', height: 1080, path: FILE, project: 'Proj', tags: [] });
+    library.setTags(first.id, ['rain', 'mood']);
+    const enqueued = [];
+    const service = createGrabberService({
+      settings: { get: () => ({ defaultTags: ['broll'] }) },
+      library,
+      analyzer: { enqueue: (e) => enqueued.push(e) },
+      ytdlp: { download: async () => { throw new Error('must not download'); } },
+      fs: { existsSync: (p) => p === FILE, mkdirSync() {}, copyFile: async () => { throw new Error('must not copy'); } },
+      tools: {},
+    });
+    const r = await service.runJob(makeJob({ projectName: null }), {});
+    assert.deepEqual(r, { path: FILE, entryId: first.id });
+    const after = library.get(first.id);
+    assert.deepEqual(after.tags, ['rain', 'mood']);
+    assert.equal(after.project, 'Proj');
+    assert.equal(library.list().length, 1);
+    assert.deepEqual(enqueued[0].tags, ['rain', 'mood']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

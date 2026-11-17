@@ -823,3 +823,22 @@ test('analysis:get on an entry whose file is missing reports FILE_MISSING and qu
     { status: 'failed', filmstripId: null, frames: null, scenes: null, error: 'FILE_MISSING' });
   assert.equal(enqueued.length, 0);
 });
+
+test('library:delete unregisters the media ids of the file, its filmstrip and its proxy', async () => {
+  const { call, mediaRegistry } = setup({ entries: [LIB_ENTRY], existing: [LIB_FILE, FILMSTRIP] });
+  const [view] = await call('library:list', {});
+  const proxyId = mediaRegistry.register(path.join(CACHE_DIR, 'proxy.mp4'));
+  assert.equal(mediaRegistry.resolve(view.mediaId), LIB_FILE);
+  assert.equal(await call('library:delete', 'e1'), true);
+  assert.equal(mediaRegistry.resolve(view.mediaId), null);
+  assert.equal(mediaRegistry.resolve(view.cache.filmstrip), null);
+  assert.equal(mediaRegistry.resolve(proxyId), null);
+});
+
+test('a library:delete that fails keeps the media ids', async () => {
+  const busy = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+  const { call, mediaRegistry } = setup({ entries: [LIB_ENTRY], rmImpl: async () => { throw busy; } });
+  const [view] = await call('library:list', {});
+  await assert.rejects(call('library:delete', 'e1'));
+  assert.equal(mediaRegistry.resolve(view.mediaId), LIB_FILE);
+});

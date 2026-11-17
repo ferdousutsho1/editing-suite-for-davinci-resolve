@@ -40,9 +40,9 @@ const SETTINGS = {
 function setup({
   entries = [ENTRY], existing = [FILE], ctxs, settings = SETTINGS, projectName = 'Proj',
   placeResult = { placed: true, timelineName: 'Main', trackIndex: 2, shortBySec: 0, warnings: [] },
-  clipInfo = { fps: 30, frames: 3000 }, onImport, poolResult = { ok: true },
+  clipInfo = { fps: 30, frames: 3000 }, onImport, poolResult = { ok: true }, onCopy, linkError,
 } = {}) {
-  const calls = { getContext: 0, importFile: [], placeRange: [], addToMediaPool: [], touch: [], add: [], copyFile: [], rename: [], mkdirSync: [], clipInfo: 0 };
+  const calls = { getContext: 0, importFile: [], placeRange: [], addToMediaPool: [], touch: [], add: [], copyFile: [], link: [], unlink: [], mkdirSync: [], clipInfo: 0 };
   const files = new Set(existing);
   const lib = entries.map((e) => ({ ...e }));
   let nextId = 1;
@@ -74,9 +74,20 @@ function setup({
   const fs = {
     existsSync: (p) => files.has(p),
     mkdirSync: (p, o) => { calls.mkdirSync.push([p, o]); },
-    copyFile: async (from, to) => { calls.copyFile.push([from, to]); files.add(to); },
-    rename: async (from, to) => { calls.rename.push([from, to]); files.delete(from); files.add(to); },
-    unlink: async (p) => { files.delete(p); },
+    copyFile: async (from, to, mode) => {
+      calls.copyFile.push([from, to, mode]);
+      if (mode && files.has(to)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      if (onCopy) onCopy(files);
+      files.add(to);
+    },
+    // link never replaces an existing name: that is what makes the copy no-overwrite.
+    link: async (from, to) => {
+      calls.link.push([from, to]);
+      if (linkError) throw Object.assign(new Error(linkError), { code: linkError });
+      if (files.has(to)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      files.add(to);
+    },
+    unlink: async (p) => { calls.unlink.push(p); files.delete(p); },
   };
   const placer = createPlacer({
     bridge, library, settings: { get: () => settings }, fs, destinationFor: () => DEST, getContext,
@@ -215,7 +226,11 @@ test('a clip from another project folder is copied into the destination and beco
   assert.deepEqual(calls.mkdirSync, [[DEST, { recursive: true }]]);
   assert.equal(calls.copyFile.length, 1);
   assert.equal(calls.copyFile[0][0], OTHER_FILE);
-  assert.deepEqual(calls.rename, [[calls.copyFile[0][1], COPY]], 'copied under a temporary name, then renamed');
+  const part = calls.copyFile[0][1];
+  assert.notEqual(part, COPY, 'copied under a temporary name');
+  assert.deepEqual(calls.link, [[part, COPY]], 'then linked into place, which never replaces a file');
+  assert.deepEqual(calls.unlink, [part]);
+  assert.equal(files.has(part), false);
   assert.ok(files.has(COPY));
   assert.equal(calls.add.length, 1);
   const added = calls.add[0];
@@ -235,7 +250,7 @@ test('an existing destination file is reused, never overwritten', async () => {
   const { placer, calls } = setup({ entries: [other], existing: [OTHER_FILE, COPY] });
   const r = await placer.place(req({ entryId: 'e9' }));
   assert.equal(calls.copyFile.length, 0);
-  assert.equal(calls.rename.length, 0);
+  assert.equal(calls.link.length, 0);
   assert.equal(calls.importFile[0][0], COPY);
   assert.equal(r.ok, true);
 });
@@ -323,4 +338,59 @@ test('a second place while one is running is refused with BUSY', async () => {
   assert.equal(s.calls.importFile.length, 1);
   // Once done, the next one runs.
   assert.equal((await s.placer.place(req())).ok, true);
+});
+
+// ---- fix round 1
+
+test('a destination file that appears during the copy is reused, never overwritten', async () => {
+  const other = { ...ENTRY, id: 'e9', path: OTHER_FILE, project: 'Old Proj' };
+  // Another writer creates the target after the existence check, while the copy runs.
+  const { placer, calls, files } = setup({ entries: [other], existing: [OTHER_FILE], onCopy: (f) => f.add(COPY) });
+  const r = await placer.place(req({ entryId: 'e9' }));
+  assert.equal(r.ok, true);
+  assert.equal(calls.link.length, 1, 'the link was refused with EEXIST');
+  assert.equal(calls.copyFile.filter((c) => c[1] === COPY).length, 0, 'nothing was written to the target');
+  assert.equal(files.has(calls.copyFile[0][1]), false, 'the .part file is removed');
+  assert.equal(calls.importFile[0][0], COPY);
+});
+
+test('where hard links are not supported, the copy falls back to an exclusive copy', async () => {
+  const other = { ...ENTRY, id: 'e9', path: OTHER_FILE, project: 'Old Proj' };
+  const { placer, calls, files } = setup({ entries: [other], existing: [OTHER_FILE], linkError: 'ENOTSUP' });
+  const r = await placer.place(req({ entryId: 'e9' }));
+  assert.equal(r.ok, true);
+  const part = calls.copyFile[0][1];
+  assert.deepEqual(calls.copyFile[1], [part, COPY, require('node:fs').constants.COPYFILE_EXCL]);
+  assert.ok(files.has(COPY));
+  assert.equal(files.has(part), false);
+});
+
+test('the exclusive fallback reuses a target that appeared meanwhile', async () => {
+  const other = { ...ENTRY, id: 'e9', path: OTHER_FILE, project: 'Old Proj' };
+  const { placer, calls } = setup({
+    entries: [other], existing: [OTHER_FILE], linkError: 'EPERM', onCopy: (f) => f.add(COPY),
+  });
+  const r = await placer.place(req({ entryId: 'e9' }));
+  assert.equal(r.ok, true);
+  assert.equal(calls.importFile[0][0], COPY);
+});
+
+test('a project switch during the copy -> PROJECT_CHANGED and nothing is imported', async () => {
+  const other = { ...ENTRY, id: 'e9', path: OTHER_FILE, project: 'Old Proj' };
+  let open = 'Proj';
+  const { placer, calls } = setup({
+    entries: [other], existing: [OTHER_FILE], projectName: () => open, onCopy: () => { open = 'Another'; },
+  });
+  const r = await placer.place(req({ entryId: 'e9' }));
+  assert.equal(calls.copyFile.length, 1, 'the copy ran first');
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'PROJECT_CHANGED');
+  assert.equal(r.entryId, 'new-1', 'the copy is still a library entry');
+  assert.equal(calls.importFile.length, 0);
+});
+
+test('scaling falls back to fill, the settings default', async () => {
+  const { placer, calls } = setup({ settings: { ...SETTINGS, scaling: undefined } });
+  await placer.place(req());
+  assert.equal(calls.placeRange[0][2].scaling, 'fill');
 });
