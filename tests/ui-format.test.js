@@ -481,3 +481,28 @@ test('the settings colour lists match what settings:update accepts', () => {
   assert.deepEqual(F.CLIP_COLORS, CLIP_COLORS);
   assert.deepEqual(F.MARKER_COLORS, MARKER_COLORS);
 });
+
+// ---- final fix wave: the Library duration filter (I5)
+
+test('LENGTHS: the duration filter options shared by Search and the Library', () => {
+  assert.deepEqual(F.LENGTHS, [['any', 'Any length'], ['short', 'Under 4 min'], ['medium', '4–20 min'], ['long', 'Over 20 min']]);
+});
+
+test('filterLibrary: the toolbar duration bucket on listed entries; unknown durations only under Any', () => {
+  const list = [{ id: 'a', duration: 12 }, { id: 'b', duration: 600 }, { id: 'c', duration: 3600 }, { id: 'd', duration: null }, { id: 'e' }];
+  const ids = (v) => F.filterLibrary(list, v).map((e) => e.id);
+  assert.deepEqual(ids({ duration: '' }), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(ids({ duration: 'any' }), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(ids({}), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(ids({ duration: 'short' }), ['a']);
+  assert.deepEqual(ids({ duration: 'medium' }), ['b']);
+  assert.deepEqual(ids({ duration: 'long' }), ['c']);
+  assert.deepEqual(F.filterLibrary(null, { duration: 'short' }), []);
+});
+
+test('hasLibraryFilters counts the duration filter, and libraryFilters leaves it out of library:list', () => {
+  assert.equal(F.hasLibraryFilters({ duration: 'long' }), true);
+  assert.equal(F.hasLibraryFilters({ duration: 'any' }), false);
+  assert.equal(F.hasLibraryFilters({ duration: '' }), false);
+  assert.deepEqual(F.libraryFilters({ duration: 'long' }), {});
+});

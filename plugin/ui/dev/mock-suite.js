@@ -46,7 +46,10 @@
   var folder = media + '\\Editing Suite\\YouTube B-Roll\\';
 
   // ---- Library: 8 entries over 3 projects, one missing (v2 shape: media ids, no paths) ----
-  // Every entry plays the 12 s 30 fps sample, so duration and fps match it.
+  // Every entry plays the 12 s 30 fps sample (the analysis reports its real 360
+  // frames, which the player uses); the listed durations vary, one is unknown,
+  // so the Library's length filter has something to filter.
+  var DURATIONS = [12, 3600, 60, 12, 134, 260, 1500, null];
   var LIB = [
     // [videoId, title, channel, height, project, addedAt, tags, missing]
     [ID, 'Big Buck Bunny 60fps 4K', 'Blender', 1080, 'Editing Suite', '2026-11-14T10:00:00Z', ['animation']],
@@ -62,7 +65,7 @@
   var library = LIB.map(function (l, i) {
     return {
       id: 'mock-entry-' + (i + 1), videoId: l[0], url: 'https://www.youtube.com/watch?v=' + l[0], title: l[1], channel: l[2],
-      thumbnail: 'https://i.ytimg.com/vi/' + l[0] + '/hqdefault.jpg', duration: 12, height: l[3], fps: 30, codec: i === 2 ? 'hevc' : 'avc1',
+      thumbnail: 'https://i.ytimg.com/vi/' + l[0] + '/hqdefault.jpg', duration: DURATIONS[i], height: l[3], fps: 30, codec: i === 2 ? 'hevc' : 'avc1',
       project: l[4], tags: l[6], addedAt: l[5], lastUsedAt: null, missing: !!l[7],
       mediaId: hexId(i + 1), cache: { filmstrip: l[7] ? null : FILMSTRIP_ID },
     };

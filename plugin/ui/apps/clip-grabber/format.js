@@ -397,7 +397,21 @@
     return out;
   }
 
-  function hasLibraryFilters(v) { return Object.keys(libraryFilters(v)).length > 0; }
+  // The duration filter options, shared by Search and the Library toolbar.
+  var LENGTHS = [['any', 'Any length'], ['short', 'Under 4 min'], ['medium', '4–20 min'], ['long', 'Over 20 min']];
+
+  // The Library's duration filter runs here, on the listed entries, so its
+  // buckets are exactly Search's (filterByDuration); library:list has no limit,
+  // so nothing is cut off before it. Unknown durations show only under Any.
+  function filterLibrary(entries, v) {
+    var bucket = v && typeof v.duration === 'string' ? v.duration : '';
+    return filterByDuration(Array.isArray(entries) ? entries : [], bucket || 'any');
+  }
+
+  function hasLibraryFilters(v) {
+    var d = v && v.duration;
+    return Object.keys(libraryFilters(v)).length > 0 || (typeof d === 'string' && d !== '' && d !== 'any');
+  }
 
   // "8 clips across 3 projects" (projects with a name).
   function librarySummary(entries) {
@@ -481,6 +495,8 @@
     libraryOptions: libraryOptions,
     libraryFilters: libraryFilters,
     hasLibraryFilters: hasLibraryFilters,
+    filterLibrary: filterLibrary,
+    LENGTHS: LENGTHS,
     librarySummary: librarySummary,
     libraryMeta: libraryMeta,
     addedDate: addedDate,

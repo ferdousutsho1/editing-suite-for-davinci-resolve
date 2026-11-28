@@ -15,7 +15,7 @@
   var h = Shell.h;
   // search.js refuses pages past 10 (BAD_PAGE), so Load more stops there.
   var MAX_PAGE = 10;
-  var LENGTHS = [['any', 'Any length'], ['short', 'Under 4 min'], ['medium', '4–20 min'], ['long', 'Over 20 min']];
+  var LENGTHS = F.LENGTHS;
   var SKELETONS = 6;
 
   function createSearchView(suite, hooks) {

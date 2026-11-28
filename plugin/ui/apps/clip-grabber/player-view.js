@@ -3,7 +3,8 @@
 // The Clip Grabber preview player: pick which part of a downloaded clip goes
 // into the timeline and place it. Slot mode (the timeline has In/Out marks)
 // drags a fixed-length window that loops; free mode sets In/Out handles.
-// The scrubber lives in player-scrubber.js, the pure logic in player-logic.js.
+// The scrubber lives in player-scrubber.js, the footer buttons and the shortcuts
+// overlay in player-controls.js, the pure logic in player-logic.js.
 //
 // CG.mountPlayer(host, suite, store, entry, opts) -> {entryId, unmount()}
 //   entry: a library:get view ({id, mediaId, title, channel, duration, fps, ...})
@@ -108,20 +109,12 @@
     disposers.push(scrub.dispose);
     var foot = h('div', { class: 'pl-foot' });
 
-    var helpClose = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close' }, Shell.icon('x', 15, 2));
-    var helpGrid = h('div', { class: 'ks-grid' });
-    P.SHORTCUTS.forEach(function (k) {
-      helpGrid.appendChild(h('div', { class: 'ks-row' }, h('span', { class: 'ks-label', text: k[0] }), h('kbd', { class: 'kbd', text: k[1] })));
-    });
-    var helpScrim = h('div', { class: 'ks-scrim' });
-    var helpLayer = h('div', { class: 'ks-layer', hidden: true }, helpScrim,
-      h('section', { class: 'ks-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ks-title' },
-        h('div', { class: 'ks-head' }, h('h1', { id: 'ks-title', class: 'ks-title', text: 'Keyboard shortcuts' }), helpClose),
-        helpGrid,
-        h('p', { class: 'ks-note', text: "Keys are ignored while you're typing in a field, except Esc and Enter. Every action also has a button." })));
+    var footCtl = null; // {setShuttle} for the current mode's footer
 
     var root = h('section', { class: 'pl', 'aria-label': 'Preview player', tabindex: '-1' },
-      h('div', { class: 'pl-top' }, videoBox, side), scrub.el, foot, helpLayer);
+      h('div', { class: 'pl-top' }, videoBox, side), scrub.el, foot);
+    var help = CG.createShortcutsHelp(root);
+    root.appendChild(help.el);
     host.appendChild(root);
 
     // ---- Rendering ----------------------------------------------------------
@@ -138,6 +131,7 @@
       playBtn.appendChild(glyph(!playing));
       playBtn.setAttribute('aria-label', playing ? 'Pause (Space)' : 'Play (Space)');
       videoBox.classList.toggle('is-playing', playing);
+      if (footCtl) footCtl.setShuttle(shuttle);
     }
     function renderSeg() {
       var a = withAudio();
@@ -191,36 +185,19 @@
       placeButtons.push([btn, kind, title]);
       return btn;
     }
-    function smallBtn(text, label, fn) {
-      var b = h('button', { class: 'btn btn--md pl-small', type: 'button', text: text, 'aria-label': label || null });
-      b.addEventListener('click', fn);
-      return b;
-    }
-    function helpHint() {
-      var k = h('button', { class: 'kbd kbd--btn', type: 'button', text: '?', 'aria-label': 'Keyboard shortcuts' });
-      k.addEventListener('click', openHelp);
-      return h('span', { class: 'pl-help' }, 'Press ', k, ' for shortcuts');
-    }
-
-    // Parts that differ between slot and free mode.
+    // Parts that differ between slot and free mode. The footer buttons run the
+    // same actions as the keys (player-controls.js).
     function buildModeParts() {
       Shell.clear(actions);
-      Shell.clear(foot);
       placeButtons = [];
-      var second = Math.max(1, Math.round(fps));
       if (mode === 'slot') {
         actions.appendChild(placeButton('slot', 'Place in slot', true, 'Place the window into the timeline In/Out (Enter)'));
-        foot.appendChild(smallBtn('◀ 1s', 'Nudge window back 1 second', function () { nudgeBy(-second); }));
-        foot.appendChild(smallBtn('1s ▶', 'Nudge window forward 1 second', function () { nudgeBy(second); }));
-        foot.appendChild(h('span', { class: 'pl-hint', text: 'Drag the window · snaps to cuts (│) · hold Alt to drag freely' }));
       } else {
         actions.appendChild(placeButton('playhead', 'Place at playhead', true, 'Place In → Out at the timeline playhead (Enter)'));
         actions.appendChild(placeButton('pool', 'Add to Media Pool (with In/Out)', false, 'Import into the Media Pool with In/Out marks set'));
-        foot.appendChild(smallBtn('Set In (I)', null, function () { mark('in'); }));
-        foot.appendChild(smallBtn('Set Out (O)', null, function () { mark('out'); }));
-        foot.appendChild(h('span', { class: 'pl-hint', text: 'Drag the handles · they snap to cuts too · hold Alt to drag freely' }));
       }
-      foot.appendChild(helpHint());
+      footCtl = CG.fillPlayerFoot(foot, mode, { run: run, openHelp: help.open });
+      footCtl.setShuttle(shuttle);
       loopBadge.hidden = mode !== 'slot';
     }
 
@@ -249,7 +226,9 @@
       if (next !== mode) {
         var was = mode;
         mode = next;
-        if (was === 'free' && next === 'slot') win.start = handles.inSec;
+        // free -> slot: the window starts where the user is looking (snapped and
+        // clamped by frameWindow below), not at the old In handle.
+        if (was === 'free' && next === 'slot') win.start = video.currentTime || 0;
         if (was === 'slot' && next === 'free' && win.len > 0) {
           handles = P.clampHandles({ inSec: win.start, outSec: win.start + win.len }, dur, 1 / fps);
           handlesTouched = true;
@@ -525,24 +504,6 @@
       (next ? segAudio : segVideo).focus();
     });
 
-    // ---- Shortcuts overlay ---------------------------------------------------------------
-    var helpReturn = null;
-    function openHelp() {
-      if (!helpLayer.hidden) return;
-      helpReturn = document.activeElement;
-      helpLayer.hidden = false;
-      helpClose.focus();
-    }
-    function closeHelp() {
-      if (helpLayer.hidden) return;
-      helpLayer.hidden = true;
-      if (helpReturn && helpReturn.isConnected && root.contains(helpReturn)) helpReturn.focus();
-      else root.focus();
-      helpReturn = null;
-    }
-    on(helpClose, 'click', closeHelp);
-    on(helpScrim, 'click', closeHelp);
-
     // ---- Keyboard: one listener on the player root -----------------------------------------
     function run(action) {
       switch (action) {
@@ -560,16 +521,13 @@
         case 'close': if (o.onClose) o.onClose(); break;
         case 'focusSearch': if (o.focusSearch) o.focusSearch(); break;
         case 'pasteLink': if (o.pasteLink) o.pasteLink(); break;
-        case 'help': openHelp(); break;
+        case 'help': help.open(); break;
         default: break;
       }
     }
     on(root, 'keydown', function (e) {
       if (e.defaultPrevented) return;
-      if (!helpLayer.hidden) {
-        if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); closeHelp(); } else if (e.key === 'Tab') { e.preventDefault(); helpClose.focus(); }
-        return;
-      }
+      if (help.onKey(e)) return;
       var t = e.target;
       var onButton = !!(t && t.closest && t.closest('button'));
       // Enter on a button presses it; Space always plays/pauses (it never re-presses a clicked button).
@@ -586,7 +544,7 @@
     // Outside the player (the link or search field, the page) only Esc reaches it:
     // it closes the player. Enter there stays with that field's own submit.
     on(document, 'keydown', function (e) {
-      if (e.defaultPrevented || e.key !== 'Escape' || !helpLayer.hidden) return;
+      if (e.defaultPrevented || e.key !== 'Escape' || help.isOpen()) return;
       var t = e.target;
       if (t && t.nodeType === 1 && (root.contains(t) || (t.closest && t.closest('.sheet-layer')))) return;
       var sheet = document.querySelector('.sheet-layer');

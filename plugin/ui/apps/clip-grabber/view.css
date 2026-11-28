@@ -879,6 +879,14 @@
 
 .pl-foot { display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap; }
 .pl-small { height: 32px; padding: 0 var(--sp-5); border-radius: var(--r-md); border-color: var(--line-field); background: var(--field); }
+/* Frame step and shuttle: the same small buttons, grouped; the shuttle is one joined control. */
+.pl-group { display: flex; align-items: center; gap: var(--sp-2); }
+.pl-shuttle { gap: 0; }
+.pl-shuttle .pl-shuttle-btn { padding: 0 var(--sp-4); border-radius: 0; font-variant-numeric: tabular-nums; }
+.pl-shuttle .pl-shuttle-btn + .pl-shuttle-btn { margin-left: -1px; }
+.pl-shuttle .pl-shuttle-btn:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+.pl-shuttle .pl-shuttle-btn:last-child { border-radius: 0 var(--r-md) var(--r-md) 0; }
+.pl-shuttle .pl-shuttle-btn[aria-pressed="true"] { position: relative; border-color: var(--accent-soft-line); background: var(--accent-soft); color: var(--accent-soft-text); }
 .pl-hint { color: var(--text-faint); font-size: var(--fs-sm); }
 .pl-help { margin-left: auto; color: var(--text-faint); font-size: var(--fs-sm); }
 

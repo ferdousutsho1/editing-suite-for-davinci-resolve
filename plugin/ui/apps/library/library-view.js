@@ -1,7 +1,7 @@
 'use strict';
 
 // Library: the second rail app. Every B-roll clip from every project, with a
-// toolbar (search, project, quality, tag), a grid of cards and a detail drawer
+// toolbar (search, project, quality, length, tag), a grid of cards and a detail drawer
 // (library-drawer.js). A card click opens the drawer; double-click (or "Open in
 // player") switches to Clip Grabber and opens the clip there. The ⋯ menu offers
 // Edit tags, Reveal file, Download again (missing files) and Delete.
@@ -55,7 +55,11 @@
     var selProject = sel('lib-project', 'Project');
     var selHeight = sel('lib-height', 'Quality');
     var selTag = sel('lib-tag', 'Tag');
-    var toolbar = h('div', { class: 'lib-toolbar' }, searchBox, h('div', { class: 'lib-filters' }, selProject, selHeight, selTag));
+    // Fixed options (the same buckets as Search); filtered here, not by library:list.
+    var selDuration = sel('lib-duration', 'Length');
+    F.LENGTHS.forEach(function (l) { selDuration.appendChild(h('option', { value: l[0] === 'any' ? '' : l[0], text: l[1] })); });
+    var toolbar = h('div', { class: 'lib-toolbar' }, searchBox,
+      h('div', { class: 'lib-filters' }, selProject, selHeight, selDuration, selTag));
 
     var grid = h('div', { class: 'lib-grid', role: 'list', 'aria-label': 'Clips' });
     var empty = h('div', { class: 'lib-empty', hidden: true });
@@ -74,7 +78,9 @@
     var wrap = h('div', { class: 'lib' }, main, drawer.el);
     root.appendChild(wrap);
 
-    function values() { return { query: search.value, project: selProject.value, height: selHeight.value, tag: selTag.value }; }
+    function values() {
+      return { query: search.value, project: selProject.value, height: selHeight.value, tag: selTag.value, duration: selDuration.value };
+    }
 
     // ---- Data -------------------------------------------------------------
     function load() {
@@ -84,7 +90,7 @@
       return Promise.all([suite.library.list({}), suite.library.list(f)]).then(function (r) {
         if (disposed || seq !== loadSeq) return;
         all = Array.isArray(r[0]) ? r[0] : [];
-        shown = Array.isArray(r[1]) ? r[1] : [];
+        shown = F.filterLibrary(r[1], values());
         if (renderOptions()) { refreshShown(); return; }
         render();
       }, failed);
@@ -94,7 +100,7 @@
       var seq = ++listSeq;
       return suite.library.list(F.libraryFilters(values())).then(function (list) {
         if (disposed || seq !== listSeq) return;
-        shown = Array.isArray(list) ? list : [];
+        shown = F.filterLibrary(list, values());
         render();
       }, failed);
     }
@@ -368,6 +374,7 @@
       selProject.value = '';
       selHeight.value = '';
       selTag.value = '';
+      selDuration.value = '';
       refreshShown();
       search.focus();
     }
@@ -382,7 +389,7 @@
       if (ev.key === 'Escape' && search.value) { ev.preventDefault(); search.value = ''; refreshShown(); }
     });
     disposers.push(function () { clearTimeout(debounce); });
-    [selProject, selHeight, selTag].forEach(function (s) { s.addEventListener('change', refreshShown); });
+    [selProject, selHeight, selDuration, selTag].forEach(function (s) { s.addEventListener('change', refreshShown); });
 
     disposers.push(Shell.on('library:changed', function () { load(); }));
     // Esc closes the drawer from anywhere in the Library (a focused card, the toolbar),
