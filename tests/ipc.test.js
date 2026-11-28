@@ -833,6 +833,9 @@ test('index.html and preview.html load the same app scripts, in the same order',
   before('apps/clip-grabber/player-logic.js', 'apps/clip-grabber/player-scrubber.js');
   before('apps/clip-grabber/player-scrubber.js', 'apps/clip-grabber/player-view.js');
   before('apps/clip-grabber/player-view.js', 'apps/clip-grabber/view.js');
+  // Clip Grabber is the rail's first app, the Library its second.
+  before('apps/clip-grabber/view.js', 'apps/library/library-view.js');
+  before('apps/clip-grabber/tag-editor.js', 'apps/clip-grabber/settings-view.js');
   before('apps/clip-grabber/format.js', 'apps/clip-grabber/link-view.js');
   before('apps/clip-grabber/link-view.js', 'apps/clip-grabber/view.js');
   before('apps/clip-grabber/search-view.js', 'apps/clip-grabber/view.js');

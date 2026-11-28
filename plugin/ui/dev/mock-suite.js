@@ -4,7 +4,9 @@
 // (plugin/ui/preview.html). main.js never loads this file.
 // Query params: ?setup=1 (yt-dlp missing), ?setup=ffmpeg (yt-dlp, ffmpeg and node missing), ?ctx=nomarks|off|hang|slow,
 // ?marks=0 (same as ?ctx=nomarks; __mock.setMarks(true|false) switches it live),
-// ?hdr=0 (2160p is not HDR-only; by default it is, as in the mockup), ?library=unavailable (library:status not ok),
+// ?hdr=0 (2160p is not HDR-only; by default it is, as in the mockup),
+// ?lib=down or ?library=unavailable (library:status not ok), ?delete=busy (library.delete fails: file in use),
+// ?reset=1 (forget the settings saved in localStorage; they survive reloads otherwise),
 // ?place=<reason> (grabber.place answers {ok: false, reason}; ?place=throw rejects),
 // ?short=<sec> (a slot placement reports shortBySec), ?analysis=queued|failed,
 // ?media=broken (the video fails to load, so the player asks for the proxy),
@@ -39,37 +41,63 @@
   var media = 'C:\\Users\\USER\\DaVinci Resolve Media';
   var folder = media + '\\Editing Suite\\YouTube B-Roll\\';
 
-  // ---- Library: 4 entries (v2 shape: media ids, no paths) ---------------------
+  // ---- Library: 8 entries over 3 projects, one missing (v2 shape: media ids, no paths) ----
   // Every entry plays the 12 s 30 fps sample, so duration and fps match it.
   var LIB = [
-    { title: 'Big Buck Bunny 60fps 4K', height: 1080, fps: 30, duration: 12, at: '2026-11-14T10:00:00Z', tags: ['animation'] },
-    { title: 'Rainy window close-up', height: 2160, fps: 30, duration: 12, at: '2026-11-13T10:00:00Z', tags: ['rain', 'mood'] },
-    { title: 'City timelapse dusk', height: 1440, fps: 30, duration: 12, at: '2026-11-12T10:00:00Z', tags: ['city'] },
-    { title: 'Coffee pour slow motion', height: 720, fps: 30, duration: 12, at: '2026-11-11T10:00:00Z', tags: [] },
+    // [videoId, title, channel, height, project, addedAt, tags, missing]
+    [ID, 'Big Buck Bunny 60fps 4K', 'Blender', 1080, 'Editing Suite', '2026-11-14T10:00:00Z', ['animation']],
+    ['cgMockVid08', 'Rainy window close-up', 'Calm Loops', 2160, 'Brand Film', '2026-11-13T10:00:00Z', ['rain', 'mood']],
+    ['aqz-KE-bpKQ', 'City timelapse dusk', 'Urban Frames', 1440, 'Editing Suite', '2026-11-12T10:00:00Z', ['city', 'night']],
+    ['cgMockVid05', 'Coffee pour slow motion', 'Slow Kitchen', 720, 'Editing Suite', '2026-11-11T10:00:00Z', []],
+    ['dQw4w9WgXcQ', 'Night drone hyperlapse', 'mynbalaofficial', 2160, 'CTI Lawyers', '2026-11-09T10:00:00Z', ['drone', 'night', 'city']],
+    ['cgMockVid14', 'Fog over the skyline, aerial', 'MistyAir', 1080, 'Brand Film', '2026-11-05T10:00:00Z', ['drone', 'mood'], true],
+    ['jNQXAC9IVRw', 'Highway traffic at night from above', 'DroneDiaries', 1080, 'CTI Lawyers', '2026-10-28T10:00:00Z', ['drone', 'traffic']],
+    ['cgMockVid13', 'Typing on laptop, office', 'Office Stock', 720, 'CTI Lawyers', '2025-12-02T10:00:00Z', ['office', 'hands']],
   ];
   var FILMSTRIP_ID = hexId(99);
   var library = LIB.map(function (l, i) {
     return {
-      id: 'mock-entry-' + (i + 1), videoId: ID, url: 'https://www.youtube.com/watch?v=' + ID, title: l.title, channel: 'Blender',
-      thumbnail: THUMB, duration: l.duration, height: l.height, fps: l.fps, codec: i === 2 ? 'hevc' : 'avc1',
-      project: 'Editing Suite', tags: l.tags, addedAt: l.at, lastUsedAt: null, missing: false,
-      mediaId: hexId(i + 1), cache: { filmstrip: FILMSTRIP_ID },
+      id: 'mock-entry-' + (i + 1), videoId: l[0], url: 'https://www.youtube.com/watch?v=' + l[0], title: l[1], channel: l[2],
+      thumbnail: 'https://i.ytimg.com/vi/' + l[0] + '/hqdefault.jpg', duration: 12, height: l[3], fps: 30, codec: i === 2 ? 'hevc' : 'avc1',
+      project: l[4], tags: l[6], addedAt: l[5], lastUsedAt: null, missing: !!l[7],
+      mediaId: hexId(i + 1), cache: { filmstrip: l[7] ? null : FILMSTRIP_ID },
     };
   });
-  var libraryUnavailable = q.get('library') === 'unavailable';
+  var libraryUnavailable = q.get('library') === 'unavailable' || q.get('lib') === 'down';
+  var remoteError = function (channel, msg) { return new Error("Error invoking remote method '" + channel + "': Error: " + msg); };
+  // core/library.js normalizeTags: trimmed, de-duplicated, at most 20 tags of 40 characters.
+  function normalizeTags(tags) {
+    if (!Array.isArray(tags)) return null;
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < tags.length; i++) {
+      if (typeof tags[i] !== 'string') return null;
+      var t = tags[i].trim();
+      if (!t) continue;
+      if (t.length > 40) return null;
+      if (seen[t.toLowerCase()]) continue;
+      seen[t.toLowerCase()] = true;
+      out.push(t);
+    }
+    return out.length > 20 ? null : out;
+  }
 
-  // The v1 Recent strip still reads settings.history (with paths) until Task 11.
-  var hist = function (e) {
-    return { videoId: e.videoId, url: e.url, title: e.title, channel: e.channel, thumbnail: e.thumbnail,
-      height: e.height, path: folder + e.title + ' [' + ID + '] ' + e.height + 'p.mp4', project: e.project, at: e.addedAt };
-  };
+  // Settings survive reloads (localStorage), so the settings sheet can be checked.
+  var SETTINGS_KEY = 'editing-suite-mock-settings';
   var settings = {
     quality: 1080, globalRoot: 'C:\\Users\\USER\\Documents\\Editing Suite\\Downloads', projectFolders: {},
-    bringAudio: false, importAudio: false, binName: 'YouTube B-Roll', watchClipboard: true,
+    importAudio: false, binName: 'YouTube B-Roll', watchClipboard: true,
     scaling: 'fill', clipColor: { enabled: true, color: 'Orange' }, creditMarker: { enabled: true, color: 'Blue' },
     sceneDetection: { enabled: true, sensitivity: 'medium' }, defaultTags: [],
-    history: library.map(hist),
   };
+  try {
+    if (q.get('reset')) localStorage.removeItem(SETTINGS_KEY);
+    var saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (saved && typeof saved === 'object') Object.assign(settings, saved);
+  } catch (err) { /* private mode: defaults */ }
+  function persistSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (err) { /* ignore */ }
+  }
 
   // ---- Analysis: a 20-frame filmstrip sprite (drawn once) and scene cuts -----
   var FRAMES = 20;
@@ -187,11 +215,13 @@
         job.status = 'done';
         job.percent = job.speedBps = job.etaSec = null;
         job.entryId = 'mock-entry-new-' + job.id;
-        job.result = { path: settings.history[0].path, entryId: job.entryId };
+        job.result = { path: folder + job.title + '.mp4', entryId: job.entryId };
         // The finished file is a new library entry; its analysis finishes 2.5 s later.
-        library.unshift(Object.assign(clone(library[0] || {}), {
+        var like = library.find(function (e) { return e.url === job.url; }) || library[0] || {};
+        library.unshift(Object.assign(clone(like), {
           id: job.entryId, title: job.title, height: job.height, addedAt: new Date().toISOString(),
-          tags: [], mediaId: hexId(jobs.length + 10),
+          project: projectName, missing: false, cache: { filmstrip: FILMSTRIP_ID },
+          tags: (settings.defaultTags || []).slice(), mediaId: hexId(jobs.length + 10),
         }));
         pendingAnalysis.add(job.entryId);
         setTimeout(function () { window.__mock.emitAnalysisReady(job.entryId); }, 2500);
@@ -202,10 +232,12 @@
     }, 250);
   }
 
-  function addJob(title, steps, height) {
-    var job = { id: 'job-' + Date.now() + '-' + jobs.length, title: title, thumbnail: THUMB, status: 'queued', percent: null,
-      speedBps: null, etaSec: null, message: null, code: null, result: null, entryId: null,
-      url: 'https://www.youtube.com/watch?v=' + ID, videoId: ID, height: null };
+  function addJob(title, steps, height, url) {
+    var v = findVideo(url);
+    var vid = v ? v.videoId : ID;
+    var job = { id: 'job-' + Date.now() + '-' + jobs.length, title: title, thumbnail: 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg',
+      status: 'queued', percent: null, speedBps: null, etaSec: null, message: null, code: null, result: null, entryId: null,
+      url: url || 'https://www.youtube.com/watch?v=' + ID, videoId: vid, height: null };
     steps.unshift({ status: 'downloading', height: height });
     jobs.push(job);
     emit();
@@ -264,8 +296,9 @@
       },
       download: function (a) {
         if (!a || typeof a.height !== 'number') return Promise.reject(new Error('Invalid download request'));
-        var title = probedTitles[a.url] || 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
-        return wait(50, addJob(title, downloadSteps(a.height === 1440), a.height));
+        var known = library.find(function (e) { return e.url === a.url; });
+        var title = probedTitles[a.url] || (known && known.title) || 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
+        return wait(50, addJob(title, downloadSteps(a.height === 1440), a.height, a.url));
       },
       cancel: function (id) {
         jobs.forEach(function (j) { if (j.id === id && j.status !== 'done') { j.status = 'cancelled'; j.percent = null; } });
@@ -300,22 +333,29 @@
       list: function (f) {
         var fq = f && typeof f.query === 'string' ? f.query.trim().toLowerCase() : '';
         var tag = f && typeof f.tag === 'string' ? f.tag.toLowerCase() : '';
-        return wait(20, clone(library.filter(function (e) {
+        var found = library.filter(function (e) {
           if (fq && (e.title + '\n' + e.channel).toLowerCase().indexOf(fq) === -1) return false;
+          if (f && 'project' in f && e.project !== f.project) return false;
           if (f && typeof f.height === 'number' && e.height !== f.height) return false;
           if (tag && !e.tags.some(function (t) { return t.toLowerCase() === tag; })) return false;
           return true;
-        })));
+        });
+        if (f && typeof f.limit === 'number') found = found.slice(0, Math.max(0, Math.min(1000, Math.floor(f.limit))));
+        return wait(20, clone(found));
       },
       get: function (id) { var e = findEntry(id); return wait(10, e ? clone(e) : null); },
       setTags: function (id, tags) {
-        if (!Array.isArray(tags)) return Promise.reject(new Error('Invalid tags'));
+        var clean = normalizeTags(tags);
+        if (!clean) return wait(10).then(function () { throw remoteError('library:setTags', 'Invalid tags'); });
         var e = findEntry(id);
         if (!e) return wait(10, null);
-        e.tags = tags.map(function (t) { return String(t).trim(); }).filter(Boolean);
+        e.tags = clean;
         return wait(10, clone(e));
       },
       delete: function (id) {
+        if (q.get('delete') === 'busy') {
+          return wait(50).then(function () { throw remoteError('library:delete', 'The file could not be deleted. It may be open in Resolve or another app.'); });
+        }
         var before = library.length;
         library = library.filter(function (e) { return e.id !== id; });
         return wait(50, library.length !== before);
@@ -338,13 +378,19 @@
       get: function () { return wait(10, clone(settings)); },
       update: function (p) {
         if ('binName' in p && /[\\/:*?"<>|]/.test(p.binName)) return Promise.reject(new Error('Invalid setting: binName'));
+        if ('defaultTags' in p) {
+          var tags = normalizeTags(p.defaultTags);
+          if (!tags) return Promise.reject(remoteError('settings:update', 'Invalid setting: defaultTags'));
+          p = Object.assign({}, p, { defaultTags: tags });
+        }
         Object.assign(settings, p);
-        if ('bringAudio' in p) settings.importAudio = p.bringAudio;
+        persistSettings();
         return wait(10, clone(settings));
       },
       pickFolder: function () { return wait(200, 'D:\\Footage\\B-Roll'); },
       setProjectFolder: function (f) {
         if (f) settings.projectFolders[projectName] = f; else delete settings.projectFolders[projectName];
+        persistSettings();
         return window.suite.grabber.destination().then(function (d) { return d.path; });
       },
     },

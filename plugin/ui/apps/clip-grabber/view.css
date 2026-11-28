@@ -9,7 +9,6 @@
 }
 
 .stack { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
-.stack--grow { flex: 1 1 260px; }
 .grow { flex-grow: 1; }
 
 .section-label {
@@ -254,14 +253,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.card-main {
-  flex-grow: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-6);
-}
-.card-titles { display: flex; flex-direction: column; gap: 3px; }
 .card-title {
   margin: 0;
   font-size: var(--fs-lg);
@@ -270,8 +261,6 @@
   overflow-wrap: anywhere;
 }
 .card-meta { margin: 0; color: var(--text-muted); font-size: var(--fs-md); }
-
-.card-row { display: flex; gap: var(--sp-6); align-items: flex-end; flex-wrap: wrap; }
 
 /* Skeleton while probing */
 .skeleton {
@@ -377,7 +366,6 @@
 }
 .pick-dest > svg { flex-shrink: 0; }
 .pick-dest-label { flex-shrink: 0; }
-.pick-dest .dest-path { color: var(--text-muted); font-size: var(--fs-sm); }
 .pick-foot .btn--primary { height: 42px; padding: 0 var(--sp-11); font-size: var(--fs-input); }
 
 .q-tag {
@@ -391,40 +379,21 @@
 }
 .q-tag--hdr { background: var(--tag-hdr-bg); color: var(--tag-hdr-text); }
 
-/* Save to */
-
-.label-row { display: flex; align-items: baseline; gap: var(--sp-4); }
-.label-row .link-btn { font-size: var(--fs-label); }
-
-.dest-box {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  height: var(--ctl-h);
-  padding: 0 var(--sp-2) 0 var(--sp-5);
-  border-radius: var(--r-md);
-  border: 1px solid var(--line-field);
-  background: var(--field);
-  color: var(--text-muted);
-}
-.dest-box > svg { flex-shrink: 0; }
-.dest-box--lg { height: 36px; }
-.dest-box--lg .btn--sm { height: 28px; padding: 0 var(--sp-5); }
+/* Save to (the card's destination line) */
 .dest-path {
   flex-grow: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-2);
-  font-size: var(--fs-md);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
 }
 .icon-btn--sm { width: 28px; height: 26px; border-radius: var(--r-sm); }
 
 /* ---- Status line + buttons -------------------------------------------- */
 
 .action-row { display: flex; align-items: center; gap: var(--sp-6); flex-wrap: wrap; }
-.action-btns { display: flex; gap: var(--sp-4); margin-left: auto; }
 
 .status {
   display: flex;
@@ -535,8 +504,6 @@
   text-overflow: ellipsis;
 }
 .chip--active { background: var(--accent-soft); color: var(--accent-soft-text); }
-.chip--ok { background: var(--ok-bg); color: var(--ok-chip); }
-.chip--warn { background: var(--tag-bg); color: var(--tag-text); }
 .chip--bad { background: var(--bad-bg); color: var(--bad-text); }
 .chip--action {
   border: 1px solid var(--accent-soft-line);
@@ -544,9 +511,6 @@
   color: var(--accent);
 }
 .chip--action:hover { border-color: var(--accent); color: var(--accent-hover); }
-/* "Import into <project>" while that project is not open: still clickable (it explains why). */
-.chip--action.is-waiting { border-color: var(--line); background: transparent; color: var(--text-muted); }
-.chip--action.is-waiting:hover { border-color: var(--line-strong); color: var(--text); }
 .q-chip-slot .chip--action { flex-shrink: 0; }
 
 /* ---- Recent ----------------------------------------------------------- */
@@ -673,6 +637,30 @@
 .toggle-title { font-weight: var(--fw-semibold); }
 .toggle-desc { color: var(--text-muted); font-size: var(--fs-sm); }
 .check { width: 18px; height: 18px; accent-color: var(--accent); flex-shrink: 0; margin: 0; }
+.toggle-text { cursor: pointer; }
+.sheet-body select.field.set-mini { width: 112px; height: 32px; flex-shrink: 0; padding: 0 var(--sp-3); }
+.set-mini:disabled { opacity: 0.45; }
+
+.set-folder {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 36px;
+  padding: 0 var(--sp-2) 0 var(--sp-5);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-field);
+  background: var(--field);
+}
+.set-folder .btn--sm { height: 28px; padding: 0 var(--sp-5); }
+.set-folder-path {
+  flex-grow: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--fs-md);
+}
 
 .tool-box {
   display: flex;
