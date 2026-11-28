@@ -34,6 +34,17 @@ protocol.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: MEDIA_
 const resolveConnection = createResolveConnection(WorkflowIntegration, PLUGIN_ID);
 const cleanupResolveInterface = () => resolveConnection.cleanup();
 
+// Stops background analysis: the running ffmpeg is killed (with its tree) and the
+// queue dropped, so no ffmpeg outlives the plugin. Safe to call more than once.
+function disposeAnalyzer() {
+  if (!analyzer) return;
+  try {
+    analyzer.dispose();
+  } catch (err) {
+    console.error('Editing Suite: stopping the analysis failed', err);
+  }
+}
+
 const bridge = createBridge(resolveConnection.getResolve);
 
 // `tools` is mutated in place so the service always sees the latest paths.
@@ -49,6 +60,7 @@ async function refreshTools() {
 }
 
 let queue = null;
+let analyzer = null;
 let closing = false;
 let guardOpen = false;
 
@@ -77,6 +89,7 @@ function confirmClose(event) {
       closing = true;
       let timer;
       try {
+        disposeAnalyzer();
         queue.cancelAll();
         await Promise.race([queue.whenIdle(), new Promise((r) => { timer = setTimeout(r, CLOSE_WAIT_MS); })]);
       } catch (err) {
@@ -148,7 +161,7 @@ app.whenReady().then(async () => {
   }
 
   // Filmstrip, scene cuts and preview proxies, with the located ffmpeg (read at use time).
-  const analyzer = createAnalyzer({ getFfmpeg: async () => tools.ffmpeg, settings });
+  analyzer = createAnalyzer({ getFfmpeg: async () => tools.ffmpeg, settings });
 
   const service = createGrabberService({
     settings,
@@ -186,4 +199,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', cleanupResolveInterface);
+app.on('will-quit', () => {
+  disposeAnalyzer();
+  cleanupResolveInterface();
+});

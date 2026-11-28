@@ -106,6 +106,15 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
     if (!validId(id)) throw new Error('Invalid library id');
     const entry = library.get(id);
     if (!entry) return false;
+    // A running ffmpeg holds the file open on Windows: stop the entry's analysis
+    // (and drop its queued work) first. Resolves once that run has ended.
+    if (analyzer && typeof analyzer.forget === 'function') {
+      try {
+        await analyzer.forget(id);
+      } catch (err) {
+        console.error('Editing Suite: stopping the analysis before a delete failed', err);
+      }
+    }
     try {
       await fs.promises.rm(entry.path, { force: true });
     } catch (err) {

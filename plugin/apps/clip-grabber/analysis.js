@@ -16,6 +16,11 @@ const SCENES_FILE = 'scenes.json';
 const PROXY_FILE = 'proxy.mp4';
 const FILMSTRIP_PART = 'filmstrip.part.jpg';
 const PROXY_PART = 'proxy.part.mp4';
+// Background passes stay light: two decoder threads (with below-normal priority),
+// and the scene score is computed on a 320 px wide picture, which finds the same
+// cuts. The proxy is not limited: the user is waiting for it.
+const BACKGROUND_THREADS = ['-threads', '2'];
+const SCENE_WIDTH = 320;
 
 function filmstripCount(durationSec) {
   const n = Math.round((Number(durationSec) || 0) / 2);
@@ -26,6 +31,7 @@ function buildFilmstripArgs(input, output, { durationSec, count }) {
   const fps = Number((count / durationSec).toPrecision(6));
   return [
     '-hide_banner', '-nostdin', '-nostats',
+    ...BACKGROUND_THREADS,
     '-i', input,
     '-vf', `fps=${fps},scale=${FRAME_WIDTH}:-2,tile=${count}x1`,
     '-frames:v', '1', '-q:v', '4', '-y',
@@ -36,8 +42,9 @@ function buildFilmstripArgs(input, output, { durationSec, count }) {
 function buildSceneArgs(input, threshold) {
   return [
     '-hide_banner', '-nostdin', '-nostats',
+    ...BACKGROUND_THREADS,
     '-i', input,
-    '-vf', `select='gt(scene,${threshold})',showinfo`,
+    '-vf', `scale=${SCENE_WIDTH}:-2,select='gt(scene,${threshold})',showinfo`,
     '-an', '-f', 'null', '-',
   ];
 }
@@ -116,6 +123,13 @@ function videoInfo(stderr, fallbackDurationSec) {
   return frames > 0 ? { fps, frames } : null;
 }
 
+// One job runs at a time. Each job is {entryId, run(signal), cancel()}: run gets
+// an AbortSignal that every ffmpeg run of the job is given (proc.run kills the
+// process tree on abort), and cancel settles a job dropped before it started.
+//   dispose()        aborts the running job, drops the queue, refuses later work.
+//   forget(entryId)  drops the entry's queued jobs, aborts its running one and
+//                    forgets its state (library:delete, before removing files).
+// Both resolve once the aborted run has ended, so its files are released.
 function createAnalyzer({
   run = proc.run,
   getFfmpeg,
@@ -134,6 +148,8 @@ function createAnalyzer({
   const proxies = new Map(); // id -> Promise<string>
   const jobs = [];
   let pumping = false;
+  let disposed = false;
+  let current = null; // {entryId, ac, done} while a job runs
 
   const onSpawn = lowPriority
     ? (child) => {
@@ -143,9 +159,21 @@ function createAnalyzer({
       }
     : undefined;
 
+  function runOpts(signal) {
+    const o = { signal };
+    if (onSpawn) o.onSpawn = onSpawn;
+    return o;
+  }
+
+  function throwIfAborted(signal) {
+    if (signal && signal.aborted) throw new Error('CANCELLED');
+  }
+
   // A non-zero exit is a failure: never let a crashed ffmpeg leave a "ready" cache behind.
-  async function runFfmpeg(ffmpeg, args, step) {
-    const r = await run(ffmpeg, args, onSpawn ? { onSpawn } : {});
+  async function runFfmpeg(ffmpeg, args, step, signal) {
+    throwIfAborted(signal);
+    const r = await run(ffmpeg, args, runOpts(signal));
+    throwIfAborted(signal);
     if (!r || r.code !== 0) throw new Error(`ANALYSIS_FAILED: ${step}`);
     return r;
   }
@@ -189,20 +217,22 @@ function createAnalyzer({
   }
 
   // `ffmpeg -i` alone: its stderr describes the file (duration, streams).
-  async function probe(ffmpeg, entry) {
-    const r = await run(ffmpeg, ['-hide_banner', '-i', entry.path], onSpawn ? { onSpawn } : {});
+  async function probe(ffmpeg, entry, signal) {
+    const r = await run(ffmpeg, ['-hide_banner', '-i', entry.path], runOpts(signal));
+    throwIfAborted(signal);
     return (r && r.stderr) || '';
   }
 
-  async function analyze(entry) {
+  async function analyze(entry, signal) {
     const ffmpeg = await ffmpegPath();
+    throwIfAborted(signal);
     const dir = cacheDirFor(entry);
     mkdir(dir);
 
     let durationSec = Number(entry.duration);
     let probed = null;
     if (!(durationSec > 0)) {
-      probed = await probe(ffmpeg, entry);
+      probed = await probe(ffmpeg, entry, signal);
       durationSec = parseProbeDuration(probed);
     }
     if (!(durationSec > 0)) throw new Error('could not determine clip duration');
@@ -212,7 +242,7 @@ function createAnalyzer({
     const part = path.join(dir, FILMSTRIP_PART);
     let video;
     try {
-      const r = await runFfmpeg(ffmpeg, buildFilmstripArgs(entry.path, part, { durationSec, count }), 'filmstrip');
+      const r = await runFfmpeg(ffmpeg, buildFilmstripArgs(entry.path, part, { durationSec, count }), 'filmstrip', signal);
       // The filmstrip run prints the same input description as a probe: no extra run.
       video = videoInfo(probed || (r && r.stderr), durationSec);
       if (!exists(part)) throw new Error('ANALYSIS_FAILED: filmstrip');
@@ -226,7 +256,7 @@ function createAnalyzer({
     const cfg = (settings && settings.get && settings.get().sceneDetection) || {};
     if (cfg.enabled !== false) {
       const threshold = SENSITIVITY[cfg.sensitivity] || SENSITIVITY.medium;
-      const r = await runFfmpeg(ffmpeg, buildSceneArgs(entry.path, threshold), 'scenes');
+      const r = await runFfmpeg(ffmpeg, buildSceneArgs(entry.path, threshold), 'scenes', signal);
       scenes = parseSceneTimes(r && r.stderr);
     }
 
@@ -240,21 +270,25 @@ function createAnalyzer({
     if (pumping) return;
     pumping = true;
     try {
-      while (jobs.length) {
+      while (jobs.length && !disposed) {
         const job = jobs.shift();
-        try {
-          await job();
-        } catch (err) {
-          console.error('analysis: job crashed', err);
-        }
+        const ac = new AbortController();
+        const done = Promise.resolve()
+          .then(() => job.run(ac.signal))
+          .catch((err) => { console.error('analysis: job crashed', err); });
+        current = { entryId: job.entryId, ac, done };
+        await done;
+        current = null;
       }
     } finally {
       pumping = false;
     }
   }
 
-  function schedule(job) {
-    jobs.push(job);
+  // Analysis goes to the back of the queue; a proxy (the user is waiting) to the front.
+  function schedule(job, { front = false } = {}) {
+    if (front) jobs.unshift(job);
+    else jobs.push(job);
     pump();
   }
 
@@ -263,8 +297,27 @@ function createAnalyzer({
     safeEmit(entry.id, view(state));
   }
 
+  // Drops queued jobs (all, or one entry's), settling each; returns how many.
+  function dropQueued(entryId) {
+    let n = 0;
+    for (let i = jobs.length - 1; i >= 0; i -= 1) {
+      if (entryId !== undefined && jobs[i].entryId !== entryId) continue;
+      const [job] = jobs.splice(i, 1);
+      try { job.cancel(); } catch { /* settling never throws */ }
+      n += 1;
+    }
+    return n;
+  }
+
+  // Aborts the running job (all, or one entry's) and resolves when it has ended.
+  function abortCurrent(entryId) {
+    if (!current || (entryId !== undefined && current.entryId !== entryId)) return Promise.resolve();
+    current.ac.abort();
+    return current.done;
+  }
+
   emitter.enqueue = (entry) => {
-    if (!entry) return;
+    if (!entry || disposed) return;
     const known = states.get(entry.id);
     if (known && known.status !== 'failed') return; // a failed entry is retried
     const cached = readCache(entry);
@@ -274,16 +327,27 @@ function createAnalyzer({
       process.nextTick(() => safeEmit(entry.id, view(cached)));
       return;
     }
-    states.set(entry.id, { status: 'queued' });
-    schedule(async () => {
-      states.set(entry.id, { status: 'running' });
-      let state;
-      try {
-        state = await analyze(entry);
-      } catch (err) {
-        state = { status: 'failed', error: err && err.message ? err.message : String(err) };
-      }
-      finish(entry, state);
+    const queued = { status: 'queued' };
+    states.set(entry.id, queued);
+    schedule({
+      entryId: entry.id,
+      run: async (signal) => {
+        const running = { status: 'running' };
+        states.set(entry.id, running);
+        let state;
+        try {
+          state = await analyze(entry, signal);
+        } catch (err) {
+          state = { status: 'failed', error: err && err.message ? err.message : String(err) };
+        }
+        // Aborted (forget / dispose): nothing to report, and nothing is kept.
+        if (signal.aborted) {
+          if (states.get(entry.id) === running) states.delete(entry.id);
+          return;
+        }
+        finish(entry, state);
+      },
+      cancel: () => { if (states.get(entry.id) === queued) states.delete(entry.id); },
     });
   };
 
@@ -299,30 +363,48 @@ function createAnalyzer({
   };
 
   emitter.proxy = (entry) => {
+    if (disposed) return Promise.reject(new Error('ANALYZER_DISPOSED'));
     const dir = cacheDirFor(entry);
     const out = path.join(dir, PROXY_FILE);
     if (exists(out)) return Promise.resolve(out);
     if (proxies.has(entry.id)) return proxies.get(entry.id);
     const p = new Promise((resolve, reject) => {
-      schedule(async () => {
-        try {
-          if (exists(out)) { resolve(out); return; }
-          const ffmpeg = await ffmpegPath();
-          mkdir(dir);
-          const part = path.join(dir, PROXY_PART);
-          await runFfmpeg(ffmpeg, buildProxyArgs(entry.path, part), 'proxy');
-          rename(part, out);
-          resolve(out);
-        } catch (err) {
-          removeQuietly(path.join(dir, PROXY_PART));
-          reject(err);
-        }
-      });
+      schedule({
+        entryId: entry.id,
+        run: async (signal) => {
+          try {
+            if (exists(out)) { resolve(out); return; }
+            const ffmpeg = await ffmpegPath();
+            mkdir(dir);
+            const part = path.join(dir, PROXY_PART);
+            await runFfmpeg(ffmpeg, buildProxyArgs(entry.path, part), 'proxy', signal);
+            rename(part, out);
+            resolve(out);
+          } catch (err) {
+            removeQuietly(path.join(dir, PROXY_PART));
+            reject(signal.aborted ? new Error('CANCELLED') : err);
+          }
+        },
+        cancel: () => reject(new Error('CANCELLED')),
+      }, { front: true });
     });
     proxies.set(entry.id, p);
     // A failed build may be retried; a finished one is found on disk next time.
     p.then(() => proxies.delete(entry.id), () => proxies.delete(entry.id));
     return p;
+  };
+
+  emitter.forget = (entryId) => {
+    dropQueued(entryId);
+    const ended = abortCurrent(entryId);
+    states.delete(entryId);
+    return ended;
+  };
+
+  emitter.dispose = () => {
+    disposed = true;
+    dropQueued();
+    return abortCurrent();
   };
 
   return emitter;

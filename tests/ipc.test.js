@@ -24,7 +24,7 @@ const URL1 = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 function setup({
   probeInfo, ctx, ctxFn, state = {}, entries = [], probeDelay = false, afterProbe = null, queueList = [], clipText = '',
   openPathResult = '', run, tools, versionTimeoutMs, analysis = {}, existing = [], rmImpl, searchImpl,
-  placeImpl, libraryStatus, proxyImpl,
+  placeImpl, libraryStatus, proxyImpl, forgetImpl,
 } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
@@ -105,6 +105,8 @@ function setup({
     status: (entry) => analysis[entry.id] || { status: 'none' },
     enqueue: (entry) => { enqueued.push(entry); analysis[entry.id] = { status: 'queued' }; },
     proxy: async (entry) => (proxyImpl ? proxyImpl(entry) : path.join(path.dirname(entry.path), 'proxy.mp4')),
+    forgotten: [],
+    forget: async (id) => { analyzer.forgotten.push(id); if (forgetImpl) await forgetImpl(id); },
   });
   const mediaRegistry = createMediaRegistry({ exists: () => true });
   const searches = [];
@@ -906,4 +908,17 @@ test("analysis:get returns the clip's own rate and length as video {fps, frames}
   assert.deepEqual((await call('analysis:get', 'e1')).video, { fps: 30000 / 1001, frames: 300 });
   const none = setup({ entries: [LIB_ENTRY], analysis: { e1: { status: 'ready', filmstrip: FILMSTRIP, frames: 20, scenes: [] } } });
   assert.equal((await none.call('analysis:get', 'e1')).video, null);
+});
+
+test('library:delete stops the analysis of that entry first, and only then removes its files', async () => {
+  const order = [];
+  const { call, analyzer } = setup({
+    entries: [LIB_ENTRY], existing: [LIB_FILE],
+    forgetImpl: async () => { await new Promise((r) => setTimeout(r, 10)); order.push('forgotten'); },
+    rmImpl: async (p) => { order.push('rm ' + path.basename(p)); },
+  });
+  assert.equal(await call('library:delete', 'e1'), true);
+  assert.deepEqual(analyzer.forgotten, ['e1']);
+  assert.equal(order[0], 'forgotten', order.join(', '));
+  assert.ok(order.length >= 2);
 });

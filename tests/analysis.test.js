@@ -84,7 +84,7 @@ test('buildFilmstripArgs carries the pinned flags', () => {
 
 test('buildSceneArgs selects on the scene score and shows info', () => {
   const a = buildSceneArgs('in.mp4', 0.35);
-  assert.equal(a[a.indexOf('-vf') + 1], "select='gt(scene,0.35)',showinfo");
+  assert.equal(a[a.indexOf('-vf') + 1], "scale=320:-2,select='gt(scene,0.35)',showinfo");
   assert.ok(a.join(' ').endsWith('-an -f null -'));
   assert.ok(a.includes('-nostats'));
 });
@@ -455,3 +455,113 @@ test('analyzer: an unreadable rate leaves video null; an old cache without it re
 });
 
 function isFilmstripArgs(args) { return args.some((a) => /tile=/.test(a)); }
+
+// ---- final fix wave: lifecycle (I4) and a cheaper analysis (minor 8)
+
+// A fake ffmpeg that takes `ms` and honours the AbortSignal the way proc.run does.
+function slowRun(calls, ms = 40) {
+  const base = fakeRun([]);
+  return (cmd, args, opts = {}) => {
+    calls.push({ args, signal: opts.signal });
+    return new Promise((resolve, reject) => {
+      if (opts.signal && opts.signal.aborted) { reject(new Error('CANCELLED')); return; }
+      const t = setTimeout(() => resolve(base(cmd, args, opts)), ms);
+      if (opts.signal) opts.signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('CANCELLED')); }, { once: true });
+    });
+  };
+}
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+
+test('analyzer: every ffmpeg run gets an AbortSignal', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(slowRun(calls, 1));
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(makeEntry(root));
+  await ready;
+  assert.ok(calls.length > 0 && calls.every((c) => c.signal && typeof c.signal.aborted === 'boolean'));
+});
+
+test('analyzer.dispose aborts the run in progress, clears the queue and refuses later work', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(slowRun(calls, 200));
+  const heard = [];
+  analyzer.on('ready', (id) => heard.push(id));
+  analyzer.enqueue(makeEntry(root, { id: 'a', videoId: 'va' }));
+  analyzer.enqueue(makeEntry(root, { id: 'b', videoId: 'vb' }));
+  const queuedProxy = analyzer.proxy(makeEntry(root, { id: 'c', videoId: 'vc' }));
+  await tick();
+  assert.equal(calls.length, 1, 'a is running');
+  const t0 = Date.now();
+  await analyzer.dispose();
+  assert.ok(Date.now() - t0 < 150, 'did not wait for the run to finish');
+  assert.equal(calls[0].signal.aborted, true);
+  await assert.rejects(queuedProxy, /CANCELLED/);
+  await tick(250);
+  assert.equal(calls.length, 1, 'nothing else ran');
+  assert.deepEqual(heard, [], 'an aborted run reports nothing');
+  analyzer.enqueue(makeEntry(root, { id: 'd', videoId: 'vd' }));
+  await tick(20);
+  assert.equal(calls.length, 1, 'enqueue after dispose is a no-op');
+  await assert.rejects(analyzer.proxy(makeEntry(root, { id: 'e', videoId: 've' })), /DISPOSED/);
+});
+
+test('analyzer: a proxy goes to the front of the queue, after the run in progress', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(slowRun(calls, 20));
+  const b = makeEntry(root, { id: 'b', videoId: 'vb' });
+  const doneB = waitReady(analyzer, 'b');
+  analyzer.enqueue(makeEntry(root, { id: 'a', videoId: 'va' }));
+  analyzer.enqueue(b);
+  analyzer.enqueue(makeEntry(root, { id: 'x', videoId: 'vx' }));
+  await tick();
+  await analyzer.proxy(makeEntry(root, { id: 'c', videoId: 'vc' }));
+  await doneB;
+  const order = calls.map((c) => c.args.find((s) => /\.(part\.jpg|part\.mp4)$/.test(s)) || (c.args.includes('null') ? 'scenes' : '?'))
+    .map((s) => path.basename(path.dirname(s)) + '/' + path.basename(s));
+  const proxyAt = order.findIndex((s) => s.endsWith('proxy.part.mp4'));
+  const bAt = order.findIndex((s) => s.startsWith('vb-'));
+  assert.ok(proxyAt > 0 && proxyAt < bAt, order.join(', '));
+});
+
+test('analyzer.forget drops queued work for the entry and aborts its run in progress', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(slowRun(calls, 150));
+  const heard = [];
+  analyzer.on('ready', (id) => heard.push(id));
+  const a = makeEntry(root, { id: 'a', videoId: 'va' });
+  const b = makeEntry(root, { id: 'b', videoId: 'vb' });
+  analyzer.enqueue(a);
+  analyzer.enqueue(b);
+  const bProxy = analyzer.proxy(b);
+  await tick();
+  await analyzer.forget('b'); // queued only
+  await assert.rejects(bProxy, /CANCELLED/);
+  assert.equal(analyzer.status(b).status, 'none');
+  const t0 = Date.now();
+  await analyzer.forget('a'); // running: resolves once the run has ended
+  assert.ok(Date.now() - t0 < 120);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(analyzer.status(a).status, 'none');
+  await tick(200);
+  assert.equal(calls.length, 1, 'b never ran');
+  assert.deepEqual(heard, []);
+  // Forgetting is not disposing: new work still runs.
+  const ready = waitReady(analyzer, 'a');
+  analyzer.enqueue(a);
+  assert.equal((await ready).status, 'ready');
+});
+
+test('scene and filmstrip passes are cheap: 2 decoder threads, the scene pass on a 320 px picture', () => {
+  const scene = buildSceneArgs('in.mp4', 0.35);
+  assert.equal(scene[scene.indexOf('-vf') + 1], "scale=320:-2,select='gt(scene,0.35)',showinfo");
+  const strip = buildFilmstripArgs('in.mp4', 'out.jpg', { durationSec: 100, count: 50 });
+  for (const a of [scene, strip]) {
+    assert.equal(a[a.indexOf('-threads') + 1], '2');
+    assert.ok(a.indexOf('-threads') < a.indexOf('-i'), 'decoder option, before the input');
+  }
+  assert.equal(buildProxyArgs('in.mp4', 'p.mp4').includes('-threads'), false, 'the proxy is waited for: full speed');
+});
