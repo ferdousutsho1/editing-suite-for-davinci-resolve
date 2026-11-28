@@ -1,20 +1,20 @@
 'use strict';
 
 // Clip Grabber queue rows and the Recent strip.
-// createQueueView(suite, store) -> {queueEl, recentEl, render, dispose}
-// v2 (Task 7): downloads only save to the library, so the v1 placement chips
-// ("Place on", "Import into") and Recent's "import again" are gone; the player
-// (Task 9) and the library rail (Task 11) take them over.
+// createQueueView(suite, store, hooks) -> {queueEl, recentEl, render, dispose}
+//   hooks.onOpen(entryId): open a library clip in the player (queue "Open", Recent tiles)
+//   hooks.onJobDone(job) -> true when it opened the job's clip itself (no "Open" on the toast)
+// v2: downloads only save to the library; importing and placing happen in the
+// player, so a finished row offers Open.
 (function () {
   var Shell = globalThis.Shell;
   var F = globalThis.ClipGrabberFormat;
   var CG = (globalThis.ClipGrabber = globalThis.ClipGrabber || {});
   var h = Shell.h;
-  var ACTIVE = { downloading: 1, converting: 1, importing: 1 };
+  var ACTIVE = { downloading: 1, converting: 1 };
   var FINISHED = { done: 1, error: 1, cancelled: 1 };
   var RECENT_COUNT = 4;
   var TICK_MS = 30000; // refreshes the "4 min ago" labels
-  var CLICK_HOLD_MS = 700; // swallow the second click of a double-click
 
   function thumbImg(url) {
     if (!url || !/^https:\/\//.test(url)) return null;
@@ -23,14 +23,14 @@
     return img;
   }
 
-  function createQueueView(suite, store) {
+  function createQueueView(suite, store, hooks) {
+    var hk = hooks || {};
+    var open = function (entryId) { if (entryId && hk.onOpen) hk.onOpen(entryId); };
     var jobs = [];
     var rows = new Map(); // id -> row parts
     var prevStatus = new Map();
     var finishedAt = new Map();
     var progress = F.createProgressTracker();
-    var inflight = F.createInFlight(CLICK_HOLD_MS);
-    var requeued = new Set(); // job ids whose "Download again" already queued a job
     var primed = false; // no toasts for jobs already finished when we mounted
 
     var list = h('div', { class: 'queue-list' });
@@ -41,39 +41,13 @@
     var recentEl = h('section', { class: 'recent', 'aria-labelledby': 'cg-recent-h', hidden: true },
       h('div', { class: 'section-head' },
         h('h3', { id: 'cg-recent-h', class: 'section-label', text: 'Recent' }),
-        h('span', { class: 'section-hint', text: 'Click to show the file.' })),
+        h('span', { class: 'section-hint', text: 'Click to open in the player · right-click to show the file.' })),
       grid);
 
     // ---- Actions --------------------------------------------------------
-    // Marks a button busy while its request runs. aria-disabled (not disabled)
-    // keeps keyboard focus on it.
-    function setBusy(el, on) {
-      if (!el) return;
-      if (on) { el.setAttribute('aria-busy', 'true'); el.setAttribute('aria-disabled', 'true'); }
-      else { el.removeAttribute('aria-busy'); el.removeAttribute('aria-disabled'); }
-    }
-
-    // FILE_MISSING: the file is gone; download the same video again at the same height.
-    function downloadJobAgain(job, el) {
-      if (requeued.has(job.id) || !job.url || !job.height) return;
-      var p = inflight.run('dl:' + job.id, function () {
-        setBusy(el, true);
-        return suite.grabber.download({ url: job.url, height: job.height });
-      });
-      if (!p) return;
-      p.then(function () {
-        requeued.add(job.id);
-        var r = rows.get(job.id);
-        if (r) { r.chipKey = null; render(); }
-      }, function (err) {
-        Shell.toast("Couldn't start the download: " + Shell.errorText(err), { kind: 'error' });
-      }).then(function () {
-        setTimeout(function () { if (!inflight.busy('dl:' + job.id)) setBusy(el, false); }, CLICK_HOLD_MS + 20);
-      });
-    }
-
-    function reveal(filePath) {
-      suite.shell.reveal(filePath).catch(function (err) {
+    // target: {entryId} (a library entry) or a path.
+    function reveal(target) {
+      suite.shell.reveal(target).catch(function (err) {
         Shell.toast("Couldn't show the file: " + Shell.errorText(err), { kind: 'error' });
       });
     }
@@ -117,7 +91,6 @@
           .filter(Boolean).join(' · ');
       }
       if (s === 'converting') return job.percent != null ? Math.floor(job.percent) + '% · converting for Resolve' : 'Converting for Resolve';
-      if (s === 'importing') return 'Importing into Resolve';
       if (s === 'queued') return qualityText(job, extra) || '';
       var when = finishedAt.has(job.id) ? F.ago(finishedAt.get(job.id), Date.now()) : null;
       return [qualityText(job, extra), when].filter(Boolean).join(' · ');
@@ -162,18 +135,16 @@
       if (FINISHED[job.status]) r.cancel.disabled = false;
 
       var chip = F.resultChip(job, pass);
-      // Only "Download again" is still an action; v1 placement chips are never shown.
-      if (chip.action && chip.action !== 'downloadAgain') chip = { kind: 'neutral', text: 'Saved' };
-      if (chip.action && requeued.has(job.id)) {
-        chip = { kind: 'neutral', text: 'Sent to the queue', tooltip: 'A new row downloads this clip again' };
-      }
-      var key = chip.kind + '|' + chip.text + '|' + (chip.tooltip || '');
+      var openable = job.status === 'done' && !!job.entryId;
+      var key = chip.kind + '|' + chip.text + '|' + (chip.tooltip || '') + '|' + (openable ? job.entryId : '');
       if (key !== r.chipKey) {
         r.chipKey = key;
         Shell.clear(r.chipSlot);
-        if (chip.action === 'downloadAgain') {
-          var d = h('button', { class: 'chip chip--action', type: 'button', text: chip.text, title: chip.tooltip });
-          d.addEventListener('click', function () { downloadJobAgain(job, d); });
+        if (openable) {
+          var entryId = job.entryId;
+          var d = h('button', { class: 'chip chip--action', type: 'button', text: 'Open',
+            title: 'Open in the player to place it', 'aria-label': 'Open ' + title + ' in the player' });
+          d.addEventListener('click', function () { open(entryId); });
           r.chipSlot.appendChild(d);
         } else {
           r.chipSlot.appendChild(h('span', { class: 'chip chip--' + chip.kind, text: chip.text, title: chip.tooltip || null }));
@@ -212,17 +183,16 @@
     function announce(job) {
       var title = job.title || 'The clip';
       if (job.status === 'error') {
-        var again = job.code === 'FILE_MISSING' && job.url
-          ? { label: 'Download again', onClick: function () { var r = rows.get(job.id); downloadJobAgain(job, r && r.chipSlot.firstChild); } }
-          : null;
-        Shell.toast(title + ': ' + (job.message || 'download failed'), { kind: 'error', action: again });
+        Shell.toast(title + ': ' + (job.message || 'download failed'), { kind: 'error' });
         return;
       }
       if (job.status !== 'done') return;
-      var result = job.result || {};
+      // The download the user just started opens in the player by itself.
+      var opened = hk.onJobDone ? hk.onJobDone(job) === true : false;
+      var entryId = job.entryId;
       Shell.toast('Saved “' + title + '” to your library', {
         kind: 'success',
-        action: result.path ? { label: 'Show file', onClick: function () { reveal(result.path); } } : null,
+        action: !opened && entryId ? { label: 'Open', onClick: function () { open(entryId); } } : null,
       });
     }
 
@@ -237,61 +207,62 @@
       });
       primed = true;
       render();
-      if (newlyFinished.some(function (j) { return j.status === 'done'; })) {
-        // History changed: refresh it before any toast action looks a file up.
-        store.refreshSettings().catch(function () {}).then(function () { newlyFinished.forEach(announce); });
-      } else {
-        newlyFinished.forEach(announce);
-      }
+      if (newlyFinished.some(function (j) { return j.status === 'done'; })) refreshRecent();
+      newlyFinished.forEach(announce);
     }
 
     // ---- Recent ---------------------------------------------------------
+    // The newest library entries; a click opens one in the player.
     var recentKey = null;
-    function renderRecent() {
-      var hist = ((store.state.settings && store.state.settings.history) || []).slice(0, RECENT_COUNT);
-      var key = JSON.stringify(hist.map(function (e) { return [e.path, e.thumbnail, e.title, e.height]; }));
+    var recentSeq = 0;
+    var disposed = false;
+    function refreshRecent() {
+      var seq = ++recentSeq;
+      suite.library.list({ limit: RECENT_COUNT }).then(function (entries) {
+        if (!disposed && seq === recentSeq) renderRecent(Array.isArray(entries) ? entries : []);
+      }, function (err) { console.error('library.list failed', err); });
+    }
+    function renderRecent(entries) {
+      var list = entries.slice(0, RECENT_COUNT);
+      var key = JSON.stringify(list.map(function (e) { return [e.id, e.thumbnail, e.title, e.height, e.missing]; }));
       if (key === recentKey) return;
       recentKey = key;
       Shell.clear(grid);
-      hist.forEach(function (e) {
+      list.forEach(function (e) {
+        var name = e.title || 'Untitled video';
         var tile = h('button', {
           class: 'recent-tile',
           type: 'button',
-          title: (e.title || '') + '\nClick to show the file',
+          title: name + '\nClick to open in the player · right-click to show the file',
         },
         h('div', { class: 'recent-thumb', 'aria-hidden': 'true' },
           thumbImg(e.thumbnail),
           e.height ? h('span', { class: 'recent-badge', text: e.height + 'p' }) : null),
-        h('span', { class: 'recent-title', text: e.title || 'Untitled video' }));
-        tile.setAttribute('aria-label', 'Show file: ' + (e.title || 'video') + (e.height ? ', ' + e.height + 'p' : ''));
-        tile.addEventListener('click', function () {
-          if (e.path) reveal(e.path);
-        });
+        h('span', { class: 'recent-title', text: name }));
+        tile.setAttribute('aria-label', 'Open in the player: ' + name + (e.height ? ', ' + e.height + 'p' : ''));
+        tile.addEventListener('click', function () { open(e.id); });
         tile.addEventListener('contextmenu', function (ev) {
           ev.preventDefault();
-          if (e.path) reveal(e.path);
+          reveal({ entryId: e.id });
         });
         grid.appendChild(tile);
       });
-      recentEl.hidden = hist.length === 0;
+      recentEl.hidden = list.length === 0;
     }
 
     var unsubJobs = suite.grabber.onJobs(onJobs);
-    var unsubStore = store.subscribe(function (state, patch) {
-      if ('settings' in patch) renderRecent();
-    });
     suite.grabber.list().then(function (j) { if (!primed) onJobs(j); }, function (err) { console.error(err); });
     var tick = setInterval(render, TICK_MS);
-    renderRecent();
+    refreshRecent();
 
     return {
       queueEl: queueEl,
       recentEl: recentEl,
       render: render,
       dispose: function () {
+        disposed = true;
         clearInterval(tick);
         if (typeof unsubJobs === 'function') unsubJobs();
-        unsubStore();
       },
     };
   }

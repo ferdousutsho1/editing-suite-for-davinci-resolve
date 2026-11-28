@@ -1,0 +1,320 @@
+'use strict';
+
+// Pure logic for the Clip Grabber player: the slot window, In/Out handles,
+// snapping, the key map, readouts and place-result messages. No DOM.
+//
+// Loads as CommonJS (node tests) or as a plain <script>, where it attaches
+// globalThis.ClipGrabberPlayerLogic. Same pattern as apps/clip-grabber/url.js.
+// The slot maths is core/timeline-math.js (loaded first as a script, as
+// globalThis.ClipGrabberTimelineMath): never re-implemented here.
+(function () {
+  var isNode = typeof module !== 'undefined' && module.exports;
+  var TM = isNode ? require('../../../core/timeline-math.js') : globalThis.ClipGrabberTimelineMath;
+  var F = isNode ? require('./format.js') : globalThis.ClipGrabberFormat;
+
+  var validFps = function (fps) { return typeof fps === 'number' && isFinite(fps) && fps > 0; };
+  var finite = function (n) { return typeof n === 'number' && isFinite(n); };
+  var clamp = function (v, lo, hi) { return Math.min(hi, Math.max(lo, v)); };
+  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+
+  // ---- Slot window --------------------------------------------------------
+
+  // How much of the source a marked slot takes, starting at offset 0: the
+  // timeline-math sourceRange (measured floor rule, exact NTSC rates). The
+  // window length is srcFrames / clipFps; a clip shorter than the slot gives a
+  // window over the whole clip and shortBySec > 0. Null when it can't be computed.
+  function slotWindow(o) {
+    var a = o || {};
+    if (!validFps(a.tlFps) || !validFps(a.clipFps) || !finite(a.clipDurationSec) || a.clipDurationSec <= 0) return null;
+    if (!finite(a.slotTlFrames) || a.slotTlFrames < 1) return null;
+    var r;
+    try {
+      r = TM.sourceRange({
+        offsetSec: 0,
+        durationTlFrames: a.slotTlFrames,
+        tlFps: a.tlFps,
+        clipFps: a.clipFps,
+        clipFrames: Math.max(1, Math.round(a.clipDurationSec * a.clipFps)),
+      });
+    } catch (err) {
+      return null;
+    }
+    return { lengthSec: r.srcFrames / a.clipFps, shortBySec: r.shortBySec, srcFrames: r.srcFrames };
+  }
+
+  // The window start, kept so the whole window stays inside the clip.
+  function clampWindow(startSec, lengthSec, clipDurationSec) {
+    return Math.max(0, Math.min(startSec, clipDurationSec - lengthSec));
+  }
+
+  // The nearest cut within thresholdPx (at pxPerSec), else timeSec unchanged.
+  function snapTo(timeSec, cuts, pxPerSec, thresholdPx) {
+    var limit = (thresholdPx == null ? 8 : thresholdPx) / (pxPerSec > 0 ? pxPerSec : 1);
+    var best = timeSec;
+    var bestDist = Infinity;
+    (cuts || []).forEach(function (c) {
+      var d = Math.abs(c - timeSec);
+      if (d <= limit && d < bestDist) { best = c; bestDist = d; }
+    });
+    return best;
+  }
+
+  // A window start on a whole source frame that keeps the window inside the clip.
+  function frameWindow(startSec, lengthSec, clipDurationSec, fps) {
+    var s = snapFrame(clampWindow(startSec, lengthSec, clipDurationSec), fps);
+    if (validFps(fps) && s + lengthSec > clipDurationSec + 1e-9) {
+      s = Math.max(0, Math.floor((clipDurationSec - lengthSec) * fps + 1e-6) / fps);
+    }
+    return s;
+  }
+
+  // A window start with either edge snapped to a cut (whichever is closer).
+  function snapWindow(startSec, lengthSec, cuts, pxPerSec, thresholdPx) {
+    var s = snapTo(startSec, cuts, pxPerSec, thresholdPx);
+    var e = snapTo(startSec + lengthSec, cuts, pxPerSec, thresholdPx);
+    var ds = s !== startSec ? Math.abs(s - startSec) : Infinity;
+    var de = e !== startSec + lengthSec ? Math.abs(e - (startSec + lengthSec)) : Infinity;
+    if (ds === Infinity && de === Infinity) return startSec;
+    return ds <= de ? s : e - lengthSec;
+  }
+
+  // Seconds on a whole source frame (never below 0).
+  function snapFrame(sec, fps) {
+    if (!validFps(fps) || !finite(sec)) return Math.max(0, sec || 0);
+    return Math.max(0, Math.round(sec * fps)) / fps;
+  }
+
+  // ---- Free-mode handles ---------------------------------------------------
+
+  // In/Out inside [0, clipDurationSec] and at least minSec apart. `moving`
+  // ('in' | 'out', default 'out') is the handle that gives way when they meet.
+  function clampHandles(handles, clipDurationSec, minSec, moving) {
+    var min = finite(minSec) && minSec > 0 ? minSec : 1 / 30;
+    var dur = Math.max(min, clipDurationSec);
+    var inSec = clamp(handles.inSec, 0, dur - min);
+    var outSec = clamp(handles.outSec, min, dur);
+    if (outSec - inSec < min) {
+      if (moving === 'in') inSec = Math.max(0, outSec - min);
+      else outSec = Math.min(dur, inSec + min);
+      if (outSec - inSec < min) inSec = outSec - min;
+    }
+    return { inSec: inSec, outSec: outSec };
+  }
+
+  // timeSec moved by a whole number of frames, on a frame, never below 0.
+  function nudge(timeSec, o) {
+    var fps = o && validFps(o.fps) ? o.fps : 30;
+    var frames = o && finite(o.frames) ? o.frames : 0;
+    return Math.max(0, Math.round(timeSec * fps) + frames) / fps;
+  }
+
+  // ---- Mode and keys ---------------------------------------------------------
+
+  // Slot mode while the timeline has In/Out marks (and a readable rate), else free.
+  function modeFor(ctx) {
+    var tl = ctx && ctx.timeline;
+    return tl && tl.marks && validFps(tl.fps) ? 'slot' : 'free';
+  }
+
+  // One keydown as a player action, or null. In text fields only Esc and Enter count.
+  function keyAction(e, mode) {
+    if (!e || typeof e.key !== 'string') return null;
+    var k = e.key;
+    if (k === 'Escape') return 'close';
+    if (k === 'Enter') return e.ctrlKey || e.altKey ? null : 'place';
+    if (e.targetIsField) return null;
+    var lower = k.length === 1 ? k.toLowerCase() : k;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.altKey || e.shiftKey) return null;
+      if (lower === 'f') return 'focusSearch';
+      if (lower === 'v') return 'pasteLink';
+      return null;
+    }
+    if (e.altKey) return null;
+    switch (lower) {
+      case ' ': return 'playPause';
+      case 'j': return 'shuttleBack';
+      case 'k': return 'stop';
+      case 'l': return 'shuttleFwd';
+      case 'i': return mode === 'free' ? 'markIn' : null;
+      case 'o': return mode === 'free' ? 'markOut' : null;
+      case 'ArrowLeft': return e.shiftKey ? 'nudgeBackBig' : 'nudgeBack';
+      case 'ArrowRight': return e.shiftKey ? 'nudgeFwdBig' : 'nudgeFwd';
+      case '/': return 'focusSearch';
+      case '?': return 'help';
+      default: return null;
+    }
+  }
+
+  // The ? overlay, in the approved order.
+  var SHORTCUTS = [
+    ['Play / pause', 'Space'], ['Shuttle back / stop / forward', 'J  K  L'],
+    ['Set In (free mode)', 'I'], ['Set Out (free mode)', 'O'],
+    ['Nudge 1 frame', '← →'], ['Nudge 1 second', 'Shift ← →'],
+    ['Place (primary action)', 'Enter'], ['Close player', 'Esc'],
+    ['Search', 'Ctrl F  /'], ['Paste a link', 'Ctrl V'],
+    ['Drag without snapping', 'Alt'], ['This list', '?'],
+  ];
+
+  // ---- Readouts ---------------------------------------------------------------
+
+  // Seconds as "0:12.4" (or "1:02:05.5").
+  function fmtSec(sec) {
+    var t = finite(sec) && sec > 0 ? Math.round(sec * 10) : 0;
+    var h = Math.floor(t / 36000);
+    var m = Math.floor(t / 600) % 60;
+    var s = (t % 600) / 10;
+    var ss = s.toFixed(1);
+    if (s < 10) ss = '0' + ss;
+    return h > 0 ? h + ':' + pad2(m) + ':' + ss : m + ':' + ss;
+  }
+
+  // Timeline frames as Resolve shows them: HH:MM:SS:FF, or HH:MM:SS;FF for
+  // drop-frame 29.97 / 59.94 (the inverse of timeline-math timecodeToFrames).
+  // dropFrame alone does not make a whole-number rate drop frame.
+  function tlTimecode(frames, fps, dropFrame) {
+    if (!validFps(fps) || !finite(frames)) return '--:--:--:--';
+    var base = Math.round(fps);
+    var f = Math.max(0, Math.floor(frames));
+    var sep = ':';
+    if (dropFrame && (base === 30 || base === 60) && Math.abs(fps - base) > 0.001) {
+      var drop = base / 15;
+      var per10 = Math.round(fps * 600);
+      var perMin = base * 60 - drop;
+      var d = Math.floor(f / per10);
+      var m = f % per10;
+      f += drop * 9 * d + (m > drop ? drop * Math.floor((m - drop) / perMin) : 0);
+      sep = ';';
+    }
+    var ff = f % base;
+    var total = Math.floor(f / base);
+    return pad2(Math.floor(total / 3600)) + ':' + pad2(Math.floor(total / 60) % 60) + ':' + pad2(total % 60) + sep + pad2(ff);
+  }
+
+  // The "Timeline slot" box: range, detail line and the one-line readout.
+  function slotReadout(tl) {
+    var start = tl && finite(tl.startFrame) ? tl.startFrame : 0;
+    var marks = tl && tl.marks;
+    if (!marks || !validFps(tl.fps)) return { range: '', detail: '', text: '' };
+    var range = tlTimecode(start + marks.in, tl.fps, tl.dropFrame) + ' → ' + tlTimecode(start + marks.out, tl.fps, tl.dropFrame);
+    var secs = (marks.durationFrames / tl.fps).toFixed(1) + 's';
+    var track = F.trackLabel(tl.plannedTrack);
+    return {
+      range: range,
+      detail: secs + (track ? ' · will place on ' + track : ''),
+      text: 'Slot ' + range + ' · ' + secs + (track ? ' · ' + track : ''),
+    };
+  }
+
+  function freeReadout(inSec, outSec) {
+    var range = 'In ' + fmtSec(inSec) + ' → Out ' + fmtSec(outSec);
+    var lengthText = Math.max(0, outSec - inSec).toFixed(1) + 's';
+    return { range: range, lengthText: lengthText, text: range + ' · ' + lengthText };
+  }
+
+  function codecLabel(codec) {
+    if (!codec) return null;
+    var c = String(codec).toLowerCase();
+    if (/^(avc|h264)/.test(c)) return 'H.264';
+    if (/^(hev|hvc|h265|hevc)/.test(c)) return 'H.265';
+    if (/^av01|^av1/.test(c)) return 'AV1';
+    if (/^vp0?9/.test(c)) return 'VP9';
+    if (/^vp0?8/.test(c)) return 'VP8';
+    return String(codec).toUpperCase();
+  }
+
+  // "Urban Frames · 1:00 · 1080p60 H.264" for a library entry.
+  function metaLine(entry) {
+    var e = entry || {};
+    var q = e.height ? e.height + 'p' + (validFps(e.fps) ? Math.round(e.fps) : '') : '';
+    var codec = codecLabel(e.codec);
+    if (codec) q = q ? q + ' ' + codec : codec;
+    return [e.channel, F.clock(e.duration), q].filter(Boolean).join(' · ');
+  }
+
+  // ---- Placing ------------------------------------------------------------------
+
+  var REASON_MESSAGES = {
+    NO_PROJECT: 'Open a project in Resolve first.',
+    NO_TIMELINE: 'Open a timeline first.',
+    NO_MARKS: 'Set In and Out on the timeline first.',
+    FILE_MISSING: 'The file was moved or deleted.',
+    PROJECT_CHANGED: 'The project changed — try again.',
+    TIMELINE_CHANGED: 'The timeline changed — try again.',
+    OFFSET_PAST_END: 'That start point is past the end of the clip.',
+    EMPTY_RANGE: 'That range is too short.',
+    APPEND_FAILED: "Resolve couldn't place the clip.",
+    RESOLVE_BUSY: "Resolve isn't responding — try again.",
+    BUSY: 'Still placing the last clip…',
+  };
+  // Failures the user can't fix by changing what's open in Resolve.
+  var ERROR_REASONS = { FILE_MISSING: 1, APPEND_FAILED: 1 };
+
+  // A PlaceOutcome as toasts: [{kind: 'success'|'warn'|'error', text}], one per warning.
+  function placeMessages(outcome, withAudio) {
+    var o = outcome || { ok: false, reason: 'APPEND_FAILED' };
+    var out = [];
+    if (!o.ok) {
+      out.push({ kind: ERROR_REASONS[o.reason] ? 'error' : 'warn', text: REASON_MESSAGES[o.reason] || String(o.reason || 'Placement failed.') });
+    } else if (o.mode === 'pool') {
+      out.push({ kind: 'success', text: 'Added to Media Pool with In/Out set' });
+    } else {
+      var text = finite(o.trackIndex) ? 'Placed on V' + o.trackIndex : 'Placed';
+      if (withAudio && finite(o.audioTrackIndex)) text += ' + A' + o.audioTrackIndex;
+      out.push({ kind: 'success', text: text });
+      if (finite(o.shortBySec) && o.shortBySec > 0) out.push({ kind: 'warn', text: 'Clip ran out ' + o.shortBySec.toFixed(1) + 's early' });
+    }
+    (Array.isArray(o.warnings) ? o.warnings : []).forEach(function (w) { out.push({ kind: 'warn', text: String(w) }); });
+    return out;
+  }
+
+  // Why a place action can't run with this context (a tooltip), or null.
+  // action: 'slot' | 'playhead' | 'pool'.
+  function disabledReason(ctx, action) {
+    if (ctx && ctx.timedOut) return REASON_MESSAGES.RESOLVE_BUSY;
+    if (!ctx || !ctx.connected || ctx.projectName == null) return REASON_MESSAGES.NO_PROJECT;
+    if (action === 'pool') return null;
+    var tl = ctx.timeline;
+    if (!tl) return REASON_MESSAGES.NO_TIMELINE;
+    if (action === 'slot' && !tl.marks) return REASON_MESSAGES.NO_MARKS;
+    if (action === 'playhead' && !(typeof tl.playheadFrame === 'number' && Math.floor(tl.playheadFrame) === tl.playheadFrame)) {
+      return REASON_MESSAGES.NO_TIMELINE;
+    }
+    return null;
+  }
+
+  // The download height ("Download again") for a file of `height`: the nearest standard bucket.
+  var DOWNLOAD_HEIGHTS = [2160, 1440, 1080, 720, 480];
+  function downloadHeight(height) {
+    if (!finite(height) || height <= 0) return null;
+    return DOWNLOAD_HEIGHTS.reduce(function (best, hgt) {
+      return Math.abs(hgt - height) < Math.abs(best - height) ? hgt : best;
+    }, DOWNLOAD_HEIGHTS[0]);
+  }
+
+  var api = {
+    slotWindow: slotWindow,
+    clampWindow: clampWindow,
+    snapTo: snapTo,
+    snapWindow: snapWindow,
+    snapFrame: snapFrame,
+    frameWindow: frameWindow,
+    clampHandles: clampHandles,
+    nudge: nudge,
+    modeFor: modeFor,
+    keyAction: keyAction,
+    SHORTCUTS: SHORTCUTS,
+    fmtSec: fmtSec,
+    tlTimecode: tlTimecode,
+    slotReadout: slotReadout,
+    freeReadout: freeReadout,
+    codecLabel: codecLabel,
+    metaLine: metaLine,
+    REASON_MESSAGES: REASON_MESSAGES,
+    placeMessages: placeMessages,
+    disabledReason: disabledReason,
+    downloadHeight: downloadHeight,
+  };
+  if (isNode) module.exports = api;
+  else globalThis.ClipGrabberPlayerLogic = api;
+})();

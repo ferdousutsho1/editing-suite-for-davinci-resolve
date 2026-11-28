@@ -810,11 +810,29 @@ test('every invoke channel preload.js exposes is registered, and it exposes no r
 test('the UI pages carry exactly the v2 CSP', () => {
   const fs = require('fs');
   const CSP = "default-src 'self'; img-src 'self' https://*.ytimg.com https://*.ggpht.com data: es-media:; media-src es-media:; style-src 'self'; script-src 'self'";
-  for (const page of ['index.html', 'preview.html']) {
+  // The dev preview (never loaded by main.js) also plays dev/sample.mp4 from 'self'.
+  const PREVIEW_CSP = CSP.replace('media-src es-media:', "media-src 'self' es-media:");
+  for (const [page, want] of [['index.html', CSP], ['preview.html', PREVIEW_CSP]]) {
     const html = fs.readFileSync(path.join(__dirname, '..', 'plugin', 'ui', page), 'utf8');
     const m = /http-equiv="Content-Security-Policy" content="([^"]*)"/.exec(html);
-    assert.equal(m && m[1], CSP, page);
+    assert.equal(m && m[1], want, page);
   }
+});
+
+test('index.html and preview.html load the same app scripts, in the same order', () => {
+  const fs = require('fs');
+  const scripts = (page) => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'plugin', 'ui', page), 'utf8');
+    return [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]).filter((s) => !s.startsWith('dev/'));
+  };
+  assert.deepEqual(scripts('preview.html'), scripts('index.html'));
+  const order = scripts('index.html');
+  const before = (a, b) => assert.ok(order.indexOf(a) !== -1 && order.indexOf(a) < order.indexOf(b), `${a} before ${b}`);
+  before('../core/timeline-math.js', 'apps/clip-grabber/player-logic.js');
+  before('apps/clip-grabber/format.js', 'apps/clip-grabber/player-logic.js');
+  before('apps/clip-grabber/player-logic.js', 'apps/clip-grabber/player-scrubber.js');
+  before('apps/clip-grabber/player-scrubber.js', 'apps/clip-grabber/player-view.js');
+  before('apps/clip-grabber/player-view.js', 'apps/clip-grabber/view.js');
 });
 
 test('analysis:get on an entry whose file is missing reports FILE_MISSING and queues nothing', async () => {

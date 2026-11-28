@@ -1,7 +1,7 @@
 'use strict';
 
 // Pure display formatting for the Clip Grabber screen: timecode, speed/ETA,
-// the timeline status line, result chips and download progress passes.
+// the timeline status line, queue chips and download progress passes.
 // No DOM, no Node-only APIs.
 //
 // Loads as CommonJS (node tests) or as a plain <script>, where it attaches
@@ -78,28 +78,16 @@
       return { kind: 'disconnected', text: 'No project open — downloads still work' };
     }
     var tl = ctx.timeline;
-    if (!tl) return { kind: 'no-marks', text: 'No timeline open — will add to the Media Pool only' };
-    if (!tl.marks) return { kind: 'no-marks', text: 'No In/Out marks — will add to the Media Pool only' };
+    if (!tl) return { kind: 'no-marks', text: 'No timeline open — the player can add clips to the Media Pool' };
+    if (!tl.marks) return { kind: 'no-marks', text: 'No In/Out marks — the player places at the playhead' };
     var parts = ['Timeline In/Out'];
     if (validFps(tl.fps)) {
       var start = typeof tl.startFrame === 'number' ? tl.startFrame : 0;
       parts[0] += ' ' + timecode(start + tl.marks.in, tl.fps) + ' → ' + timecode(start + tl.marks.out, tl.fps);
       parts.push((tl.marks.durationFrames / tl.fps).toFixed(1) + 's');
     }
-    var track = trackLabel(tl.plannedTrack);
-    if (track) parts.push('will place on ' + track);
     return { kind: 'marks', text: parts.join(' · ') };
   }
-
-  var REASONS = {
-    NO_MARKS: 'There were no In/Out marks when you clicked',
-    TIMELINE_CHANGED: 'You switched timelines during the download',
-    NO_TIMELINE: 'No timeline was open, or it could not be read',
-    OFFSET_PAST_END: '"Start at" is past the end of the clip',
-    EMPTY_RANGE: 'The In/Out range is empty',
-    APPEND_FAILED: 'Resolve did not accept the clip on the timeline',
-    PROJECT_CHANGED: 'You switched projects during the download',
-  };
 
   // "Downloading" for the first pass; "Downloading 2/2" once yt-dlp starts a
   // second stream (audio after video). The total is not known up front.
@@ -107,63 +95,23 @@
     return pass > 1 ? 'Downloading ' + pass + '/' + pass : 'Downloading';
   }
 
-  // Chip for a queue row. kind: neutral | active | ok | warn | bad | action.
-  // `action: 'placeAgain'` means the chip is a button. `pass` is the download
-  // pass from progressStep (optional).
+  // Chip for a queue row. kind: neutral | active | bad. `pass` is the download
+  // pass from progressStep (optional). Downloads never place (v2): a finished
+  // job is in the library, and the queue row offers Open (the player).
   function resultChip(job, pass) {
     var s = job && job.status;
     if (s === 'queued') return { kind: 'neutral', text: 'Queued' };
     if (s === 'downloading') return { kind: 'active', text: downloadLabel(pass || 1) };
     if (s === 'converting') return { kind: 'active', text: 'Converting' };
-    if (s === 'importing') return { kind: 'active', text: 'Importing' };
     if (s === 'cancelled') return { kind: 'neutral', text: 'Cancelled' };
-    if (s === 'error') {
-      if (job.code === 'FILE_MISSING') {
-        return { kind: 'action', action: 'downloadAgain', text: 'Download again', tooltip: job.message || null };
-      }
-      return { kind: 'bad', text: job.message || 'Failed', tooltip: job.message || null };
-    }
-    if (s !== 'done') return { kind: 'neutral', text: String(s || '') };
-
-    var placed = job.result && job.result.placed;
-    if (!placed) return { kind: 'neutral', text: 'Saved' };
-    if (placed.placed) {
-      var t = trackLabel(placed.trackIndex);
-      return { kind: 'ok', text: t ? 'Placed on ' + t : 'Placed' };
-    }
-    switch (placed.reason) {
-      case 'NO_MARKS':
-        return { kind: 'neutral', text: 'In Media Pool', tooltip: REASONS.NO_MARKS };
-      case 'TIMELINE_CHANGED': {
-        var name = job.timelineName || placed.timelineName;
-        return {
-          kind: 'action',
-          action: 'placeAgain',
-          text: name ? 'Place on ' + name : 'Place on timeline',
-          tooltip: REASONS.TIMELINE_CHANGED + '. Switch back to it, then click to place the clip at its In/Out.',
-        };
-      }
-      case 'PROJECT_CHANGED': {
-        var proj = placed.projectName || 'the project';
-        return {
-          kind: 'warn',
-          action: 'importInto',
-          text: 'Saved — open ' + proj + ' to import',
-          actionText: 'Import into ' + proj,
-          projectName: placed.projectName || null,
-          tooltip: REASONS.PROJECT_CHANGED + '. The file is saved; open ' + proj + ' in Resolve, then import it.',
-        };
-      }
-      case 'OFFSET_PAST_END':
-        return { kind: 'warn', text: 'Start is past the end', tooltip: 'In Media Pool. ' + REASONS.OFFSET_PAST_END };
-      default:
-        return { kind: 'neutral', text: 'In Media Pool', tooltip: REASONS[placed.reason] || placed.reason || null };
-    }
+    if (s === 'error') return { kind: 'bad', text: job.message || 'Failed', tooltip: job.message || null };
+    if (s === 'done') return { kind: 'neutral', text: 'Saved' };
+    return { kind: 'neutral', text: String(s || '') };
   }
 
   // One progress update for one job. prev is the last returned state (or null).
   // Returns {phase, pass, max}: `max` is what the bar shows.
-  // - A new phase (downloading -> converting -> importing) starts over at pass 1.
+  // - A new phase (downloading -> converting) starts over at pass 1.
   // - Within a phase the bar never moves backwards...
   // - ...except in 'downloading', where a drop of more than 30 points below the
   //   max means yt-dlp started its next stream: a new pass, starting from there.

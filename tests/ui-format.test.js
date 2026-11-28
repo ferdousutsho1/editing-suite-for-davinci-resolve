@@ -82,46 +82,45 @@ const tl = (over) => ({
 test('status: marks', () => {
   assert.deepEqual(F.statusFor(tl()), {
     kind: 'marks',
-    text: 'Timeline In/Out 01:00:04:04 → 01:00:09:03 · 5.0s · will place on V2',
+    text: 'Timeline In/Out 01:00:04:04 → 01:00:09:03 · 5.0s',
   });
 });
 
 test('status: marks at 29.97 uses the real rate for seconds', () => {
   const s = F.statusFor(tl({ fps: 29.97, startFrame: 108000, marks: { in: 0, out: 149, durationFrames: 150 } }));
-  assert.equal(s.text, 'Timeline In/Out 01:00:00:00 → 01:00:04:29 · 5.0s · will place on V2');
+  assert.equal(s.text, 'Timeline In/Out 01:00:00:00 → 01:00:04:29 · 5.0s');
 });
 
-test('status: plannedTrack as a bare number, and no fps', () => {
-  assert.match(F.statusFor(tl({ plannedTrack: 3 })).text, /will place on V3$/);
-  assert.equal(F.statusFor(tl({ fps: null })).text, 'Timeline In/Out · will place on V2');
+test('status: no fps, and no planned track (the player shows it now)', () => {
+  assert.equal(F.statusFor(tl({ fps: null })).text, 'Timeline In/Out');
+  assert.doesNotMatch(F.statusFor(tl({ plannedTrack: 3 })).text, /will place/);
+});
+
+test('trackLabel', () => {
+  assert.equal(F.trackLabel({ trackIndex: 2 }), 'V2');
+  assert.equal(F.trackLabel(3), 'V3');
+  assert.equal(F.trackLabel(null), null);
 });
 
 test('status: no marks, no timeline, no project, disconnected', () => {
-  assert.deepEqual(F.statusFor(tl({ marks: null })), { kind: 'no-marks', text: 'No In/Out marks — will add to the Media Pool only' });
+  assert.deepEqual(F.statusFor(tl({ marks: null })), { kind: 'no-marks', text: 'No In/Out marks — the player places at the playhead' });
   assert.equal(F.statusFor({ ...tl(), timeline: null }).kind, 'no-marks');
   assert.equal(F.statusFor({ connected: true, projectName: null, timeline: null }).kind, 'disconnected');
   assert.deepEqual(F.statusFor({ connected: false }), { kind: 'disconnected', text: 'Resolve not connected — downloads still work' });
   assert.equal(F.statusFor(null).kind, 'disconnected');
 });
 
-test('result chips', () => {
-  const done = (placed) => ({ status: 'done', result: { path: 'x', placed } });
-  assert.deepEqual(F.resultChip(done({ placed: true, trackIndex: 2, shortBySec: 0 })), { kind: 'ok', text: 'Placed on V2' });
-  assert.equal(F.resultChip(done({ placed: false, reason: 'NO_MARKS' })).text, 'In Media Pool');
-  const changed = F.resultChip(done({ placed: false, reason: 'TIMELINE_CHANGED' }));
-  assert.equal(changed.kind, 'action');
-  assert.equal(changed.action, 'placeAgain');
-  assert.equal(changed.text, 'Place on timeline');
-  const named = { ...done({ placed: false, reason: 'TIMELINE_CHANGED' }), timelineName: 'Edit 2' };
-  assert.equal(F.resultChip(named).text, 'Place on Edit 2'); // from JobState (R19)
-  assert.equal(F.resultChip(done({ placed: false, reason: 'OFFSET_PAST_END' })).text, 'Start is past the end');
-  const other = F.resultChip(done({ placed: false, reason: 'APPEND_FAILED' }));
-  assert.equal(other.text, 'In Media Pool');
-  assert.match(other.tooltip, /did not accept/);
-  assert.equal(F.resultChip(done(null)).text, 'Saved');
+test('result chips: downloads only, no placement chips', () => {
+  const done = { status: 'done', entryId: 'e1', result: { path: 'x', entryId: 'e1' } };
+  assert.deepEqual(F.resultChip(done), { kind: 'neutral', text: 'Saved' });
   assert.deepEqual(F.resultChip({ status: 'error', message: 'boom' }), { kind: 'bad', text: 'boom', tooltip: 'boom' });
+  // The v1 FILE_MISSING "Download again" chip is gone: the player offers it.
+  assert.equal(F.resultChip({ status: 'error', code: 'FILE_MISSING', message: 'gone' }).kind, 'bad');
   assert.equal(F.resultChip({ status: 'downloading' }).kind, 'active');
+  assert.equal(F.resultChip({ status: 'converting' }).text, 'Converting');
   assert.equal(F.resultChip({ status: 'queued' }).text, 'Queued');
+  assert.equal(F.resultChip({ status: 'cancelled' }).text, 'Cancelled');
+  for (const c of [F.resultChip(done), F.resultChip({ status: 'importing' })]) assert.equal(c.action, undefined);
 });
 
 test('progressStep never goes back within a phase and resets on a new phase', () => {
@@ -241,22 +240,6 @@ test('droppedText takes the first URL of text/uri-list, skipping comments', () =
   assert.equal(F.droppedText('', '  https://youtu.be/abc \nmore'), 'https://youtu.be/abc');
   assert.equal(F.droppedText('#only a comment', ''), '');
   assert.equal(F.droppedText(undefined, undefined), '');
-});
-
-test('resultChip: PROJECT_CHANGED says where the file is and offers Import into <project>', () => {
-  const c = F.resultChip({ status: 'done', result: { path: 'x', placed: { placed: false, reason: 'PROJECT_CHANGED', projectName: 'Client A' } } });
-  assert.equal(c.text, 'Saved — open Client A to import');
-  assert.equal(c.action, 'importInto');
-  assert.equal(c.actionText, 'Import into Client A');
-  assert.equal(c.projectName, 'Client A');
-  assert.ok(c.tooltip);
-});
-
-test('resultChip: FILE_MISSING errors offer Download again', () => {
-  const msg = 'The saved file was moved or deleted. Download it again?';
-  const c = F.resultChip({ status: 'error', code: 'FILE_MISSING', message: msg });
-  assert.deepEqual(c, { kind: 'action', action: 'downloadAgain', text: 'Download again', tooltip: msg });
-  assert.equal(F.resultChip({ status: 'error', message: 'boom' }).kind, 'bad');
 });
 
 test('requeueQuality keeps a standard height and maps anything else to best', () => {

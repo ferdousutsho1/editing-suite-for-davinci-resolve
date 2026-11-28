@@ -1,12 +1,16 @@
 'use strict';
 
 // Clip Grabber main screen: URL field + paste chip, preview card (quality,
-// Start at, Save to), the live timeline status line and the two download
-// buttons. The queue/recent lists, settings sheet and setup card live in
-// queue-view.js, settings-view.js and setup-view.js. Registers the app.
+// Save to), the live timeline status line and the Download button. The player
+// (player-view.js) replaces the card and the button row while it is open. The
+// queue/recent lists, settings sheet and setup card live in queue-view.js,
+// settings-view.js and setup-view.js. Registers the app.
+// ClipGrabber.openPlayer(entryId) opens a library clip in the player (for the
+// library rail); it does nothing while the main screen is not mounted.
 (function () {
   var Shell = globalThis.Shell;
   var F = globalThis.ClipGrabberFormat;
+  var P = globalThis.ClipGrabberPlayerLogic;
   var U = globalThis.ClipGrabberUrl;
   var CG = (globalThis.ClipGrabber = globalThis.ClipGrabber || {});
   var h = Shell.h;
@@ -14,6 +18,11 @@
   var BAD_LINK = "That doesn't look like a video link.";
   var CTX_TIMEOUT_MS = 5000; // a hung Resolve call must not freeze the status line
   var CLICK_HOLD_MS = 700; // swallow the second click of a double-click
+  var openPlayerHook = null; // the mounted main screen's openPlayer
+
+  CG.openPlayer = function (entryId) {
+    return openPlayerHook ? openPlayerHook(entryId) : Promise.resolve(false);
+  };
 
   function mountMain(root, suite, store) {
     var disposers = [];
@@ -25,6 +34,10 @@
     var ctxSeq = 0;
     var destSeq = 0;
     var inflight = F.createInFlight(CLICK_HOLD_MS);
+    var player = null; // {entryId, unmount} while the player is open
+    var openSeq = 0;
+    var watchedJob = null; // the download the user just started: opens in the player when done
+    var disposedMain = false;
 
     // ---- Header ---------------------------------------------------------
     var ctxDot = h('span', { class: 'ctx-dot', 'aria-hidden': 'true' });
@@ -66,14 +79,13 @@
       Shell.icon('download', 15, 2.2), h('span', { text: 'Download' }));
     var actionRow = h('div', { class: 'action-row' }, statusLine, h('div', { class: 'action-btns' }, btnDownload));
 
-    var queueView = CG.createQueueView(suite, store);
+    var queueView = CG.createQueueView(suite, store, { onOpen: openPlayer, onJobDone: onJobDone });
     disposers.push(queueView.dispose);
 
-    root.appendChild(h('div', { class: 'cg' }, header, urlRow, card, actionRow, queueView.queueEl, queueView.recentEl));
+    var playerHost = h('div', { class: 'pl-host', hidden: true });
+    root.appendChild(h('div', { class: 'cg' }, header, urlRow, card, actionRow, playerHost, queueView.queueEl, queueView.recentEl));
 
     // Card parts, rebuilt for each probe.
-    var startInput = null;
-    var startError = null;
     var destText = null;
     var destReset = null;
     var destReveal = null;
@@ -83,7 +95,7 @@
       Shell.clear(card);
       card.className = 'card card--' + kind;
       card.setAttribute('aria-busy', kind === 'loading' ? 'true' : 'false');
-      startInput = startError = destText = destReset = destReveal = null;
+      destText = destReset = destReveal = null;
       radios = [];
       if (kind === 'empty') {
         card.appendChild(h('div', { class: 'card-empty' },
@@ -173,21 +185,6 @@
       });
       if (!avail.length) group.appendChild(h('span', { class: 'hint', text: 'No downloadable quality found for this video.' }));
 
-      startInput = h('input', {
-        id: 'cg-start',
-        class: 'field start-input',
-        type: 'text',
-        inputmode: 'numeric',
-        autocomplete: 'off',
-        spellcheck: 'false',
-        placeholder: '0:00',
-        'aria-describedby': 'cg-start-err',
-        value: res.normalized.startSec != null ? F.clock(res.normalized.startSec) : '',
-      });
-      startInput.addEventListener('input', updateButtons);
-      startInput.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !btnDownload.disabled) grab(); });
-      startError = h('span', { id: 'cg-start-err', class: 'field-error', 'aria-live': 'polite' });
-
       destText = h('span', { class: 'dest-path' });
       var change = h('button', { class: 'btn btn--sm', type: 'button', text: 'Change',
         title: 'Choose a folder for this project' });
@@ -207,13 +204,10 @@
           sub ? h('p', { class: 'card-meta', text: sub }) : null),
         h('div', { class: 'stack' }, h('span', { id: 'cg-qlabel', class: 'field-label', text: 'Quality' }), group),
         h('div', { class: 'card-row' },
-          h('div', { class: 'stack' },
-            h('label', { for: 'cg-start', class: 'field-label', text: 'Start at' }), startInput),
           h('div', { class: 'stack stack--grow' },
             h('div', { class: 'label-row' }, h('span', { id: 'cg-destlabel', class: 'field-label', text: 'Save to' }), destReset),
             h('div', { class: 'dest-box', role: 'group', 'aria-labelledby': 'cg-destlabel' },
-              Shell.icon('folder', 14), destText, change, destReveal))),
-        startError));
+              Shell.icon('folder', 14), destText, change, destReveal)))));
       syncRadios();
       renderDest();
     }
@@ -254,28 +248,93 @@
       pick(next._key, true);
     }
 
-    // ---- Start at -------------------------------------------------------
-    // A number of seconds, or {error}.
-    function readOffset() {
-      if (!startInput) return 0;
-      var text = startInput.value.trim();
-      if (!text) return 0;
-      var s = U.parseTimeInput(text);
-      if (s === null) return { error: 'Use a time like 1:30, 90 or 1m30s.' };
-      var dur = current && current.meta.duration;
-      if (typeof dur === 'number' && dur > 0 && s >= dur) return { error: 'That is past the end of the video (' + F.clock(dur) + ').' };
-      return s;
+    function updateButtons() {
+      var ok = !!current && card.classList.contains('card--ready') && selected != null && !inflight.busy('grab');
+      btnDownload.disabled = !ok;
     }
 
-    function updateButtons() {
-      var offset = readOffset();
-      var bad = typeof offset !== 'number';
-      if (startInput) {
-        startInput.setAttribute('aria-invalid', bad ? 'true' : 'false');
-        startError.textContent = bad ? offset.error : '';
-      }
-      var ok = !!current && card.classList.contains('card--ready') && selected != null && !bad && !inflight.busy('grab');
-      btnDownload.disabled = !ok;
+    // ---- Player -----------------------------------------------------------
+    // Replaces the card and the Download row; closing brings them back.
+    function openPlayer(entryId) {
+      var seq = ++openSeq;
+      return suite.library.get(entryId).then(function (entry) {
+        if (seq !== openSeq || disposedMain) return false;
+        if (!entry) {
+          Shell.toast('That clip is no longer in your library.', { kind: 'warn' });
+          return false;
+        }
+        closePlayer(true);
+        card.hidden = true;
+        actionRow.hidden = true;
+        playerHost.hidden = false;
+        player = CG.mountPlayer(playerHost, suite, store, entry, {
+          onClose: function () { closePlayer(false); },
+          focusSearch: function () { urlInput.focus(); urlInput.select(); },
+          pasteLink: pasteIntoField,
+          onDownloadAgain: downloadAgain,
+        });
+        return true;
+      }, function (err) {
+        if (seq === openSeq) Shell.toast("Couldn't open the clip: " + Shell.errorText(err), { kind: 'error' });
+        return false;
+      });
+    }
+
+    // Ctrl+V in the player: focus moves to the link field during the keydown, so the
+    // native paste of that same key press lands there (the paste listener probes it).
+    // If no paste arrives (nothing readable on the clipboard), the clipboard-watch
+    // link is used instead, when there is one.
+    function pasteIntoField() {
+      var pasted = false;
+      function onPaste() { pasted = true; }
+      urlInput.addEventListener('paste', onPaste, { once: true });
+      urlInput.focus();
+      urlInput.select();
+      setTimeout(function () {
+        urlInput.removeEventListener('paste', onPaste);
+        if (pasted || disposedMain) return;
+        suite.clipboard.read().then(function (clip) {
+          if (!clip || !clip.url || disposedMain) return;
+          urlInput.value = clip.url;
+          probe(clip.url, false);
+        }).catch(function () {});
+      }, 150);
+    }
+
+    function closePlayer(silent) {
+      if (!player) return;
+      player.unmount();
+      player = null;
+      playerHost.hidden = true;
+      card.hidden = false;
+      actionRow.hidden = false;
+      if (!silent) urlInput.focus();
+    }
+
+    // FILE_MISSING in the player: the same video again, at the nearest standard height.
+    function downloadAgain(entry) {
+      var height = P.downloadHeight(entry.height) || 1080;
+      var p = inflight.run('again:' + entry.id, function () {
+        return suite.grabber.download({ url: entry.url, height: height });
+      });
+      if (!p) return;
+      p.then(function (id) {
+        watchedJob = id;
+        closePlayer(false);
+        Shell.toast('Downloading “' + (entry.title || 'the clip') + '” again', { kind: 'info' });
+      }, function (err) {
+        Shell.toast("Couldn't start the download: " + Shell.errorText(err), { kind: 'error' });
+      });
+    }
+
+    // The download the user just started opens in the player when it finishes,
+    // unless they already opened another clip meanwhile.
+    function onJobDone(job) {
+      if (!watchedJob || job.id !== watchedJob) return false;
+      watchedJob = null;
+      if (!job.entryId || (player && player.entryId !== job.entryId)) return false;
+      openPlayer(job.entryId);
+      return true;
     }
 
     // ---- Save to ----------------------------------------------------------
@@ -331,6 +390,8 @@
         setCard('empty');
         return;
       }
+      // A link typed, pasted or dropped while the player is open goes back to the card.
+      closePlayer(true);
       var n = U.normalizeUrl(text);
       if (!n) {
         probeSeq++;
@@ -338,11 +399,7 @@
         setCard('error', { message: BAD_LINK });
         return;
       }
-      if (!force && current && current.normalized.url === n.url && card.classList.contains('card--ready')) {
-        // Same video: only the start time may have changed.
-        if (n.startSec != null && startInput) { startInput.value = F.clock(n.startSec); updateButtons(); }
-        return;
-      }
+      if (!force && current && current.normalized.url === n.url && card.classList.contains('card--ready')) return;
       var seq = ++probeSeq;
       current = null;
       setCard('loading');
@@ -434,9 +491,7 @@
       var clip = clipboard;
       hideChip();
       if (!clip) return;
-      // Keep the copied link's start time: the probe pre-fills "Start at" from &t=.
       var text = clip.url;
-      if (clip.startSec != null) text += (text.indexOf('?') === -1 ? '?' : '&') + 't=' + clip.startSec;
       urlInput.value = text;
       urlInput.focus();
       probe(text, false);
@@ -510,8 +565,7 @@
     }
 
     function grab() {
-      var offset = readOffset();
-      if (!current || selected == null || typeof offset !== 'number') return;
+      if (!current || selected == null) return;
       var res = current;
       var opt = res.options.find(function (o) { return o.key === selected; });
       var height = heightFor(res, selected);
@@ -522,6 +576,8 @@
       if (!p) return;
       updateButtons();
       p.then(function (id) {
+        // Opens in the player when it finishes.
+        watchedJob = id;
         // Only for the row label until the job reports its height.
         store.state.jobExtras.set(id, { qualityLabel: opt ? opt.label : String(selected) });
         queueView.render();
@@ -542,9 +598,14 @@
     refreshDest();
     checkClipboard();
     urlInput.focus();
+    openPlayerHook = openPlayer;
 
     return function unmount() {
       probeSeq++;
+      openSeq++;
+      disposedMain = true;
+      if (openPlayerHook === openPlayer) openPlayerHook = null;
+      closePlayer(true);
       disposers.forEach(function (d) { try { d(); } catch (err) { console.error(err); } });
     };
   }

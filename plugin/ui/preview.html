@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https://*.ytimg.com https://*.ggpht.com data: es-media:; media-src es-media:; style-src 'self'; script-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https://*.ytimg.com https://*.ggpht.com data: es-media:; media-src 'self' es-media:; style-src 'self'; script-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Editing Suite (preview)</title>
   <link rel="stylesheet" href="tokens.css">
@@ -13,12 +13,16 @@
   <!-- Dev-only browser preview: a fake window.suite with canned data. main.js never loads this page. -->
   <script src="dev/mock-suite.js"></script>
   <script src="../apps/clip-grabber/url.js"></script>
+  <script src="../core/timeline-math.js"></script>
   <script src="apps/clip-grabber/format.js"></script>
   <script src="shell.js"></script>
+  <script src="apps/clip-grabber/player-logic.js"></script>
   <script src="apps/clip-grabber/store.js"></script>
   <script src="apps/clip-grabber/queue-view.js"></script>
   <script src="apps/clip-grabber/settings-view.js"></script>
   <script src="apps/clip-grabber/setup-view.js"></script>
+  <script src="apps/clip-grabber/player-scrubber.js"></script>
+  <script src="apps/clip-grabber/player-view.js"></script>
   <script src="apps/clip-grabber/view.js"></script>
 </body>
 </html>

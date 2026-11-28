@@ -160,8 +160,9 @@ test('progress maps phase to status and copies percent/speed/eta', () => {
   assert.equal(s.etaSec, 9);
   h.calls[0].ctx.onProgress({ phase: 'converting', percent: null, speedBps: null, etaSec: null });
   assert.equal(byId(q, a).status, 'converting');
+  // v2 jobs never import: an unknown phase keeps the status.
   h.calls[0].ctx.onProgress({ phase: 'importing' });
-  assert.equal(byId(q, a).status, 'importing');
+  assert.equal(byId(q, a).status, 'converting');
 });
 
 test('every state change emits update with list(); progress-only updates are throttled to 200 ms', () => {

@@ -5,7 +5,8 @@ const { EventEmitter } = require('events');
 
 const PROGRESS_THROTTLE_MS = 200;
 const KEEP_FINISHED = 50;
-const PHASE_STATUS = { downloading: 'downloading', converting: 'converting', importing: 'importing' };
+// Downloads only (v2): importing happens from the player, never in a job.
+const PHASE_STATUS = { downloading: 'downloading', converting: 'converting' };
 const FINISHED = new Set(['done', 'error', 'cancelled']);
 
 // Runs jobs strictly one at a time, in the order they were added.

@@ -3,11 +3,24 @@
 // DEV ONLY. A fake window.suite for previewing the UI in a plain browser
 // (plugin/ui/preview.html). main.js never loads this file.
 // Query params: ?setup=1 (yt-dlp missing), ?setup=ffmpeg (yt-dlp, ffmpeg and node missing), ?ctx=nomarks|off|hang|slow,
+// ?marks=0 (same as ?ctx=nomarks; __mock.setMarks(true|false) switches it live),
 // ?hdr=1 (2160p/Best are HDR-only), ?library=unavailable (library:status not ok),
-// ?place=<reason> (grabber.place answers {ok: false, reason}), ?analysis=queued|failed.
+// ?place=<reason> (grabber.place answers {ok: false, reason}; ?place=throw rejects),
+// ?short=<sec> (a slot placement reports shortBySec), ?analysis=queued|failed,
+// ?media=broken (the video fails to load, so the player asks for the proxy),
+// ?filmstrip=canvas (a drawn sprite instead of dev/filmstrip.jpg).
 // ?ctx=slow answers context() with stale: true (the main-side timeout path).
-// Media ids can't load in a browser (no es-media:// here): __mock.mediaUrl(id) gives
-// the data: URL behind a mock id (the filmstrip sprite), or null.
+//
+// The player plays a local sample instead of es-media:// (which a browser does not
+// have): ClipGrabber.mediaUrl is pre-seeded here, so every video id plays
+// dev/sample.mp4 and the filmstrip id shows dev/filmstrip.jpg. Both are gitignored;
+// make them with ffmpeg from plugin/ui/dev:
+//   ffmpeg -f lavfi -i testsrc=size=1280x720:rate=30:duration=6 -f lavfi -i smptebars=size=1280x720:rate=30:duration=6
+//     -f lavfi -i sine=frequency=440:sample_rate=48000:duration=12
+//     -filter_complex "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p[v]" -map "[v]" -map 2:a
+//     -c:v libx264 -crf 28 -g 30 -c:a aac -movflags +faststart sample.mp4
+//   ffmpeg -i sample.mp4 -vf "fps=20/12,scale=160:90,tile=20x1" -frames:v 1 filmstrip.jpg
+// (12 s, 1280x720 30 fps, testsrc then smptebars with a cut at 6 s, a 440 Hz tone.)
 (function () {
   var q = new URLSearchParams(location.search);
   var wait = function (ms, v) { return new Promise(function (r) { setTimeout(function () { r(v); }, ms); }); };
@@ -24,11 +37,12 @@
   var folder = media + '\\Editing Suite\\YouTube B-Roll\\';
 
   // ---- Library: 4 entries (v2 shape: media ids, no paths) ---------------------
+  // Every entry plays the 12 s 30 fps sample, so duration and fps match it.
   var LIB = [
-    { title: 'Big Buck Bunny 60fps 4K', height: 1080, fps: 60, duration: 596, at: '2026-11-14T10:00:00Z', tags: ['animation'] },
-    { title: 'Rainy window close-up', height: 2160, fps: 30, duration: 84, at: '2026-11-13T10:00:00Z', tags: ['rain', 'mood'] },
-    { title: 'City timelapse dusk', height: 1440, fps: 24, duration: 212, at: '2026-11-12T10:00:00Z', tags: ['city'] },
-    { title: 'Coffee pour slow motion', height: 720, fps: 120, duration: 47, at: '2026-11-11T10:00:00Z', tags: [] },
+    { title: 'Big Buck Bunny 60fps 4K', height: 1080, fps: 30, duration: 12, at: '2026-11-14T10:00:00Z', tags: ['animation'] },
+    { title: 'Rainy window close-up', height: 2160, fps: 30, duration: 12, at: '2026-11-13T10:00:00Z', tags: ['rain', 'mood'] },
+    { title: 'City timelapse dusk', height: 1440, fps: 30, duration: 12, at: '2026-11-12T10:00:00Z', tags: ['city'] },
+    { title: 'Coffee pour slow motion', height: 720, fps: 30, duration: 12, at: '2026-11-11T10:00:00Z', tags: [] },
   ];
   var FILMSTRIP_ID = hexId(99);
   var library = LIB.map(function (l, i) {
@@ -56,7 +70,7 @@
 
   // ---- Analysis: a 20-frame filmstrip sprite (drawn once) and scene cuts -----
   var FRAMES = 20;
-  var SCENES = [4.2, 11.8, 19.5, 33.0, 41.7];
+  var SCENES = [6.0]; // the sample's testsrc -> smptebars cut
   var filmstripUrl = null;
   function filmstrip() {
     if (filmstripUrl) return filmstripUrl;
@@ -79,15 +93,16 @@
     return filmstripUrl;
   }
   var analysisMode = q.get('analysis');
+  var pendingAnalysis = new Set(); // fresh downloads: queued until __mock.emitAnalysisReady
   function analysisFor(entryId) {
-    if (analysisMode === 'queued') return { status: 'queued', filmstripId: null, frames: null, scenes: null };
+    if (analysisMode === 'queued' || pendingAnalysis.has(entryId)) return { status: 'queued', filmstripId: null, frames: null, scenes: null };
     if (analysisMode === 'failed') return { status: 'failed', filmstripId: null, frames: null, scenes: null, error: 'ANALYSIS_FAILED: filmstrip' };
     return { status: 'ready', filmstripId: FILMSTRIP_ID, frames: FRAMES, scenes: SCENES.slice() };
   }
   var readyListeners = [];
 
   // ---- Resolve context -------------------------------------------------------
-  var ctxMode = q.get('ctx');
+  var ctxMode = q.get('ctx') || (q.get('marks') === '0' ? 'nomarks' : null);
   var projectName = 'Editing Suite';
   var version = '2026.11.02';
   var context = function () {
@@ -115,6 +130,7 @@
   // ---- Downloads -------------------------------------------------------------
   var hdr = q.get('hdr') === '1';
   var probes = [];
+  var places = [];
   var jobs = [];
   var listeners = [];
   var emit = function () { var j = clone(jobs); listeners.forEach(function (fn) { fn(j); }); };
@@ -132,6 +148,13 @@
         job.percent = job.speedBps = job.etaSec = null;
         job.entryId = 'mock-entry-new-' + job.id;
         job.result = { path: settings.history[0].path, entryId: job.entryId };
+        // The finished file is a new library entry; its analysis finishes 2.5 s later.
+        library.unshift(Object.assign(clone(library[0] || {}), {
+          id: job.entryId, title: job.title, height: job.height, addedAt: new Date().toISOString(),
+          tags: [], mediaId: hexId(jobs.length + 10),
+        }));
+        pendingAnalysis.add(job.entryId);
+        setTimeout(function () { window.__mock.emitAnalysisReady(job.entryId); }, 2500);
       } else {
         Object.assign(job, s);
       }
@@ -166,6 +189,8 @@
     { height: 720, label: '720p60', fps: 60, codec: 'avc1', codecLabel: 'H.264', hdr: false, converts: false, sizeBytes: 96e6, sizeApprox: false },
   ];
 
+  var PROXY_ID = hexId(77);
+  var proxyCalls = 0;
   var findEntry = function (id) { return library.find(function (e) { return e.id === id; }) || null; };
 
   window.suite = {
@@ -207,9 +232,12 @@
       place: function (req) {
         var reason = q.get('place');
         var r = req || {};
+        places.push(clone(r));
+        console.log('[mock] place', JSON.stringify(r));
+        if (reason === 'throw') return wait(400).then(function () { throw new Error("Error invoking remote method 'grabber:place': Error: Could not copy the file: EPERM"); });
         if (reason) return wait(400, { ok: false, reason: reason, mode: r.mode, warnings: [], entryId: r.entryId });
         var out = { ok: true, mode: r.mode, warnings: [], entryId: r.entryId };
-        if (r.mode !== 'pool') { out.trackIndex = 2; out.shortBySec = 0; }
+        if (r.mode !== 'pool') { out.trackIndex = 2; out.shortBySec = r.mode === 'slot' ? Number(q.get('short')) || 0 : 0; }
         return wait(400, out);
       },
       destination: function () {
@@ -259,7 +287,7 @@
         }
         return wait(30, analysisFor(entryId));
       },
-      proxy: function () { return wait(1500, hexId(77)); },
+      proxy: function () { proxyCalls++; return wait(1500, PROXY_ID); },
       onReady: function (cb) { readyListeners.push(cb); return function () { readyListeners = readyListeners.filter(function (f) { return f !== cb; }); }; },
     },
     settings: {
@@ -288,14 +316,29 @@
     clipboard: { read: function () { return wait(10, settings.watchClipboard ? { url: 'https://www.youtube.com/watch?v=' + ID, startSec: 45 } : null); } },
   };
 
+  // The URL behind a mock media id (es-media:// does not exist in a browser).
+  var brokenMedia = q.get('media') === 'broken';
+  function mediaUrl(id) {
+    if (id === FILMSTRIP_ID) return q.get('filmstrip') === 'canvas' ? filmstrip() : 'dev/filmstrip.jpg';
+    if (id === PROXY_ID) return 'dev/sample.mp4';
+    if (library.some(function (e) { return e.mediaId === id; })) return brokenMedia ? 'dev/missing.mp4' : 'dev/sample.mp4';
+    return null;
+  }
+  window.ClipGrabber = window.ClipGrabber || {};
+  window.ClipGrabber.mediaUrl = function (id) { return mediaUrl(id) || 'es-media://file/' + encodeURIComponent(id); };
+
   // Console helpers for checking the UI by hand.
   window.__mock = {
     setProject: function (name) { projectName = name; },
+    // Marks on (true) or off (false), as if set or cleared in Resolve.
+    setMarks: function (on) { ctxMode = on ? null : 'nomarks'; },
     probes: probes,
-    // The data: URL behind a mock media id (es-media:// does not exist in a browser).
-    mediaUrl: function (id) { return id === FILMSTRIP_ID ? filmstrip() : null; },
+    places: places,
+    proxyCalls: function () { return proxyCalls; },
+    mediaUrl: mediaUrl,
     // Fires analysis:ready as main would once an entry's analysis finishes.
     emitAnalysisReady: function (entryId) {
+      pendingAnalysis.delete(entryId);
       var payload = Object.assign({ entryId: entryId }, analysisFor(entryId));
       readyListeners.forEach(function (fn) { fn(payload); });
     },
