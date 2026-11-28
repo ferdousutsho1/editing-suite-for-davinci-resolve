@@ -922,3 +922,23 @@ test('library:delete stops the analysis of that entry first, and only then remov
   assert.equal(order[0], 'forgotten', order.join(', '));
   assert.ok(order.length >= 2);
 });
+
+test('clipboard:read({explicit: true}) (Ctrl+V) reads even with watchClipboard off; the passive check does not', async () => {
+  const off = setup({ clipText: URL1, state: { watchClipboard: false } });
+  assert.deepEqual(await off.call('clipboard:read', { explicit: true }), { url: URL1, startSec: null });
+  assert.equal(await off.call('clipboard:read'), null);
+  assert.equal(await off.call('clipboard:read', { explicit: 'yes' }), null, 'only a real true counts');
+  const text = setup({ clipText: 'not a link', state: { watchClipboard: false } });
+  assert.equal(await text.call('clipboard:read', { explicit: true }), null);
+});
+
+test('grabber:download passes replacesEntryId (Download again) to the job, and rejects a bad one', async () => {
+  const { call, added } = setup();
+  await call('grabber:download', { url: URL1, height: 720, replacesEntryId: 'e1' });
+  assert.equal(added[0].replacesEntryId, 'e1');
+  await call('grabber:download', { url: URL1, height: 720 });
+  assert.equal('replacesEntryId' in added[1], false);
+  for (const bad of [5, '', 'x'.repeat(201)]) {
+    await assert.rejects(call('grabber:download', { url: URL1, height: 720, replacesEntryId: bad }), { message: 'Invalid download request' });
+  }
+});

@@ -203,7 +203,9 @@
     function downloadAgain(entry) {
       var height = P.downloadHeight(entry.height) || 1080;
       var p = inflight.run('again:' + entry.id, function () {
-        return suite.grabber.download({ url: entry.url, height: height });
+        // replacesEntryId: when done, main merges into or replaces this missing entry
+        // (queue-view emits library:changed for the finished download).
+        return suite.grabber.download({ url: entry.url, height: height, replacesEntryId: entry.id });
       });
       if (!p) return;
       p.then(function (id) {

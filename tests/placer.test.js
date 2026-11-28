@@ -522,3 +522,28 @@ test('the write-back is skipped when the entry already holds those values, and a
   const r = await broken.placer.place(req());
   assert.equal(r.ok, true);
 });
+
+// ---- final fix wave: minors 4 and 9
+
+test('the audio track index is passed on when audio was placed', async () => {
+  let s = setup({ placeResult: placed({ audioPlaced: true, audioTrackIndex: 3 }) });
+  let r = await s.placer.place(req({ withAudio: true }));
+  assert.equal(r.audioTrackIndex, 3);
+  s = setup({ placeResult: placed({ audioPlaced: false }) });
+  r = await s.placer.place(req({ withAudio: true }));
+  assert.equal('audioTrackIndex' in r, false);
+});
+
+test('a placement that made a copy in this project says so (copied: true), even when it fails after the copy', async () => {
+  const other = { ...ENTRY, id: 'e9', path: OTHER_FILE, project: 'Old Proj' };
+  let s = setup({ entries: [other], existing: [OTHER_FILE] });
+  let r = await s.placer.place(req({ entryId: 'e9' }));
+  assert.equal(r.copied, true);
+  s = setup({ entries: [other], existing: [OTHER_FILE], projectName: 'Another' });
+  r = await s.placer.place(req({ entryId: 'e9' }));
+  assert.equal(r.reason, 'PROJECT_CHANGED');
+  assert.equal(r.copied, true);
+  s = setup();
+  r = await s.placer.place(req());
+  assert.equal('copied' in r, false, 'no copy, no flag');
+});

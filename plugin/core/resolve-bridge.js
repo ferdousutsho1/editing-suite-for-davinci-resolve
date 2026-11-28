@@ -370,6 +370,7 @@ function createBridge(getResolve, {
       try {
         const audio = await appendTrack(timeline, mediaPool, item, 'audio', range, recordFrame, await readTracks(timeline, 'audio'));
         result.audioPlaced = audio.ok;
+        if (audio.ok) result.audioTrackIndex = audio.trackIndex;
         audioItem = audio.timelineItem;
       } catch (err) {
         console.error('Editing Suite: placing the audio failed', err);

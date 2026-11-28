@@ -4,6 +4,8 @@ const path = require('path');
 const { pickFormats } = require('./formats');
 const { findCached } = require('./cache');
 const { buildFilename } = require('../../core/paths');
+const { copyNoOverwrite } = require('../../core/safe-copy');
+const { normalizeTags } = require('../../core/library');
 
 // Error codes that reach the user get a sentence here, in one place. The
 // queue keeps .code on the job. CANCELLED is a status, not a message, and stays as it is.
@@ -35,10 +37,11 @@ const fileCodec = (formats) => (formats.transcode && formats.transcode.video ? '
 // only when the user clicks Place (placer.js).
 //
 // job: {id, url, videoId, title, channel, thumbnail, duration, info, quality,
-//   destDir, projectName}. destDir and projectName are read when the user clicks
+//   destDir, projectName, replacesEntryId?}. replacesEntryId: Download again of a
+//   missing library entry (see replaceMissing). destDir and projectName are read when the user clicks
 //   Download (ipc.js), so the file goes where that project's files go.
-// deps.fs needs existsSync, mkdirSync and a promise-returning copyFile
-// (pass fs.promises.copyFile). deps.encoder is a string or an async function
+// deps.fs needs existsSync, mkdirSync and promise-returning copyFile, link and
+// unlink (fs.promises): a cached file is copied in through core/safe-copy.js. deps.encoder is a string or an async function
 // returning one; it is only awaited when a transcode is needed.
 // deps.probe(url, {signal}) -> fresh yt-dlp info, bypassing any cache; used
 // once when a download says the chosen format is no longer available.
@@ -94,7 +97,8 @@ function createGrabberService({ settings, library, analyzer, ytdlp, fs, tools, e
         filePath = plan.to; // never copy over an existing file
       } else {
         fs.mkdirSync(job.destDir, { recursive: true });
-        await fs.copyFile(plan.from, plan.to);
+        // Through a .part, and never over a file that appears meanwhile.
+        await copyNoOverwrite(fs, plan.from, plan.to);
         filePath = plan.to;
       }
     } else {
@@ -140,6 +144,7 @@ function createGrabberService({ settings, library, analyzer, ytdlp, fs, tools, e
       project: job.projectName ?? null,
       tags: settings.get().defaultTags || [],
     });
+    if (job.replacesEntryId) replaceMissing(job.replacesEntryId, entry);
     try {
       if (analyzer) analyzer.enqueue(entry);
     } catch (err) {
@@ -147,6 +152,27 @@ function createGrabberService({ settings, library, analyzer, ytdlp, fs, tools, e
       console.error('Editing Suite: queueing the analysis failed', err);
     }
     return { path: filePath, entryId: entry.id };
+  }
+
+  // Download again finished. The same path was merged into the old entry by
+  // library.add (tags kept); a new path (another project's folder, another
+  // height) takes the old entry's tags, and the old entry, whose file is gone,
+  // is removed. Never fails the download.
+  function replaceMissing(oldId, entry) {
+    try {
+      const old = library.get(oldId);
+      if (!old || old.id === entry.id || !old.missing) return;
+      let tags;
+      try {
+        tags = normalizeTags([...(old.tags || []), ...(entry.tags || [])]);
+      } catch {
+        tags = old.tags || []; // over the tag limit together: the user's own tags win
+      }
+      library.setTags(entry.id, tags);
+      library.remove(old.id);
+    } catch (err) {
+      console.error('Editing Suite: replacing the missing library entry failed', err);
+    }
   }
 
   return { runJob };

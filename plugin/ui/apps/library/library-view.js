@@ -315,7 +315,8 @@
     // A missing file: the same video again, at the nearest standard height.
     function downloadAgain(entry) {
       var p = inflight.run('again:' + entry.id, function () {
-        return suite.grabber.download({ url: entry.url, height: P.downloadHeight(entry.height) || 1080 });
+        // replacesEntryId: when done, main merges into or replaces this missing entry.
+        return suite.grabber.download({ url: entry.url, height: P.downloadHeight(entry.height) || 1080, replacesEntryId: entry.id });
       });
       if (!p) return;
       p.then(function () {

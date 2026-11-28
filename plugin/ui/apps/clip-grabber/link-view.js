@@ -389,8 +389,8 @@
     // Ctrl+V outside text fields (the page, a button, the player): focus moves to
     // the link field during the keydown, so the native paste of that same key
     // press lands there (the paste listener probes it). If no paste arrives
-    // (nothing readable on the clipboard), suite.clipboard.read()'s link is used
-    // instead, when there is one. A second call while one is pending is ignored
+    // (nothing readable on the clipboard), suite.clipboard.read({explicit: true})'s
+    // link is used instead, when there is one (whatever the watchClipboard setting). A second call while one is pending is ignored
     // (the player and the main view both see the same key press).
     var pastePending = false;
     function pasteLink() {
@@ -405,7 +405,8 @@
         pastePending = false;
         urlInput.removeEventListener('paste', onPaste);
         if (pasted || disposed) return;
-        suite.clipboard.read().then(function (clip) {
+        // The user pressed Ctrl+V: read the link even when the clipboard chip is off.
+        suite.clipboard.read({ explicit: true }).then(function (clip) {
           if (!clip || !clip.url || disposed) return;
           urlInput.value = clip.url;
           probe(clip.url, false);

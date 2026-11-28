@@ -617,6 +617,8 @@ test('placeRange playhead with withAudio appends audio at the same recordFrame',
     .placeRange(fakeClip(), { ...PLAYHEAD, recordFrame: 90000 }, { ...NO_OPTS, withAudio: true });
   assert.equal(r.placed, true);
   assert.equal(r.audioPlaced, true);
+  assert.equal(r.audioTrackIndex, env.calls.append[1][0].trackIndex, 'the audio track is reported');
+  assert.ok(Number.isInteger(r.audioTrackIndex) && r.audioTrackIndex >= 2);
   assert.equal(env.calls.append[1][0].mediaType, 2);
   assert.equal(env.calls.append[1][0].recordFrame, 90000);
 });

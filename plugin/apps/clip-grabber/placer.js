@@ -5,7 +5,7 @@
 // Everything the placement depends on is read once, when the user clicks Place.
 
 const path = require('path');
-const { constants: { COPYFILE_EXCL } } = require('fs');
+const { copyNoOverwrite } = require('../../core/safe-copy');
 const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
 
 const MODES = new Set(['slot', 'playhead', 'pool']);
@@ -48,38 +48,15 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     return ctx || {};
   }
 
-  // Puts the finished `part` at `target` without ever replacing a file there: a
-  // hard link fails with EEXIST instead of overwriting. Where links are not
-  // supported (exFAT, some network drives) an exclusive copy does the same.
-  // A target that appeared meanwhile is reused.
-  async function placeWithoutOverwrite(part, target) {
-    try {
-      await fs.link(part, target);
-      return;
-    } catch (err) {
-      if (err && err.code === 'EEXIST') return;
-    }
-    try {
-      await fs.copyFile(part, target, COPYFILE_EXCL);
-    } catch (err) {
-      if (!(err && err.code === 'EEXIST')) throw err;
-    }
-  }
-
   // Copies `entry` into `dest` (never over an existing file) and returns the
   // library entry for the copy: an existing one for that path, else a new one.
   async function copyInto(entry, dest, projectName) {
     const target = path.join(dest, path.basename(entry.path));
     if (!fs.existsSync(target)) {
       fs.mkdirSync(dest, { recursive: true });
-      // Copied under a temporary name first, so an interrupted copy never looks like a finished file.
-      const part = `${target}.part`;
-      try {
-        await fs.copyFile(entry.path, part);
-        await placeWithoutOverwrite(part, target);
-      } finally {
-        try { await fs.unlink(part); } catch { /* best effort */ }
-      }
+      // Through a .part (an interrupted copy never looks finished), and never over
+      // a file that appears meanwhile (core/safe-copy.js).
+      await copyNoOverwrite(fs, entry.path, target);
     }
     const known = library.findByPath(target);
     if (known) return library.get(known.id);
@@ -137,11 +114,13 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     let entry = library.get(entryId);
     if (!entry || !entry.path || !fs.existsSync(entry.path)) return fail('FILE_MISSING');
     const dest = destinationFor(ctx);
+    let copied = false;
     if (!sameFolder(path.dirname(entry.path), dest)) {
       entry = await copyInto(entry, dest, ctx.projectName);
       if (!entry) return fail('FILE_MISSING');
+      copied = true; // the copy is a library entry of its own: the UI refreshes Recent
     }
-    const done = (outcome) => ({ ...outcome, entryId: entry.id });
+    const done = (outcome) => ({ ...outcome, entryId: entry.id, ...(copied ? { copied: true } : {}) });
 
     // 3. A copy can take a while: the clip must still go into the project it was meant for.
     if ((await bridge.getProjectName()) !== ctx.projectName) return done(fail('PROJECT_CHANGED'));
@@ -191,7 +170,9 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     }
     if (withAudio && r.audioPlaced === false) warnings.push(AUDIO_WARNING);
     library.touch(entry.id);
-    return done({ ok: true, mode, trackIndex: r.trackIndex, shortBySec: r.shortBySec || 0, shortByFrames, warnings });
+    const outcome = { ok: true, mode, trackIndex: r.trackIndex, shortBySec: r.shortBySec || 0, shortByFrames, warnings };
+    if (withAudio && r.audioPlaced && Number.isInteger(r.audioTrackIndex)) outcome.audioTrackIndex = r.audioTrackIndex;
+    return done(outcome);
   }
 
   // Reads the imported clip's FPS and Frames and stores them on the library entry
@@ -216,7 +197,8 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
    *   expect is what the player showed; slot / playhead placements fail with TIMELINE_CHANGED,
    *   MODE_CHANGED or MARKS_CHANGED when the snapshot differs from it.
    * @returns {Promise<{ok: boolean, reason?: string, mode: string, trackIndex?: number, shortBySec?: number,
-   *   shortByFrames?: number, warnings: string[], entryId: string}>} shortByFrames: timeline frames the clip
+   *   shortByFrames?: number, audioTrackIndex?: number, copied?: true, warnings: string[], entryId: string}>}
+   *   copied: the clip was copied into this project's folder (a new library entry). shortByFrames: timeline frames the clip
    *   ran out early (the warning says so); a slot the rates can't fill exactly is a warning too (R8).
    */
   async function place(req) {

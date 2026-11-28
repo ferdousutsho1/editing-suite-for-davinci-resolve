@@ -31,8 +31,8 @@ function makeJob(extra) {
   }, extra);
 }
 
-function setup({ history = [], existing = new Set(), downloadImpl, encoder, probeImpl, defaultTags = ['broll'], addImpl } = {}) {
-  const calls = { download: [], copyFile: [], mkdirSync: [], libraryAdd: [], enqueue: [], progress: [], probe: [], bridge: [] };
+function setup({ history = [], existing = new Set(), downloadImpl, encoder, probeImpl, defaultTags = ['broll'], addImpl, library: libraryExtra } = {}) {
+  const calls = { download: [], copyFile: [], mkdirSync: [], libraryAdd: [], enqueue: [], progress: [], probe: [], bridge: [], link: [], unlink: [] };
   const settings = { get: () => ({ binName: 'YouTube B-Roll', importAudio: true, defaultTags }) };
   // `history` here is the library's newest-first LibraryEntry[].
   const library = {
@@ -42,6 +42,7 @@ function setup({ history = [], existing = new Set(), downloadImpl, encoder, prob
       if (addImpl) return addImpl(e);
       return Object.assign({ id: 'entry-' + calls.libraryAdd.length }, e);
     },
+    ...libraryExtra,
   };
   const analyzer = { enqueue: (entry) => { calls.enqueue.push(entry); } };
   // Any bridge call is a failure: downloads never touch Resolve.
@@ -57,6 +58,8 @@ function setup({ history = [], existing = new Set(), downloadImpl, encoder, prob
     existsSync: (p) => existing.has(p),
     mkdirSync: (p, o) => { calls.mkdirSync.push([p, o]); },
     copyFile: async (from, to) => { calls.copyFile.push([from, to]); },
+    link: async (from, to) => { calls.link.push([from, to]); },
+    unlink: async (p) => { calls.unlink.push(p); },
   };
   const tools = { ytdlp: 'yt-dlp.exe', ffmpeg: 'ffmpeg.exe' };
   const probe = probeImpl ? async (url, opts) => { calls.probe.push([url, opts]); return probeImpl(url, opts); } : undefined;
@@ -166,13 +169,15 @@ test('cache use hit: ytdlp.download is never called, existing file is imported',
   assert.equal(r.path, FILE);
 });
 
-test('cache copy hit: fs.copyFile(from, to) after creating destDir, no download', async () => {
+test('cache copy hit: copied through a .part and linked into place (never over a file), after creating destDir, no download', async () => {
   const from = path.join(OTHER, 'My Clip [abc] 1080p.mp4');
   const hist = [{ videoId: 'abc', height: 1080, path: from }];
   const { service, calls } = setup({ history: hist, existing: new Set([from]) });
   const r = await service.runJob(makeJob(), {});
   assert.equal(calls.download.length, 0);
-  assert.deepEqual(calls.copyFile, [[from, FILE]]);
+  assert.deepEqual(calls.copyFile, [[from, FILE + '.part']]);
+  assert.deepEqual(calls.link, [[FILE + '.part', FILE]]);
+  assert.deepEqual(calls.unlink, [FILE + '.part']);
   assert.deepEqual(calls.mkdirSync[0], [DEST, { recursive: true }]);
   assert.equal(r.path, FILE);
 });
@@ -365,4 +370,46 @@ test('a re-download that hits the cache keeps the entry tags and project (real c
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- final fix wave: Download again (minor 5)
+
+test('Download again into the same path merges into the old entry: nothing removed', async () => {
+  const old = { id: 'old', videoId: 'abc', height: 1080, path: FILE, tags: ['kept'], missing: true };
+  const lib = [{ ...old }];
+  const removed = [];
+  const { service } = setup({
+    addImpl: (e) => ({ ...lib.find((x) => x.path === e.path), missing: false }),
+    library: { get: (id) => lib.find((x) => x.id === id) || null, remove: (id) => { removed.push(id); return true; }, setTags: () => { throw new Error('no'); } },
+  });
+  const r = await service.runJob(makeJob({ replacesEntryId: 'old' }), {});
+  assert.equal(r.entryId, 'old');
+  assert.deepEqual(removed, []);
+});
+
+test('Download again into another path copies the old tags onto the new entry and removes the missing one', async () => {
+  const old = { id: 'old', videoId: 'abc', height: 1080, path: path.join(OTHER, 'gone.mp4'), tags: ['night', 'Broll'], missing: true };
+  const removed = [];
+  const tagSets = [];
+  const { service } = setup({
+    library: {
+      get: (id) => (id === 'old' ? { ...old } : null),
+      remove: (id) => { removed.push(id); return true; },
+      setTags: (id, tags) => { tagSets.push([id, tags]); return { id, tags }; },
+    },
+  });
+  const r = await service.runJob(makeJob({ replacesEntryId: 'old' }), {});
+  assert.notEqual(r.entryId, 'old');
+  assert.deepEqual(tagSets, [[r.entryId, ['night', 'Broll']]], 'old tags first, the default tag not duplicated (case-insensitive)');
+  assert.deepEqual(removed, ['old']);
+});
+
+test('Download again never removes an old entry whose file is back on disk', async () => {
+  const old = { id: 'old', videoId: 'abc', height: 1080, path: path.join(OTHER, 'back.mp4'), tags: ['x'], missing: false };
+  const removed = [];
+  const { service } = setup({
+    library: { get: () => ({ ...old }), remove: (id) => { removed.push(id); return true; }, setTags: () => null },
+  });
+  await service.runJob(makeJob({ replacesEntryId: 'old' }), {});
+  assert.deepEqual(removed, []);
 });

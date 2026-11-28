@@ -269,14 +269,18 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   // Download only: the file goes to the library, then to background analysis.
   // Where it goes (and which project it belongs to) is read at the click.
   ipcMain.handle('grabber:download', async (_e, args) => {
-    const { url, height } = isObject(args) ? args : {};
+    const { url, height, replacesEntryId } = isObject(args) ? args : {};
     if (!DOWNLOAD_HEIGHTS.includes(height)) throw new Error('Invalid download request');
+    // Download again: the missing library entry this download replaces.
+    if (replacesEntryId !== undefined && !(typeof replacesEntryId === 'string' && replacesEntryId && replacesEntryId.length <= 200)) {
+      throw new Error('Invalid download request');
+    }
     const normalized = parseUrl(url);
     // Before the probe: it can take seconds and the user may switch projects meanwhile.
     const ctx = await bridge.getContext();
     const destDir = destinationFor(ctx, settings.get());
     const info = await infoFor(normalized);
-    return queue.add({
+    const job = {
       url: normalized.url,
       videoId: normalized.videoId != null ? normalized.videoId : info.id,
       title: info.title,
@@ -287,7 +291,9 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
       quality: height,
       destDir,
       projectName: ctx.projectName ?? null,
-    });
+    };
+    if (replacesEntryId !== undefined) job.replacesEntryId = replacesEntryId;
+    return queue.add(job);
   });
 
   ipcMain.handle('grabber:cancel', (_e, id) => { queue.cancel(id); });
@@ -373,8 +379,11 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     const err = await shell.openPath(dir);
     if (err) throw new Error(err);
   });
-  ipcMain.handle('clipboard:read', () => {
-    if (!settings.get().watchClipboard) return null;
+  // The passive check (window focus) respects watchClipboard; an explicit read
+  // ({explicit: true}: the user pressed Ctrl+V) is the user asking, so it doesn't.
+  ipcMain.handle('clipboard:read', (_e, opts) => {
+    const explicit = isObject(opts) && opts.explicit === true;
+    if (!explicit && !settings.get().watchClipboard) return null;
     const n = normalizeUrl(clipboard.readText());
     return n ? { url: n.url, startSec: n.startSec } : null;
   });

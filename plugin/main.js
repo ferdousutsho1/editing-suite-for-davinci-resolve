@@ -168,7 +168,13 @@ app.whenReady().then(async () => {
     library,
     analyzer,
     ytdlp,
-    fs: { existsSync: fs.existsSync, mkdirSync: fs.mkdirSync, copyFile: fs.promises.copyFile },
+    fs: {
+      existsSync: fs.existsSync,
+      mkdirSync: fs.mkdirSync,
+      copyFile: fs.promises.copyFile,
+      link: fs.promises.link,
+      unlink: fs.promises.unlink,
+    },
     tools,
     encoder: async () => detectEncoder(tools.ffmpeg), // memoized per ffmpeg path inside tools.js
     probe: (url, opts) => ytdlp.probe(url, tools, opts), // fresh info for the one re-pick after FORMAT_UNAVAILABLE

@@ -10,6 +10,7 @@
 // ?lib=down or ?library=unavailable (library:status not ok), ?delete=busy (library.delete fails: file in use),
 // ?reset=1 (forget the settings saved in localStorage; they survive reloads otherwise),
 // ?place=<reason> (grabber.place answers {ok: false, reason}; ?place=throw rejects),
+// ?copy=1 (a placement reports copied: true, so Recent reloads),
 // ?short=<sec> (the clip is that much shorter for a slot placement: "Clip ran out"),
 // ?tlfps=<fps> (the timeline rate, default 24; ?tlfps=60 with __mock.moveMarks(100, 204)
 // gives a 105-frame slot the 30 fps sample can't fill exactly), ?analysis=queued|failed,
@@ -261,6 +262,12 @@
           project: projectName, missing: false, cache: { filmstrip: FILMSTRIP_ID },
           tags: (settings.defaultTags || []).slice(), mediaId: hexId(jobs.length + 10),
         }));
+        // Download again (service.js replaceMissing): the new entry takes the missing one's tags and replaces it.
+        var replaced = job.replacesEntryId ? findEntry(job.replacesEntryId) : null;
+        if (replaced && replaced.missing) {
+          library[0].tags = normalizeTags(replaced.tags.concat(library[0].tags)) || replaced.tags.slice();
+          library = library.filter(function (e) { return e.id !== replaced.id; });
+        }
         pendingAnalysis.add(job.entryId);
         setTimeout(function () { window.__mock.emitAnalysisReady(job.entryId); }, 2500);
       } else {
@@ -336,7 +343,9 @@
         if (!a || typeof a.height !== 'number') return Promise.reject(new Error('Invalid download request'));
         var known = library.find(function (e) { return e.url === a.url; });
         var title = probedTitles[a.url] || (known && known.title) || 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
-        return wait(50, addJob(title, downloadSteps(a.height === 1440), a.height, a.url));
+        var jobId = addJob(title, downloadSteps(a.height === 1440), a.height, a.url);
+        if (a.replacesEntryId) jobs[jobs.length - 1].replacesEntryId = a.replacesEntryId;
+        return wait(50, jobId);
       },
       cancel: function (id) {
         jobs.forEach(function (j) { if (j.id === id && j.status !== 'done') { j.status = 'cancelled'; j.percent = null; } });
@@ -364,6 +373,7 @@
           if (r.mode === 'slot' && tl && tl.marks) slotWarnings(out, r, tl);
         }
         // As the placer does after an import: Resolve's FPS and Frames go on the entry.
+        if (q.get('copy')) out.copied = true; // ?copy=1: as if copied in from another project's folder
         var placedEntry = findEntry(r.entryId);
         if (placedEntry) { placedEntry.fps = 30; placedEntry.frames = 360; }
         return wait(400, out);
@@ -454,7 +464,11 @@
       reveal: function (p) { console.log('[mock] reveal', p); return wait(10); },
       revealFolder: function () { return window.suite.grabber.destination().then(function (d) { console.log('[mock] open folder', d.path); }); },
     },
-    clipboard: { read: function () { return wait(10, settings.watchClipboard ? { url: 'https://www.youtube.com/watch?v=' + ID, startSec: 45 } : null); } },
+    // {explicit: true} (Ctrl+V) reads whatever the watchClipboard setting says, as main does.
+    clipboard: { read: function (o) {
+      var explicit = !!(o && o.explicit === true);
+      return wait(10, explicit || settings.watchClipboard ? { url: 'https://www.youtube.com/watch?v=' + ID, startSec: 45 } : null);
+    } },
   };
 
   // The URL behind a mock media id (es-media:// does not exist in a browser).

@@ -465,6 +465,8 @@
         P.placeMessages(outcome, audio).forEach(function (m) { Shell.toast(m.text, { kind: m.kind }); });
         // The player was a poll behind: show Resolve's marks and mode now.
         if (P.refreshesContext(outcome) && o.refreshContext) o.refreshContext();
+        // A copy into this project's folder is a new library entry: Recent and the Library reload.
+        if (outcome && outcome.copied) Shell.emit('library:changed', { reason: 'copy', entryId: outcome.entryId });
         if (outcome && outcome.reason === 'FILE_MISSING' && !disposed) showMissing('File missing', 'The file was moved or deleted.', true);
         if (outcome && outcome.ok && outcome.entryId === entryId) refreshTiming();
       }, function (err) {
