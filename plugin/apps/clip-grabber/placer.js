@@ -78,6 +78,20 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     return library.add({ ...fields, path: target, project: projectName });
   }
 
+  // The reason the snapshot no longer matches what the player showed (`expect`,
+  // from the request), or null. The player is in slot mode exactly when the
+  // timeline has In/Out marks and a readable rate (player-logic modeFor).
+  function changedSince(expect, tl) {
+    if (!expect) return null;
+    if (expect.timelineId !== tl.id) return 'TIMELINE_CHANGED';
+    const mode = tl.marks && typeof tl.fps === 'number' && tl.fps > 0 ? 'slot' : 'free';
+    if (expect.mode !== mode) return 'MODE_CHANGED';
+    if (mode === 'slot' && (!expect.marks || expect.marks.in !== tl.marks.in || expect.marks.out !== tl.marks.out)) {
+      return 'MARKS_CHANGED';
+    }
+    return null;
+  }
+
   function optionsFor(entry, withAudio) {
     const s = settings.get() || {};
     const color = s.clipColor && s.clipColor.enabled ? s.clipColor.color : null;
@@ -92,7 +106,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     return { withAudio: !!withAudio, scaling: s.scaling || 'fill', clipColor: color, marker };
   }
 
-  async function run({ entryId, mode, startSec, endSec, withAudio }) {
+  async function run({ entryId, mode, startSec, endSec, withAudio, expect }) {
     const fail = (reason, extra = {}) => ({ ok: false, reason, mode, warnings: [], entryId, ...extra });
 
     // 1. The snapshot: project, timeline, marks and playhead, as they are at the click.
@@ -102,8 +116,12 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     if (ctx.projectName == null) return fail('NO_PROJECT');
     const tl = ctx.timeline;
     if (mode !== 'pool' && !tl) return fail('NO_TIMELINE');
+    // What the player showed must still be true: it polls the context, so after
+    // In/Out changes in Resolve it can be one poll behind when Place lands.
+    const changed = mode !== 'pool' ? changedSince(expect, tl) : null;
+    if (changed) return fail(changed);
     if (mode === 'slot' && !tl.marks) return fail('NO_MARKS');
-    if (mode === 'playhead' && !Number.isInteger(tl.playheadFrame)) return fail('NO_TIMELINE');
+    if (mode === 'playhead' && !Number.isInteger(tl.playheadFrame)) return fail('PLAYHEAD_UNREADABLE');
 
     // 2. The file, in this project's download folder.
     let entry = library.get(entryId);
@@ -156,7 +174,10 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
   }
 
   /**
-   * @param {{entryId: string, mode: 'slot'|'playhead'|'pool', startSec: number, endSec?: number, withAudio?: boolean}} req
+   * @param {{entryId: string, mode: 'slot'|'playhead'|'pool', startSec: number, endSec?: number, withAudio?: boolean,
+   *   expect?: {timelineId: string|null, mode: 'slot'|'free', marks: {in: number, out: number}|null}}} req
+   *   expect is what the player showed; slot / playhead placements fail with TIMELINE_CHANGED,
+   *   MODE_CHANGED or MARKS_CHANGED when the snapshot differs from it.
    * @returns {Promise<{ok: boolean, reason?: string, mode: string, trackIndex?: number, shortBySec?: number, warnings: string[], entryId: string}>}
    */
   async function place(req) {

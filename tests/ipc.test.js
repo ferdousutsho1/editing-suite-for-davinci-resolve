@@ -866,3 +866,34 @@ test('a library:delete that fails keeps the media ids', async () => {
   await assert.rejects(call('library:delete', 'e1'));
   assert.equal(mediaRegistry.resolve(view.mediaId), LIB_FILE);
 });
+
+// ---- final fix wave
+
+test('grabber:place passes a valid expect through, cleaned', async () => {
+  const { call, placed } = setup();
+  await call('grabber:place', {
+    entryId: 'e1', mode: 'slot', startSec: 0,
+    expect: { timelineId: 'tl-1', mode: 'slot', marks: { in: 100, out: 219, extra: 1 }, junk: true },
+  });
+  assert.deepEqual(placed[0].expect, { timelineId: 'tl-1', mode: 'slot', marks: { in: 100, out: 219 } });
+  await call('grabber:place', { entryId: 'e1', mode: 'pool', startSec: 0, expect: { timelineId: null, mode: 'free', marks: null } });
+  assert.deepEqual(placed[1].expect, { timelineId: null, mode: 'free', marks: null });
+  await call('grabber:place', { entryId: 'e1', mode: 'slot', startSec: 0 });
+  assert.equal(placed[2].expect, undefined, 'expect stays optional');
+});
+
+test('grabber:place rejects a malformed expect', async () => {
+  const { call, placed } = setup();
+  const ok = { entryId: 'e1', mode: 'slot', startSec: 0 };
+  const marks = { in: 100, out: 219 };
+  const bad = [
+    'slot', [], { timelineId: 5, mode: 'slot', marks }, { timelineId: 'x'.repeat(300), mode: 'slot', marks },
+    { timelineId: 'tl-1', mode: 'loop', marks }, { timelineId: 'tl-1', mode: 'slot', marks: { in: 1.5, out: 3 } },
+    { timelineId: 'tl-1', mode: 'slot', marks: { in: 10, out: 5 } }, { timelineId: 'tl-1', mode: 'slot', marks: 'x' },
+    { timelineId: 'tl-1', mode: 'slot' }, { timelineId: 'tl-1', mode: 'free', marks },
+  ];
+  for (const expect of bad) {
+    await assert.rejects(call('grabber:place', { ...ok, expect }), { message: 'Invalid place request' }, JSON.stringify(expect));
+  }
+  assert.equal(placed.length, 0);
+});

@@ -102,7 +102,21 @@ function stripInfo(info) {
 
 const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 
-// A grabber:place request with the right types, or null.
+const frameIndex = (n) => Number.isInteger(n) && n >= 0;
+
+// What the player showed at the click: {timelineId, mode: 'slot'|'free', marks: {in, out}|null}.
+// Slot mode always has marks and free mode never does. Undefined when invalid.
+function cleanExpect(x) {
+  if (!isObject(x)) return undefined;
+  const { timelineId, mode, marks } = x;
+  if (!(timelineId === null || (typeof timelineId === 'string' && timelineId.length <= 200))) return undefined;
+  if (mode === 'free') return marks === null ? { timelineId, mode, marks: null } : undefined;
+  if (mode !== 'slot' || !isObject(marks) || !frameIndex(marks.in) || !frameIndex(marks.out) || marks.out < marks.in) return undefined;
+  return { timelineId, mode, marks: { in: marks.in, out: marks.out } };
+}
+
+// A grabber:place request with the right types, or null. `expect` is optional
+// (older callers), but the player always sends it.
 function cleanPlaceRequest(req) {
   if (!isObject(req)) return null;
   const { entryId, mode, startSec, endSec, withAudio } = req;
@@ -111,7 +125,13 @@ function cleanPlaceRequest(req) {
   if (typeof startSec !== 'number' || !Number.isFinite(startSec) || startSec < 0) return null;
   if (endSec != null && !(typeof endSec === 'number' && Number.isFinite(endSec) && endSec > startSec)) return null;
   if (withAudio !== undefined && typeof withAudio !== 'boolean') return null;
-  return { entryId, mode, startSec, endSec: endSec == null ? undefined : endSec, withAudio: withAudio === true };
+  const out = { entryId, mode, startSec, endSec: endSec == null ? undefined : endSec, withAudio: withAudio === true };
+  if (req.expect !== undefined) {
+    const expect = cleanExpect(req.expect);
+    if (!expect) return null;
+    out.expect = expect;
+  }
+  return out;
 }
 
 // Registers every IPC channel the renderer uses. All collaborators are injected:

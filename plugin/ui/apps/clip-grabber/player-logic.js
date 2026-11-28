@@ -249,7 +249,26 @@
     RESOLVE_BUSY: "Resolve isn't responding — try again.",
     BUSY: 'Still placing the last clip…',
     PLAYHEAD_UNREADABLE: "Can't read the playhead position — click in the timeline and try again.",
+    MODE_CHANGED: 'The timeline marks changed — the player has switched mode. Check it and place again.',
+    MARKS_CHANGED: 'The timeline In/Out changed — check the window and place again.',
   };
+  // Failures that mean the player showed an out-of-date context: read it again now.
+  var STALE_REASONS = { MODE_CHANGED: 1, MARKS_CHANGED: 1, TIMELINE_CHANGED: 1 };
+  function refreshesContext(outcome) {
+    return !!(outcome && !outcome.ok && STALE_REASONS[outcome.reason]);
+  }
+
+  // What the player shows for this context, sent with every Place so the placer
+  // can refuse when Resolve has moved on (MODE_CHANGED / MARKS_CHANGED / TIMELINE_CHANGED).
+  function placeExpect(ctx) {
+    var tl = ctx && ctx.timeline;
+    var slot = modeFor(ctx) === 'slot';
+    return {
+      timelineId: tl && typeof tl.id === 'string' ? tl.id : null,
+      mode: slot ? 'slot' : 'free',
+      marks: slot ? { in: tl.marks.in, out: tl.marks.out } : null,
+    };
+  }
   // Failures the user can't fix by changing what's open in Resolve.
   var ERROR_REASONS = { FILE_MISSING: 1, APPEND_FAILED: 1 };
 
@@ -332,6 +351,8 @@
     metaLine: metaLine,
     REASON_MESSAGES: REASON_MESSAGES,
     placeMessages: placeMessages,
+    placeExpect: placeExpect,
+    refreshesContext: refreshesContext,
     disabledReason: disabledReason,
     downloadHeight: downloadHeight,
     shouldAutoOpen: shouldAutoOpen,

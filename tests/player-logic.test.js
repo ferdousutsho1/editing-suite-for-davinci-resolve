@@ -346,3 +346,25 @@ test('player-logic and timeline-math load as plain scripts without leaking globa
   assert.equal(w.lengthSec, 5);
   assert.equal(ctx.ClipGrabberPlayerLogic.metaLine({ channel: 'C', duration: 60 }), 'C · 1:00');
 });
+
+// ---- final fix wave: place-time checks (I1)
+
+test('placeExpect: what the player shows, for the placer to compare', () => {
+  const tl = { id: 'tl-1', fps: 24, marks: { in: 100, out: 219, durationFrames: 120 } };
+  assert.deepEqual(P.placeExpect({ timeline: tl }), { timelineId: 'tl-1', mode: 'slot', marks: { in: 100, out: 219 } });
+  assert.deepEqual(P.placeExpect({ timeline: { ...tl, marks: null } }), { timelineId: 'tl-1', mode: 'free', marks: null });
+  assert.deepEqual(P.placeExpect({ timeline: { ...tl, fps: null } }), { timelineId: 'tl-1', mode: 'free', marks: null },
+    'no readable rate: the player is in free mode');
+  assert.deepEqual(P.placeExpect({ timeline: null }), { timelineId: null, mode: 'free', marks: null });
+  assert.deepEqual(P.placeExpect(null), { timelineId: null, mode: 'free', marks: null });
+});
+
+test('MODE_CHANGED and MARKS_CHANGED: messages, and they refresh the context', () => {
+  assert.equal(P.placeMessages({ ok: false, reason: 'MODE_CHANGED' })[0].text,
+    'The timeline marks changed — the player has switched mode. Check it and place again.');
+  assert.equal(P.placeMessages({ ok: false, reason: 'MARKS_CHANGED' })[0].text,
+    'The timeline In/Out changed — check the window and place again.');
+  assert.equal(P.placeMessages({ ok: false, reason: 'MARKS_CHANGED' })[0].kind, 'warn');
+  for (const r of ['MODE_CHANGED', 'MARKS_CHANGED', 'TIMELINE_CHANGED']) assert.equal(P.refreshesContext({ ok: false, reason: r }), true, r);
+  for (const o of [{ ok: false, reason: 'NO_MARKS' }, { ok: true }, null]) assert.equal(P.refreshesContext(o), false);
+});

@@ -194,9 +194,9 @@ test('slot or playhead with no timeline -> NO_TIMELINE', async () => {
   assert.equal(calls.importFile.length, 0);
 });
 
-test('playhead with an unreadable playhead -> NO_TIMELINE before importing', async () => {
+test('playhead with an unreadable playhead -> PLAYHEAD_UNREADABLE before importing', async () => {
   const { placer, calls } = setup({ ctxs: [makeCtx({ timeline: { playheadFrame: null } })] });
-  assert.equal((await placer.place(req({ mode: 'playhead', endSec: 4 }))).reason, 'NO_TIMELINE');
+  assert.equal((await placer.place(req({ mode: 'playhead', endSec: 4 }))).reason, 'PLAYHEAD_UNREADABLE');
   assert.equal(calls.importFile.length, 0);
 });
 
@@ -393,4 +393,65 @@ test('scaling falls back to fill, the settings default', async () => {
   const { placer, calls } = setup({ settings: { ...SETTINGS, scaling: undefined } });
   await placer.place(req());
   assert.equal(calls.placeRange[0][2].scaling, 'fill');
+});
+
+// ---- final fix wave: place-time checks (I1) and the unreadable playhead (minor 2)
+
+const slotExpect = (extra) => ({ timelineId: 'tl-1', mode: 'slot', marks: { in: 100, out: 219 }, ...extra });
+
+test('expect matching the snapshot places as usual', async () => {
+  const { placer, calls } = setup();
+  const r = await placer.place(req({ expect: slotExpect() }));
+  assert.equal(r.ok, true);
+  assert.equal(calls.placeRange.length, 1);
+});
+
+test('expect on another timeline -> TIMELINE_CHANGED and nothing is imported', async () => {
+  const { placer, calls } = setup();
+  const r = await placer.place(req({ expect: slotExpect({ timelineId: 'tl-OLD' }) }));
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'TIMELINE_CHANGED');
+  assert.equal(calls.importFile.length, 0);
+});
+
+test('the player was in free mode but the timeline now has marks -> MODE_CHANGED', async () => {
+  const { placer, calls } = setup();
+  const r = await placer.place(req({ mode: 'playhead', startSec: 0, endSec: 2, expect: { timelineId: 'tl-1', mode: 'free', marks: null } }));
+  assert.equal(r.reason, 'MODE_CHANGED');
+  assert.equal(calls.importFile.length, 0);
+});
+
+test('the player was in slot mode but the marks were cleared -> MODE_CHANGED, not NO_MARKS', async () => {
+  const { placer, calls } = setup({ ctxs: [makeCtx({ timeline: { marks: null } })] });
+  const r = await placer.place(req({ expect: slotExpect() }));
+  assert.equal(r.reason, 'MODE_CHANGED');
+  assert.equal(calls.importFile.length, 0);
+});
+
+test('slot mode with In or Out moved since the player showed them -> MARKS_CHANGED', async () => {
+  for (const marks of [{ in: 101, out: 219 }, { in: 100, out: 220 }]) {
+    const { placer, calls } = setup();
+    const r = await placer.place(req({ expect: slotExpect({ marks }) }));
+    assert.equal(r.reason, 'MARKS_CHANGED', JSON.stringify(marks));
+    assert.equal(calls.importFile.length, 0);
+  }
+});
+
+test('Add to Media Pool ignores expect: the pool does not use the timeline', async () => {
+  const { placer } = setup();
+  const r = await placer.place(req({ mode: 'pool', startSec: 0, endSec: 1, expect: { timelineId: 'tl-OLD', mode: 'free', marks: null } }));
+  assert.equal(r.ok, true);
+});
+
+test('without expect the old behaviour holds (no MODE_CHANGED)', async () => {
+  const { placer } = setup();
+  const r = await placer.place(req({ mode: 'playhead', startSec: 0, endSec: 2 }));
+  assert.equal(r.ok, true);
+});
+
+test('a timeline with an unreadable playhead -> PLAYHEAD_UNREADABLE', async () => {
+  const { placer, calls } = setup({ ctxs: [makeCtx({ timeline: { playheadFrame: null, marks: null } })] });
+  const r = await placer.place(req({ mode: 'playhead', endSec: 4, expect: { timelineId: 'tl-1', mode: 'free', marks: null } }));
+  assert.equal(r.reason, 'PLAYHEAD_UNREADABLE');
+  assert.equal(calls.importFile.length, 0);
 });

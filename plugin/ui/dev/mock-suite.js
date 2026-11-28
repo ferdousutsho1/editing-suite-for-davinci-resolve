@@ -3,7 +3,9 @@
 // DEV ONLY. A fake window.suite for previewing the UI in a plain browser
 // (plugin/ui/preview.html). main.js never loads this file.
 // Query params: ?setup=1 (yt-dlp missing), ?setup=ffmpeg (yt-dlp, ffmpeg and node missing), ?ctx=nomarks|off|hang|slow,
-// ?marks=0 (same as ?ctx=nomarks; __mock.setMarks(true|false) switches it live),
+// ?marks=0 (same as ?ctx=nomarks; __mock.setMarks(true|false) switches it live,
+// __mock.moveMarks(in, out) moves them; a Place made before the next poll gets
+// MODE_CHANGED / MARKS_CHANGED, as the real placer answers),
 // ?hdr=0 (2160p is not HDR-only; by default it is, as in the mockup),
 // ?lib=down or ?library=unavailable (library:status not ok), ?delete=busy (library.delete fails: file in use),
 // ?reset=1 (forget the settings saved in localStorage; they survive reloads otherwise),
@@ -134,16 +136,27 @@
 
   // ---- Resolve context -------------------------------------------------------
   var ctxMode = q.get('ctx') || (q.get('marks') === '0' ? 'nomarks' : null);
+  var marksIn = 100;
+  var marksOut = 219;
   var projectName = 'Editing Suite';
   var version = '2026.11.02';
   var context = function () {
     if (ctxMode === 'off') return { connected: false, projectName: null, projectMediaLocation: null, timeline: null };
     return { connected: true, projectName: projectName, projectMediaLocation: media, stale: ctxMode === 'slow' ? true : undefined, timeline: {
       id: 'tl-1', name: 'Timeline 1', fps: 24, startFrame: 86400,
-      marks: ctxMode === 'nomarks' ? null : { in: 100, out: 219, durationFrames: 120 },
+      marks: ctxMode === 'nomarks' ? null : { in: marksIn, out: marksOut, durationFrames: marksOut - marksIn + 1 },
       plannedTrack: ctxMode === 'nomarks' ? null : { trackIndex: 2, needsNewTrack: false },
       playheadFrame: 86520, dropFrame: false, width: 1920, height: 1080 } };
   };
+
+  function changedSince(expect, tl) {
+    if (!tl) return null;
+    if (expect.timelineId !== tl.id) return 'TIMELINE_CHANGED';
+    var mode = tl.marks ? 'slot' : 'free';
+    if (expect.mode !== mode) return 'MODE_CHANGED';
+    if (mode === 'slot' && (expect.marks.in !== tl.marks.in || expect.marks.out !== tl.marks.out)) return 'MARKS_CHANGED';
+    return null;
+  }
 
   // ---- Search: 26 results over 2 pages ------------------------------------
   // [id, title, channel, duration (s), views, Creative Commons]
@@ -313,6 +326,9 @@
         console.log('[mock] place', JSON.stringify(r));
         if (reason === 'throw') return wait(400).then(function () { throw new Error("Error invoking remote method 'grabber:place': Error: Could not copy the file: EPERM"); });
         if (reason) return wait(400, { ok: false, reason: reason, mode: r.mode, warnings: [], entryId: r.entryId });
+        // The placer's place-time check (placer.js changedSince): Resolve moved on since the player's last poll.
+        var stale = r.mode !== 'pool' && r.expect ? changedSince(r.expect, context().timeline) : null;
+        if (stale) return wait(400, { ok: false, reason: stale, mode: r.mode, warnings: [], entryId: r.entryId });
         var out = { ok: true, mode: r.mode, warnings: [], entryId: r.entryId };
         if (r.mode !== 'pool') { out.trackIndex = 2; out.shortBySec = r.mode === 'slot' ? Number(q.get('short')) || 0 : 0; }
         return wait(400, out);
@@ -422,6 +438,8 @@
     setProject: function (name) { projectName = name; },
     // Marks on (true) or off (false), as if set or cleared in Resolve.
     setMarks: function (on) { ctxMode = on ? null : 'nomarks'; },
+    // Moves the timeline In/Out (inclusive frames), as if changed in Resolve.
+    moveMarks: function (inF, outF) { ctxMode = null; marksIn = inF; marksOut = outF; },
     probes: probes,
     places: places,
     searches: searches,

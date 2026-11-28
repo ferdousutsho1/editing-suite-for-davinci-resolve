@@ -7,7 +7,8 @@
 //
 // CG.mountPlayer(host, suite, store, entry, opts) -> {entryId, unmount()}
 //   entry: a library:get view ({id, mediaId, title, channel, duration, fps, ...})
-//   opts: {onClose(), focusSearch(), pasteLink(), onDownloadAgain(entry), focus (default true)}
+//   opts: {onClose(), focusSearch(), pasteLink(), onDownloadAgain(entry), refreshContext(),
+//          focus (default true)}
 // CG.mediaUrl(id): the URL for a media id (es-media://file/<id>); the dev mock
 // pre-seeds ClipGrabber.mediaUrl so the browser preview can play a local file.
 (function () {
@@ -455,7 +456,8 @@
       var reason = P.disabledReason(ctx(), kind);
       if (reason) { Shell.toast(reason, { kind: 'warn' }); return; }
       var audio = withAudio();
-      var req = { entryId: entryId, mode: kind, withAudio: audio };
+      // What the player shows: the placer refuses if Resolve has moved on since.
+      var req = { entryId: entryId, mode: kind, withAudio: audio, expect: P.placeExpect(ctx()) };
       if (kind === 'slot') {
         // Slot: only the start; the length comes from the marks at the click.
         req.startSec = P.snapFrame(win.start, fps);
@@ -469,6 +471,8 @@
       renderButtons();
       p.then(function (outcome) {
         P.placeMessages(outcome, audio).forEach(function (m) { Shell.toast(m.text, { kind: m.kind }); });
+        // The player was a poll behind: show Resolve's marks and mode now.
+        if (P.refreshesContext(outcome) && o.refreshContext) o.refreshContext();
         if (outcome && outcome.reason === 'FILE_MISSING' && !disposed) showMissing('File missing', 'The file was moved or deleted.', true);
       }, function (err) {
         Shell.toast(Shell.errorText(err), { kind: 'error' });

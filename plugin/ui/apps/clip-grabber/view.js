@@ -18,6 +18,9 @@
   var CG = (globalThis.ClipGrabber = globalThis.ClipGrabber || {});
   var h = Shell.h;
   var POLL_MS = 1500;
+  // While the player is open and the window is visible but not focused (the user
+  // is setting In/Out in Resolve), the context is still read, less often.
+  var UNFOCUSED_POLL_MS = 3000;
   var CTX_TIMEOUT_MS = 5000; // a hung Resolve call must not freeze the status line
   var CLICK_HOLD_MS = 700; // swallow the second click of a double-click
   var PENDING_MS = 10000;
@@ -168,6 +171,7 @@
             focusSearch: function () { search.focus(); },
             pasteLink: link.pasteLink,
             onDownloadAgain: downloadAgain,
+            refreshContext: function () { refreshCtx(true); },
             focus: !auto,
           });
         } catch (err) {
@@ -278,9 +282,11 @@
     }
 
     // Raced against a timeout so ctxInFlight always resets; a late answer from
-    // an older call never overwrites a newer one.
-    function refreshCtx() {
-      if (ctxInFlight) return;
+    // an older call never overwrites a newer one. `again`: a read already in
+    // flight may predate the change, so one more read follows it.
+    var ctxAgain = false;
+    function refreshCtx(again) {
+      if (ctxInFlight) { if (again) ctxAgain = true; return; }
       ctxInFlight = true;
       var seq = ++ctxSeq;
       F.withTimeout(suite.resolve.context(), CTX_TIMEOUT_MS).then(function (ctx) {
@@ -290,7 +296,10 @@
         var timedOut = err && err.message === 'TIMEOUT';
         if (!timedOut) console.error('resolve.context failed', err);
         store.set({ ctx: { connected: false, timedOut: timedOut } });
-      }).then(function () { ctxInFlight = false; });
+      }).then(function () {
+        ctxInFlight = false;
+        if (ctxAgain && !disposedMain) { ctxAgain = false; refreshCtx(); }
+      });
     }
 
     disposers.push(store.subscribe(function (state, patch) {
@@ -299,6 +308,11 @@
 
     var timer = setInterval(function () { if (document.hasFocus()) refreshCtx(); }, POLL_MS);
     disposers.push(function () { clearInterval(timer); });
+    // The bridge shares one in-flight read, so this second poll stays cheap.
+    var unfocusedTimer = setInterval(function () {
+      if (player && !document.hasFocus() && document.visibilityState === 'visible') refreshCtx();
+    }, UNFOCUSED_POLL_MS);
+    disposers.push(function () { clearInterval(unfocusedTimer); });
     function onFocus() { refreshCtx(); link.checkClipboard(); }
     window.addEventListener('focus', onFocus);
     disposers.push(function () { window.removeEventListener('focus', onFocus); });
