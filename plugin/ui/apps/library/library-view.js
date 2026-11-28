@@ -42,6 +42,7 @@
     var inflight = F.createInFlight(CLICK_HOLD_MS);
     var menu = null; // {el, anchor, off}
     var refocusIndex = null; // after a delete: focus the card now at this index
+    var deleting = new Set(); // entry ids whose delete is in flight: they can't be opened
 
     // ---- Header and toolbar ----------------------------------------------
     var summary = h('span', { class: 'lib-summary' });
@@ -191,6 +192,7 @@
         'aria-expanded': 'false', 'aria-label': 'More actions for ' + title, title: 'More actions' }, Shell.icon('more', 16, 2.4));
       more.addEventListener('click', function (ev) { ev.stopPropagation(); openMenu(e, more); });
       var el = h('div', { class: 'lib-card', role: 'listitem' }, mainBtn, more);
+      if (deleting.has(e.id)) { el.classList.add('is-busy'); mainBtn.setAttribute('aria-busy', 'true'); }
       cards.push({ entry: e, main: mainBtn, more: more, el: el });
       return el;
     }
@@ -290,6 +292,10 @@
 
     // ---- Actions ------------------------------------------------------------
     function openInPlayer(entry) {
+      if (deleting.has(entry.id)) {
+        Shell.toast('“' + (entry.title || 'That clip') + '” is being deleted.', { kind: 'info', timeoutMs: 3000 });
+        return;
+      }
       Shell.activate('clip-grabber');
       if (CG.openPlayer) CG.openPlayer(entry.id);
     }
@@ -324,15 +330,27 @@
         if (!ok) return null;
         var p = inflight.run('delete:' + entry.id, function () { return suite.library.delete(entry.id); });
         if (!p) return null;
+        setDeleting(entry.id, true);
         return p.then(function () {
+          setDeleting(entry.id, false);
           Shell.toast('Deleted “' + title + '”', { kind: 'success' });
           var at = cards.findIndex(function (c) { return c.entry.id === entry.id; });
           refocusIndex = at === -1 ? 0 : at;
           if (selectedId === entry.id) { selectedId = null; drawer.hide(false); }
           Shell.emit('library:changed', { reason: 'delete', entryId: entry.id });
         }, function (err) {
+          setDeleting(entry.id, false);
           Shell.toast("Couldn't delete “" + title + '”: ' + Shell.errorText(err), { kind: 'error' });
         });
+      });
+    }
+
+    function setDeleting(id, on) {
+      if (on) deleting.add(id); else deleting.delete(id);
+      cards.forEach(function (c) {
+        if (c.entry.id !== id) return;
+        c.el.classList.toggle('is-busy', on);
+        if (on) c.main.setAttribute('aria-busy', 'true'); else c.main.removeAttribute('aria-busy');
       });
     }
 
@@ -367,6 +385,13 @@
     [selProject, selHeight, selTag].forEach(function (s) { s.addEventListener('change', refreshShown); });
 
     disposers.push(Shell.on('library:changed', function () { load(); }));
+    // Esc closes the drawer from anywhere in the Library (a focused card, the toolbar),
+    // after the search field, the ⋯ menu and the drawer itself had their turn.
+    wrap.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape' || ev.defaultPrevented || !selectedId) return;
+      ev.preventDefault();
+      drawer.hide();
+    });
     // A download that finishes while the Library is open (Download again) is a new entry.
     var jobStatus = new Map();
     var primed = false;

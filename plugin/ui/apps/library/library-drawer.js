@@ -16,7 +16,6 @@
 
   function createDrawer(actions) {
     var entry = null;
-    var tagsKey = null;
 
     var close = h('button', { class: 'icon-btn lib-drawer-close', type: 'button', 'aria-label': 'Close details' }, Shell.icon('x', 15, 2));
     var thumbSlot = h('div', { class: 'lib-drawer-thumb-slot' });
@@ -31,7 +30,7 @@
       save: function (next) {
         var e = entry;
         return actions.saveTags(e, next).then(function (stored) {
-          if (entry === e) { entry.tags = stored; tagsKey = JSON.stringify(stored); }
+          if (entry === e) entry.tags = stored;
           return stored;
         });
       },
@@ -43,7 +42,8 @@
       close, thumbSlot, title, meta, missing, tags.el, h('div', { class: 'grow' }), primary,
       h('div', { class: 'lib-drawer-row' }, revealBtn, deleteBtn));
 
-    function fill(e) {
+    // other: a different clip than the one shown (its tags replace the editor's, even if equal).
+    function fill(e, other) {
       Shell.clear(thumbSlot);
       var t = LIB.thumbEl(e, 'lib-drawer-thumb' + (e.missing ? ' is-missing' : ''));
       if (e.missing) t.appendChild(h('span', { class: 'lib-missing', text: 'Missing' }));
@@ -54,15 +54,13 @@
         .filter(Boolean).join(' · ');
       missing.hidden = !e.missing;
       primary.textContent = e.missing ? 'Download again' : 'Open in player';
-      var key = JSON.stringify(e.tags || []);
-      if (key !== tagsKey) { tagsKey = key; tags.set(e.tags || []); }
+      tags.set(e.tags || [], { force: !!other });
     }
 
     function show(e, how) {
       var other = !entry || entry.id !== e.id;
       entry = e;
-      if (other) tagsKey = null;
-      fill(e);
+      fill(e, other);
       el.hidden = false;
       if (how && how.focusTags) tags.focus();
     }
@@ -71,7 +69,6 @@
       if (el.hidden) return;
       el.hidden = true;
       entry = null;
-      tagsKey = null;
       if (focusBack !== false && actions.onClose) actions.onClose();
     }
 
@@ -89,7 +86,7 @@
     return {
       el: el,
       show: show,
-      update: function (e) { if (entry && e && e.id === entry.id) { entry = e; fill(e); } },
+      update: function (e) { if (entry && e && e.id === entry.id) { entry = e; fill(e, false); } },
       hide: hide,
       dispose: function () { tags.dispose(); },
     };

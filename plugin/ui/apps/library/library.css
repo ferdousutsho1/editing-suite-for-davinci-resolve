@@ -247,3 +247,7 @@
   font-size: var(--fs-sm);
 }
 .tags-input::placeholder { color: var(--text-placeholder); }
+
+/* A card whose delete is in flight: it can't be opened. */
+.lib-card.is-busy .lib-card-main { opacity: 0.5; cursor: progress; }
+.lib-card.is-busy .lib-card-more { visibility: hidden; }

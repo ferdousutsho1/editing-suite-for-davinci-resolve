@@ -4,11 +4,72 @@
 // (default tags). Enter adds what was typed (commas split it into several
 // tags), a chip's × or Backspace in the empty field removes one; every change
 // is saved at once through opts.save(tags) -> Promise<tags>. A refused save
-// keeps the previous chips and shows the reason under the editor.
+// shows the last stored chips again, puts the typed text back and shows the
+// reason under the editor.
 //
 // CG.createTagEditor({id, label, placeholder, save, describeError(err, tags)?})
-//   -> {el, set(tags), focus(), setDisabled(bool), dispose()}
+//   -> {el, set(tags, {force}), focus(), setDisabled(bool), dispose()}
+//
+// The chips' state is a small pure model (createTagModel, also loaded by the
+// node tests): what is shown, what was last stored, and which save is the latest.
 (function () {
+  var isNode = typeof module !== 'undefined' && module.exports;
+
+  var same = function (a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  var list = function (v) { return Array.isArray(v) ? v.slice() : []; };
+
+  // shown: the chips on screen (optimistic while a save runs); stored: the last
+  // list the store confirmed. Each save gets a token; only the latest one (or the
+  // last to settle, when the later ones already settled) decides what is shown.
+  function createTagModel(initial) {
+    var stored = list(initial);
+    var shown = stored.slice();
+    var seq = 0;
+    var pending = 0;
+    var resetAt = 0; // seq of the last external set(): older saves must not show over it
+    return {
+      shown: function () { return shown.slice(); },
+      stored: function () { return stored.slice(); },
+      // An update from outside (the settings store, the library list). The same
+      // list as on screen changes nothing (a save in flight keeps its token);
+      // force (another clip in the drawer) always replaces it.
+      set: function (next, opts) {
+        var n = list(next);
+        stored = n;
+        if (!(opts && opts.force) && same(n, shown)) return false;
+        shown = n.slice();
+        resetAt = ++seq;
+        return true;
+      },
+      begin: function (next) {
+        shown = list(next);
+        pending++;
+        return ++seq;
+      },
+      // -> {render, latest}: render means `shown` changed and the chips must be redrawn.
+      succeed: function (token, result) {
+        pending = Math.max(0, pending - 1);
+        if (token <= resetAt) return { render: false, latest: false };
+        stored = list(result);
+        var latest = token === seq;
+        if (latest || pending === 0) { shown = stored.slice(); return { render: true, latest: latest }; }
+        return { render: false, latest: false };
+      },
+      fail: function (token) {
+        pending = Math.max(0, pending - 1);
+        if (token !== seq || token <= resetAt) return { render: false, latest: false };
+        shown = stored.slice();
+        return { render: true, latest: true };
+      },
+    };
+  }
+
+  if (isNode) { module.exports = { createTagModel: createTagModel }; return; }
+
   var Shell = globalThis.Shell;
   var F = globalThis.ClipGrabberFormat;
   var CG = (globalThis.ClipGrabber = globalThis.ClipGrabber || {});
@@ -17,8 +78,7 @@
   function createTagEditor(opts) {
     var o = opts || {};
     var id = o.id || 'tags-' + Date.now();
-    var tags = [];
-    var seq = 0;
+    var model = createTagModel([]);
     var disposed = false;
 
     var chips = h('span', { class: 'tags-chips' });
@@ -46,7 +106,7 @@
 
     function render() {
       Shell.clear(chips);
-      tags.forEach(function (t, i) {
+      model.shown().forEach(function (t, i) {
         var x = h('button', { class: 'tag-chip-x', type: 'button', 'aria-label': 'Remove tag ' + t, title: 'Remove' }, Shell.icon('x', 11, 2.4));
         x.addEventListener('click', function () { remove(i, true); });
         chips.appendChild(h('span', { class: 'tag-chip' }, h('span', { class: 'tag-chip-text', text: t }), x));
@@ -62,53 +122,60 @@
       return /invalid (tags|setting)/i.test(text) ? (F.tagsProblem(next) || 'Those tags can’t be saved.') : text;
     }
 
-    // Saves `next`; on success the chips show what was stored.
-    function commit(next, clearInput) {
-      var mine = ++seq;
-      var before = tags;
-      tags = next;
+    // Saves `next`. typed: the text that was in the field (already cleared), put
+    // back when this save is refused and the field is still empty.
+    function commit(next, typed) {
+      var token = model.begin(next);
       render();
       return Promise.resolve().then(function () { return o.save(next.slice()); }).then(function (stored) {
-        if (disposed || mine !== seq) return;
-        tags = Array.isArray(stored) ? stored.slice() : next;
-        render();
-        setError('');
-        if (clearInput) input.value = '';
+        if (disposed) return;
+        var r = model.succeed(token, Array.isArray(stored) ? stored : next);
+        if (r.render) render();
+        if (r.latest) setError('');
       }, function (e) {
-        if (disposed || mine !== seq) return;
-        tags = before;
+        if (disposed) return;
+        var r = model.fail(token);
+        if (!r.latest) return;
         render();
         setError(describe(e, next));
+        if (typed && !input.value) input.value = typed;
       });
     }
 
     function add() {
-      var more = F.parseTagInput(input.value);
-      if (!more.length) { input.value = ''; return; }
-      var next = F.mergeTags(tags, more);
-      if (next.length === tags.length) { input.value = ''; setError(''); return; }
-      commit(next, true);
+      var typed = input.value;
+      var more = F.parseTagInput(typed);
+      input.value = '';
+      if (!more.length) return;
+      var shown = model.shown();
+      var next = F.mergeTags(shown, more);
+      if (next.length === shown.length) { setError(''); return; }
+      commit(next, typed);
     }
 
     function remove(i, refocus) {
-      var next = tags.slice(0, i).concat(tags.slice(i + 1));
-      commit(next, false);
+      var shown = model.shown();
+      commit(shown.slice(0, i).concat(shown.slice(i + 1)), null);
       if (refocus) input.focus();
     }
 
     input.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.repeat) { e.preventDefault(); add(); return; }
-      if (e.key === 'Backspace' && !input.value && tags.length && !e.repeat) { e.preventDefault(); remove(tags.length - 1, false); }
+      if (e.key === 'Backspace' && !input.value && model.shown().length && !e.repeat) {
+        e.preventDefault();
+        remove(model.shown().length - 1, false);
+      }
     });
     input.addEventListener('input', function () { if (err.textContent && !input.value) setError(''); });
 
     return {
       el: el,
-      set: function (next) {
-        seq++;
-        tags = Array.isArray(next) ? next.slice() : [];
-        render();
-        setError('');
+      // From outside (stored settings, the library). The same list changes nothing;
+      // opts.force (another clip) also clears the field and the error.
+      set: function (next, setOpts) {
+        var force = !!(setOpts && setOpts.force);
+        if (model.set(next, setOpts)) render();
+        if (force) { input.value = ''; setError(''); }
       },
       focus: function () { input.focus(); },
       setDisabled: function (v) { input.disabled = !!v; box.classList.toggle('is-disabled', !!v); },
