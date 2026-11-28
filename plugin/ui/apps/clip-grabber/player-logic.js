@@ -116,12 +116,14 @@
     return tl && tl.marks && validFps(tl.fps) ? 'slot' : 'free';
   }
 
-  // One keydown as a player action, or null. In text fields only Esc and Enter count.
+  // One keydown as a player action, or null. In a text field only Esc counts:
+  // Enter there is the field's own submit and never places. A held Enter
+  // (e.repeat) never places again.
   function keyAction(e, mode) {
     if (!e || typeof e.key !== 'string') return null;
     var k = e.key;
     if (k === 'Escape') return 'close';
-    if (k === 'Enter') return e.ctrlKey || e.altKey ? null : 'place';
+    if (k === 'Enter') return e.ctrlKey || e.altKey || e.targetIsField || e.repeat ? null : 'place';
     if (e.targetIsField) return null;
     var lower = k.length === 1 ? k.toLowerCase() : k;
     if (e.ctrlKey || e.metaKey) {
@@ -246,6 +248,7 @@
     APPEND_FAILED: "Resolve couldn't place the clip.",
     RESOLVE_BUSY: "Resolve isn't responding — try again.",
     BUSY: 'Still placing the last clip…',
+    PLAYHEAD_UNREADABLE: "Can't read the playhead position — click in the timeline and try again.",
   };
   // Failures the user can't fix by changing what's open in Resolve.
   var ERROR_REASONS = { FILE_MISSING: 1, APPEND_FAILED: 1 };
@@ -278,9 +281,26 @@
     if (!tl) return REASON_MESSAGES.NO_TIMELINE;
     if (action === 'slot' && !tl.marks) return REASON_MESSAGES.NO_MARKS;
     if (action === 'playhead' && !(typeof tl.playheadFrame === 'number' && Math.floor(tl.playheadFrame) === tl.playheadFrame)) {
-      return REASON_MESSAGES.NO_TIMELINE;
+      return REASON_MESSAGES.PLAYHEAD_UNREADABLE;
     }
     return null;
+  }
+
+  // What to do when a download finishes:
+  //   'open'  the download the user just started, while they are idle or still on its card;
+  //   'toast' that download, but the user moved on (a field has focus, another
+  //           link's card, another clip in the player): offer Open, never steal focus;
+  //   'none'  any other job (the queue's usual toast).
+  function shouldAutoOpen(o) {
+    var a = o || {};
+    if (!a.watchedJobId || a.jobId !== a.watchedJobId) return 'none';
+    if (a.focusInField || a.playerOpenFor) return 'toast';
+    if (a.cardVideoId && a.jobVideoId && a.cardVideoId !== a.jobVideoId) return 'toast';
+    return 'open';
+  }
+
+  function readyText(title) {
+    return (title || 'The clip') + ' is ready';
   }
 
   // The download height ("Download again") for a file of `height`: the nearest standard bucket.
@@ -314,6 +334,8 @@
     placeMessages: placeMessages,
     disabledReason: disabledReason,
     downloadHeight: downloadHeight,
+    shouldAutoOpen: shouldAutoOpen,
+    readyText: readyText,
   };
   if (isNode) module.exports = api;
   else globalThis.ClipGrabberPlayerLogic = api;

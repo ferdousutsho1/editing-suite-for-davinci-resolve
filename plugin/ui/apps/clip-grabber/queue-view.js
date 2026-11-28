@@ -3,12 +3,13 @@
 // Clip Grabber queue rows and the Recent strip.
 // createQueueView(suite, store, hooks) -> {queueEl, recentEl, render, dispose}
 //   hooks.onOpen(entryId): open a library clip in the player (queue "Open", Recent tiles)
-//   hooks.onJobDone(job) -> true when it opened the job's clip itself (no "Open" on the toast)
+//   hooks.onJobDone(job) -> 'open' (it opened the clip itself), 'toast' ("<title> is ready" + Open) or 'none'
 // v2: downloads only save to the library; importing and placing happen in the
 // player, so a finished row offers Open.
 (function () {
   var Shell = globalThis.Shell;
   var F = globalThis.ClipGrabberFormat;
+  var P = globalThis.ClipGrabberPlayerLogic;
   var CG = (globalThis.ClipGrabber = globalThis.ClipGrabber || {});
   var h = Shell.h;
   var ACTIVE = { downloading: 1, converting: 1 };
@@ -187,12 +188,18 @@
         return;
       }
       if (job.status !== 'done') return;
-      // The download the user just started opens in the player by itself.
-      var opened = hk.onJobDone ? hk.onJobDone(job) === true : false;
+      // The download the user just started opens in the player by itself, or
+      // (when they are typing or moved on) says it is ready with an Open action.
+      var decision = hk.onJobDone ? hk.onJobDone(job) : 'none';
       var entryId = job.entryId;
+      var openAction = entryId ? { label: 'Open', onClick: function () { open(entryId); } } : null;
+      if (decision === 'toast') {
+        Shell.toast(P.readyText(job.title), { kind: 'success', action: openAction });
+        return;
+      }
       Shell.toast('Saved “' + title + '” to your library', {
         kind: 'success',
-        action: !opened && entryId ? { label: 'Open', onClick: function () { open(entryId); } } : null,
+        action: decision === 'open' ? null : openAction,
       });
     }
 

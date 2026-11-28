@@ -153,13 +153,6 @@
     return t ? t.split(/\r?\n/)[0].trim() : '';
   }
 
-  // Quality key for downloading a history height again: standard heights
-  // as-is, anything else (a non-standard 'best') as 'best'.
-  var STANDARD_HEIGHTS = [2160, 1440, 1080, 720, 480];
-  function requeueQuality(height) {
-    return STANDARD_HEIGHTS.indexOf(height) !== -1 ? height : 'best';
-  }
-
   var HDR_TIP = 'Only an HDR version exists at this quality; colours may look washed out on an SDR timeline';
   // Tooltip for a quality pill (null when there is nothing to say).
   function qualityTitle(o) {
@@ -223,7 +216,6 @@
     withTimeout: withTimeout,
     createInFlight: createInFlight,
     droppedText: droppedText,
-    requeueQuality: requeueQuality,
     qualityTitle: qualityTitle,
     HDR_TIP: HDR_TIP,
   };

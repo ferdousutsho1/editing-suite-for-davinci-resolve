@@ -242,13 +242,6 @@ test('droppedText takes the first URL of text/uri-list, skipping comments', () =
   assert.equal(F.droppedText(undefined, undefined), '');
 });
 
-test('requeueQuality keeps a standard height and maps anything else to best', () => {
-  assert.equal(F.requeueQuality(1080), 1080);
-  assert.equal(F.requeueQuality(2160), 2160);
-  assert.equal(F.requeueQuality(1012), 'best');
-  assert.equal(F.requeueQuality(null), 'best');
-});
-
 test('qualityTitle explains unavailable, converts and HDR options', () => {
   assert.equal(F.qualityTitle({ available: false }), 'Not available for this video');
   assert.equal(F.qualityTitle({ available: true }), null);

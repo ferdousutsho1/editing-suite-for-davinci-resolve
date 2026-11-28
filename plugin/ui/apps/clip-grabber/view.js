@@ -37,6 +37,8 @@
     var player = null; // {entryId, unmount} while the player is open
     var openSeq = 0;
     var watchedJob = null; // the download the user just started: opens in the player when done
+    var watchedVideoId = null; // ...and its video, so probing another link forgets it
+    var FIELD = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
     var disposedMain = false;
 
     // ---- Header ---------------------------------------------------------
@@ -255,7 +257,9 @@
 
     // ---- Player -----------------------------------------------------------
     // Replaces the card and the Download row; closing brings them back.
-    function openPlayer(entryId) {
+    // how.auto: opened by itself (a download finished), so focus stays where it is.
+    function openPlayer(entryId, how) {
+      var auto = !!(how && how.auto);
       var seq = ++openSeq;
       return suite.library.get(entryId).then(function (entry) {
         if (seq !== openSeq || disposedMain) return false;
@@ -272,6 +276,7 @@
           focusSearch: function () { urlInput.focus(); urlInput.select(); },
           pasteLink: pasteIntoField,
           onDownloadAgain: downloadAgain,
+          focus: !auto,
         });
         return true;
       }, function (err) {
@@ -320,6 +325,7 @@
       if (!p) return;
       p.then(function (id) {
         watchedJob = id;
+        watchedVideoId = null;
         closePlayer(false);
         Shell.toast('Downloading “' + (entry.title || 'the clip') + '” again', { kind: 'info' });
       }, function (err) {
@@ -329,12 +335,29 @@
 
     // The download the user just started opens in the player when it finishes,
     // unless they already opened another clip meanwhile.
-    function onJobDone(job) {
-      if (!watchedJob || job.id !== watchedJob) return false;
+    // Forgets the watched download: the user moved on to another link (or, from
+    // Task 10, a search), so it must not take over the screen when it finishes.
+    function forgetWatchedDownload() {
       watchedJob = null;
-      if (!job.entryId || (player && player.entryId !== job.entryId)) return false;
-      openPlayer(job.entryId);
-      return true;
+      watchedVideoId = null;
+    }
+
+    // A finished download: 'open' (opened here, without taking focus), 'toast'
+    // (the queue offers Open: the user is typing or moved on) or 'none'.
+    function onJobDone(job) {
+      var active = document.activeElement;
+      var decision = P.shouldAutoOpen({
+        watchedJobId: watchedJob,
+        jobId: job.id,
+        playerOpenFor: player ? player.entryId : null,
+        focusInField: !!(active && active.closest && active.closest(FIELD)),
+        cardVideoId: current && current.normalized ? current.normalized.videoId : null,
+        jobVideoId: job.videoId || watchedVideoId,
+      });
+      if (decision !== 'none') forgetWatchedDownload();
+      if (!job.entryId) return 'none';
+      if (decision === 'open') openPlayer(job.entryId, { auto: true });
+      return decision;
     }
 
     // ---- Save to ----------------------------------------------------------
@@ -393,6 +416,7 @@
       // A link typed, pasted or dropped while the player is open goes back to the card.
       closePlayer(true);
       var n = U.normalizeUrl(text);
+      if (!n || n.videoId !== watchedVideoId) forgetWatchedDownload();
       if (!n) {
         probeSeq++;
         current = null;
@@ -576,8 +600,9 @@
       if (!p) return;
       updateButtons();
       p.then(function (id) {
-        // Opens in the player when it finishes.
+        // Opens in the player when it finishes (see onJobDone).
         watchedJob = id;
+        watchedVideoId = res.normalized.videoId || null;
         // Only for the row label until the job reports its height.
         store.state.jobExtras.set(id, { qualityLabel: opt ? opt.label : String(selected) });
         queueView.render();

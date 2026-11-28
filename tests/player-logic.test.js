@@ -146,7 +146,8 @@ test('keyAction: the brief cases', () => {
   assert.equal(P.keyAction(key('i'), 'free'), 'markIn');
   assert.equal(P.keyAction(key('i'), 'slot'), null);
   assert.equal(P.keyAction(key('ArrowRight', { shiftKey: true }), 'slot'), 'nudgeFwdBig');
-  assert.equal(P.keyAction(key('Enter', { targetIsField: true }), 'slot'), 'place');
+  // Fix round 1: Enter in a text field stays with that field (its own submit), never a place.
+  assert.equal(P.keyAction(key('Enter', { targetIsField: true }), 'slot'), null);
   assert.equal(P.keyAction(key('j', { targetIsField: true }), 'slot'), null);
 });
 
@@ -155,7 +156,7 @@ test('keyAction: the whole map', () => {
     ['j', {}, 'shuttleBack'], ['k', {}, 'stop'], ['l', {}, 'shuttleFwd'], ['J', { shiftKey: true }, 'shuttleBack'],
     ['o', {}, 'markOut', 'free'], ['O', { shiftKey: true }, 'markOut', 'free'], ['o', {}, null, 'slot'],
     ['ArrowLeft', {}, 'nudgeBack'], ['ArrowRight', {}, 'nudgeFwd'], ['ArrowLeft', { shiftKey: true }, 'nudgeBackBig'],
-    ['Enter', {}, 'place'], ['Escape', {}, 'close'], ['Escape', { targetIsField: true }, 'close'],
+    ['Enter', {}, 'place'], ['Enter', { repeat: true }, null], ['Escape', {}, 'close'], ['Escape', { targetIsField: true }, 'close'],
     ['f', { ctrlKey: true }, 'focusSearch'], ['F', { ctrlKey: true, shiftKey: true }, null], ['/', {}, 'focusSearch'],
     ['v', { ctrlKey: true }, 'pasteLink'], ['v', { ctrlKey: true, targetIsField: true }, null],
     ['?', { shiftKey: true }, 'help'], ['f', {}, null], ['v', {}, null], ['x', {}, null],
@@ -277,8 +278,47 @@ test('disabledReason for each place action', () => {
   assert.equal(P.disabledReason(noTl, 'playhead'), 'Open a timeline first.');
   assert.equal(P.disabledReason(noTl, 'slot'), 'Open a timeline first.');
   assert.equal(P.disabledReason(ctxWith(null), 'slot'), 'Set In and Out on the timeline first.');
-  assert.equal(P.disabledReason(ctxWith(null), 'playhead'), 'Open a timeline first.'); // no playheadFrame
+  // A timeline whose playhead could not be read has its own reason.
+  assert.equal(P.disabledReason(ctxWith(null), 'playhead'), "Can't read the playhead position — click in the timeline and try again.");
+  assert.equal(P.REASON_MESSAGES.PLAYHEAD_UNREADABLE, "Can't read the playhead position — click in the timeline and try again.");
   assert.equal(P.disabledReason({ connected: false, timedOut: true }, 'pool'), "Resolve isn't responding — try again.");
+});
+
+test('keyAction: a held key repeats only for moves, never for place', () => {
+  assert.equal(P.keyAction(key('Enter', { repeat: true }), 'slot'), null);
+  assert.equal(P.keyAction(key('ArrowRight', { repeat: true }), 'slot'), 'nudgeFwd');
+  assert.equal(P.keyAction(key('Escape', { repeat: true }), 'slot'), 'close');
+});
+
+// ---- auto-open --------------------------------------------------------------
+
+const auto = (over) => P.shouldAutoOpen(Object.assign({
+  watchedJobId: 'j1', jobId: 'j1', playerOpenFor: null, focusInField: false, cardVideoId: null, jobVideoId: 'vA',
+}, over));
+
+test('shouldAutoOpen: the watched download opens while the user is idle or on its card', () => {
+  assert.equal(auto({}), 'open');
+  assert.equal(auto({ cardVideoId: 'vA' }), 'open');
+});
+
+test('shouldAutoOpen: not the watched download, or none watched -> none', () => {
+  assert.equal(auto({ jobId: 'j2' }), 'none');
+  assert.equal(auto({ watchedJobId: null }), 'none');
+});
+
+test('shouldAutoOpen: a field has focus -> toast, never steal it', () => {
+  assert.equal(auto({ focusInField: true }), 'toast');
+  assert.equal(auto({ focusInField: true, cardVideoId: 'vA' }), 'toast');
+});
+
+test('shouldAutoOpen: the user moved on to another card or clip -> toast', () => {
+  assert.equal(auto({ cardVideoId: 'vB' }), 'toast');
+  assert.equal(auto({ playerOpenFor: 'other-entry' }), 'toast');
+});
+
+test('readyToast: title is ready', () => {
+  assert.equal(P.readyText('City dusk'), 'City dusk is ready');
+  assert.equal(P.readyText(''), 'The clip is ready');
 });
 
 test('downloadHeight: the standard bucket nearest the file', () => {

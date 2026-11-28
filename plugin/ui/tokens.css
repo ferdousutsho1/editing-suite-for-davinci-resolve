@@ -55,6 +55,8 @@
   --video-bg: #0a0b0c;              /* behind the <video> */
   --video-badge: rgba(0, 0, 0, 0.7);  /* time label on the video */
   --video-play: rgba(0, 0, 0, 0.55);  /* round play button */
+  --video-text: #ffffff;             /* text and icons on the video */
+  --slot-badge: rgba(240, 162, 74, 0.9); /* LOOPING SLOT badge */
   --strip-bg: #0f1012;              /* scrubber / filmstrip track */
   --strip-dim: rgba(10, 11, 12, 0.55);/* dims the filmstrip outside the window */
   --slot-window: #f0a24a;           /* slot window frame */

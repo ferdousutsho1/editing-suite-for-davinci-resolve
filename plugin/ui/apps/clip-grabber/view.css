@@ -585,7 +585,7 @@
   border-radius: 50%;
   border: 0;
   background: var(--video-play);
-  color: #fff;
+  color: var(--video-text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -602,10 +602,10 @@
   border-radius: 5px;
   pointer-events: none;
 }
-.pl-time { left: var(--sp-5); background: var(--video-badge); color: #fff; font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
+.pl-time { left: var(--sp-5); background: var(--video-badge); color: var(--video-text); font-size: var(--fs-label); font-variant-numeric: tabular-nums; }
 .pl-badge {
   right: var(--sp-5);
-  background: rgba(240, 162, 74, 0.9);
+  background: var(--slot-badge);
   color: var(--accent-ink);
   font-size: var(--fs-xs);
   font-weight: var(--fw-bold);

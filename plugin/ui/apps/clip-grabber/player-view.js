@@ -7,7 +7,7 @@
 //
 // CG.mountPlayer(host, suite, store, entry, opts) -> {entryId, unmount()}
 //   entry: a library:get view ({id, mediaId, title, channel, duration, fps, ...})
-//   opts: {onClose(), focusSearch(), pasteLink(), onDownloadAgain(entry)}
+//   opts: {onClose(), focusSearch(), pasteLink(), onDownloadAgain(entry), focus (default true)}
 // CG.mediaUrl(id): the URL for a media id (es-media://file/<id>); the dev mock
 // pre-seeds ClipGrabber.mediaUrl so the browser preview can play a local file.
 (function () {
@@ -229,6 +229,7 @@
     // ---- Mode, window and handles -------------------------------------------
     // Follows the context poll (view.js): marks set -> slot, cleared -> free.
     function applyCtx() {
+      if (disposed) return;
       var c = ctx();
       var next = P.modeFor(c);
       var len = 0;
@@ -464,7 +465,7 @@
         if (!(req.endSec > req.startSec)) { Shell.toast(P.REASON_MESSAGES.EMPTY_RANGE, { kind: 'warn' }); return; }
       }
       var p = inflight.run('place', function () { return suite.grabber.place(req); });
-      if (!p) return;
+      if (!p) { Shell.toast(P.REASON_MESSAGES.BUSY, { kind: 'warn' }); return; }
       renderButtons();
       p.then(function (outcome) {
         P.placeMessages(outcome, audio).forEach(function (m) { Shell.toast(m.text, { kind: m.kind }); });
@@ -545,13 +546,24 @@
       // Enter on a button presses it; Space always plays/pauses (it never re-presses a clicked button).
       if (onButton && e.key === 'Enter') return;
       var action = P.keyAction({
-        key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey,
+        key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey, repeat: e.repeat,
         targetIsField: !!(t && t.closest && t.closest(FIELD)),
       }, mode);
       if (!action) return;
       // pasteLink moves focus to the link field and lets the native paste land there.
       if (action !== 'pasteLink') e.preventDefault();
       run(action);
+    });
+    // Outside the player (the link or search field, the page) only Esc reaches it:
+    // it closes the player. Enter there stays with that field's own submit.
+    on(document, 'keydown', function (e) {
+      if (e.defaultPrevented || e.key !== 'Escape' || !helpLayer.hidden) return;
+      var t = e.target;
+      if (t && t.nodeType === 1 && (root.contains(t) || (t.closest && t.closest('.sheet-layer')))) return;
+      var sheet = document.querySelector('.sheet-layer');
+      if (sheet && !sheet.hidden) return;
+      e.preventDefault();
+      run('close');
     });
 
     // ---- Context, settings and analysis ------------------------------------------------------
@@ -583,7 +595,9 @@
     applyCtx();
     if (entry.missing) showMissing('File missing', 'The file was moved or deleted.', true);
     else video.src = CG.mediaUrl(entry.mediaId);
-    root.focus({ preventScroll: true });
+    // Opened by the user: keys go to the player. Opened by itself (a download
+    // finished): focus stays where it was.
+    if (o.focus !== false) root.focus({ preventScroll: true });
 
     return {
       entryId: entryId,
