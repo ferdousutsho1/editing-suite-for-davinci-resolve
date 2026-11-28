@@ -357,3 +357,127 @@ test('preselectQuality: else (or for best / nothing stored) the highest', () => 
   assert.equal(F.preselectQuality([], 1080), null);
   assert.equal(F.preselectQuality(null, 1080), null);
 });
+
+// ---- Library app and keys (Task 11)
+
+test('parseTagInput splits on commas, trims, drops empties and case-insensitive duplicates', () => {
+  assert.deepEqual(F.parseTagInput('drone, City ,drone'), ['drone', 'City']);
+  assert.deepEqual(F.parseTagInput('  '), []);
+  assert.deepEqual(F.parseTagInput(',a,,A, b ,'), ['a', 'b']);
+  assert.deepEqual(F.parseTagInput('night drone'), ['night drone'], 'spaces stay inside a tag');
+  assert.deepEqual(F.parseTagInput(null), []);
+  assert.deepEqual(F.parseTagInput(42), []);
+});
+
+test('mergeTags appends new tags to the existing ones, skipping case-insensitive duplicates', () => {
+  assert.deepEqual(F.mergeTags(['drone', 'City'], ['city', 'night']), ['drone', 'City', 'night']);
+  assert.deepEqual(F.mergeTags(null, ['a']), ['a']);
+});
+
+test('tagsProblem explains the library tag rules (40 characters, 20 tags)', () => {
+  assert.equal(F.tagsProblem(['ok', 'fine']), null);
+  assert.equal(F.tagsProblem(['x'.repeat(40)]), null);
+  assert.match(F.tagsProblem(['x'.repeat(41)]), /40 characters/);
+  assert.match(F.tagsProblem(Array.from({ length: 21 }, (_, i) => 't' + i)), /20 tags/);
+  assert.equal(F.tagsProblem(Array.from({ length: 20 }, (_, i) => 't' + i)), null);
+});
+
+test('isTextField: only text-like inputs, textarea, select and contenteditable', () => {
+  const input = (type) => ({ tagName: 'INPUT', type });
+  for (const t of ['text', 'search', 'url', 'email', 'number', 'password', 'TEXT', undefined, '']) {
+    assert.equal(F.isTextField(input(t)), true, String(t));
+  }
+  for (const t of ['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file']) {
+    assert.equal(F.isTextField(input(t)), false, t);
+  }
+  assert.equal(F.isTextField({ tagName: 'TEXTAREA' }), true);
+  assert.equal(F.isTextField({ tagName: 'select' }), true);
+  assert.equal(F.isTextField({ tagName: 'BUTTON', type: 'button' }), false);
+  assert.equal(F.isTextField({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(F.isTextField({ tagName: 'DIV', isContentEditable: false }), false);
+  assert.equal(F.isTextField({ tagName: 'DIV', getAttribute: (n) => (n === 'contenteditable' ? '' : null) }), true);
+  assert.equal(F.isTextField({ tagName: 'DIV', getAttribute: (n) => (n === 'contenteditable' ? 'false' : null) }), false);
+  assert.equal(F.isTextField(null), false);
+  assert.equal(F.isTextField({}), false);
+});
+
+const LIBE = [
+  { id: 'a', project: 'Editing Suite', height: 1080, tags: ['drone', 'City'] },
+  { id: 'b', project: 'Brand Film', height: 2160, tags: ['rain'] },
+  { id: 'c', project: null, height: 720, tags: ['city', 'Night'] },
+  { id: 'd', project: 'Editing Suite', height: 1080, tags: [] },
+];
+
+test('libraryOptions: projects, heights and tags from the full list', () => {
+  const o = F.libraryOptions(LIBE);
+  assert.deepEqual(o.projects, [
+    { value: 'p:Brand Film', label: 'Brand Film' },
+    { value: 'p:Editing Suite', label: 'Editing Suite' },
+    { value: 'none', label: 'No project' },
+  ]);
+  assert.deepEqual(o.heights, [
+    { value: '2160', label: '2160p' }, { value: '1080', label: '1080p' }, { value: '720', label: '720p' },
+  ]);
+  assert.deepEqual(o.tags, [
+    { value: 'City', label: 'City' }, { value: 'drone', label: 'drone' },
+    { value: 'Night', label: 'Night' }, { value: 'rain', label: 'rain' },
+  ]);
+  assert.deepEqual(F.libraryOptions(null), { projects: [], heights: [], tags: [] });
+  assert.deepEqual(F.libraryOptions([{ id: 'x', height: null, tags: null }]).heights, []);
+});
+
+test('libraryFilters turns the toolbar values into library:list filters', () => {
+  assert.deepEqual(F.libraryFilters({ query: '  ', project: '', height: '', tag: '' }), {});
+  assert.deepEqual(F.libraryFilters({ query: ' city ', project: 'p:Brand Film', height: '1080', tag: 'drone' }),
+    { query: 'city', project: 'Brand Film', height: 1080, tag: 'drone' });
+  assert.deepEqual(F.libraryFilters({ project: 'none' }), { project: null });
+  assert.deepEqual(F.libraryFilters({ height: 'abc' }), {});
+  assert.deepEqual(F.libraryFilters(null), {});
+});
+
+test('hasLibraryFilters is true when any toolbar filter is set', () => {
+  assert.equal(F.hasLibraryFilters({}), false);
+  assert.equal(F.hasLibraryFilters({ query: '  ' }), false);
+  assert.equal(F.hasLibraryFilters({ tag: 'x' }), true);
+});
+
+test('librarySummary counts clips and named projects', () => {
+  assert.equal(F.librarySummary(LIBE), '4 clips across 2 projects');
+  assert.equal(F.librarySummary([LIBE[0]]), '1 clip across 1 project');
+  assert.equal(F.librarySummary([LIBE[2]]), '1 clip');
+  assert.equal(F.librarySummary([]), 'No clips yet');
+});
+
+test('libraryMeta: duration and project', () => {
+  assert.equal(F.libraryMeta({ duration: 60, project: 'Editing Suite' }), '1:00 · Editing Suite');
+  assert.equal(F.libraryMeta({ duration: null, project: null }), 'No project');
+});
+
+test('addedDate: day and month, with the year when it is not this year', () => {
+  const now = new Date(2026, 10, 28, 12).getTime();
+  assert.equal(F.addedDate(new Date(2026, 10, 12, 12).toISOString(), now), '12 Nov');
+  assert.equal(F.addedDate(new Date(2025, 0, 3, 12).toISOString(), now), '3 Jan 2025');
+  assert.equal(F.addedDate('nonsense', now), null);
+  assert.equal(F.addedDate(null, now), null);
+});
+
+test('gridMove: arrows move by one or by a row, clamped; Home/End; other keys null', () => {
+  assert.equal(F.gridMove(0, 'ArrowRight', 5, 2), 1);
+  assert.equal(F.gridMove(4, 'ArrowRight', 5, 2), 4);
+  assert.equal(F.gridMove(0, 'ArrowLeft', 5, 2), 0);
+  assert.equal(F.gridMove(1, 'ArrowDown', 5, 2), 3);
+  assert.equal(F.gridMove(3, 'ArrowDown', 5, 2), 4, 'the last row may be short');
+  assert.equal(F.gridMove(3, 'ArrowUp', 5, 2), 1);
+  assert.equal(F.gridMove(1, 'ArrowUp', 5, 2), 1);
+  assert.equal(F.gridMove(2, 'Home', 5, 2), 0);
+  assert.equal(F.gridMove(2, 'End', 5, 2), 4);
+  assert.equal(F.gridMove(2, 'Enter', 5, 2), null);
+  assert.equal(F.gridMove(0, 'ArrowDown', 0, 2), null);
+  assert.equal(F.gridMove(0, 'ArrowDown', 3, 0), 1, 'cols below 1 count as 1');
+});
+
+test('the settings colour lists match what settings:update accepts', () => {
+  const { CLIP_COLORS, MARKER_COLORS } = require('../plugin/apps/clip-grabber/ipc');
+  assert.deepEqual(F.CLIP_COLORS, CLIP_COLORS);
+  assert.deepEqual(F.MARKER_COLORS, MARKER_COLORS);
+});

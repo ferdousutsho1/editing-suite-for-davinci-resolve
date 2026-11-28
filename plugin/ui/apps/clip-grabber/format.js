@@ -2,7 +2,8 @@
 
 // Pure display formatting for the Clip Grabber screen: timecode, speed/ETA,
 // the timeline status line, queue chips, download progress passes, and the
-// quality list and search helpers (sizes, views, duration filter, preselect).
+// quality list and search helpers (sizes, views, duration filter, preselect),
+// and the Library helpers (tags, toolbar options and filters, grid keys).
 // No DOM, no Node-only APIs.
 //
 // Loads as CommonJS (node tests) or as a plain <script>, where it attaches
@@ -296,6 +297,157 @@
     };
   }
 
+  // ---- Library ----------------------------------------------------------------
+
+  // The library's tag rules (core/library.js normalizeTags), for inline messages.
+  var MAX_TAG_LENGTH = 40;
+  var MAX_TAGS = 20;
+  var NO_PROJECT = 'No project';
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  // Adds `more` to `tags`: trimmed, empties dropped, case-insensitive duplicates skipped.
+  function mergeTags(tags, more) {
+    var out = [];
+    var seen = {};
+    (Array.isArray(tags) ? tags : []).concat(Array.isArray(more) ? more : []).forEach(function (t) {
+      if (typeof t !== 'string') return;
+      var v = t.trim();
+      var key = v.toLowerCase();
+      if (!v || seen[key]) return;
+      seen[key] = true;
+      out.push(v);
+    });
+    return out;
+  }
+
+  // What the user typed in a tag field: 'drone, City ,drone' -> ['drone', 'City'].
+  function parseTagInput(text) {
+    return typeof text === 'string' ? mergeTags([], text.split(',')) : [];
+  }
+
+  // Why the library would refuse these tags, or null.
+  function tagsProblem(tags) {
+    var list = Array.isArray(tags) ? tags : [];
+    if (list.some(function (t) { return String(t).trim().length > MAX_TAG_LENGTH; })) {
+      return 'A tag can be up to ' + MAX_TAG_LENGTH + ' characters.';
+    }
+    if (list.length > MAX_TAGS) return 'A clip can have up to ' + MAX_TAGS + ' tags.';
+    return null;
+  }
+
+  // Elements where typing belongs to the element, so single-key shortcuts and
+  // Ctrl+V stay out. Checkboxes, radios and buttons are not text fields.
+  var TEXT_INPUTS = ['text', 'search', 'url', 'email', 'number', 'password'];
+  function isTextField(el) {
+    if (!el || typeof el !== 'object') return false;
+    if (el.isContentEditable === true) return true;
+    if (el.isContentEditable === undefined && typeof el.getAttribute === 'function') {
+      var ce = el.getAttribute('contenteditable');
+      if (ce === '' || ce === 'true') return true;
+    }
+    var tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag !== 'INPUT') return false;
+    return TEXT_INPUTS.indexOf(String(el.type || 'text').toLowerCase()) !== -1;
+  }
+
+  var byLabel = function (a, b) { return a.label.toLowerCase() < b.label.toLowerCase() ? -1 : a.label.toLowerCase() > b.label.toLowerCase() ? 1 : 0; };
+
+  // The toolbar's select options, from the whole library. Project values are
+  // 'p:<name>' or 'none' (no project); heights and tags are their own values.
+  function libraryOptions(entries) {
+    var list = Array.isArray(entries) ? entries : [];
+    var projects = {};
+    var noProject = false;
+    var heights = {};
+    var tags = {};
+    list.forEach(function (e) {
+      if (!e) return;
+      if (typeof e.project === 'string' && e.project) projects[e.project] = true;
+      else noProject = true;
+      if (typeof e.height === 'number' && isFinite(e.height) && e.height > 0) heights[e.height] = true;
+      (Array.isArray(e.tags) ? e.tags : []).forEach(function (t) {
+        if (typeof t !== 'string' || !t.trim()) return;
+        var key = t.trim().toLowerCase();
+        if (!tags[key]) tags[key] = t.trim();
+      });
+    });
+    var p = Object.keys(projects).map(function (n) { return { value: 'p:' + n, label: n }; }).sort(byLabel);
+    if (noProject && list.length) p.push({ value: 'none', label: NO_PROJECT });
+    return {
+      projects: p,
+      heights: Object.keys(heights).map(Number).sort(function (a, b) { return b - a; })
+        .map(function (n) { return { value: String(n), label: n + 'p' }; }),
+      tags: Object.keys(tags).map(function (k) { return { value: tags[k], label: tags[k] }; }).sort(byLabel),
+    };
+  }
+
+  // The toolbar's values ({query, project, height, tag}, as the fields hold them)
+  // as library:list filters. Empty values are left out.
+  function libraryFilters(v) {
+    var o = v || {};
+    var out = {};
+    var q = typeof o.query === 'string' ? o.query.trim() : '';
+    if (q) out.query = q;
+    if (o.project === 'none') out.project = null;
+    else if (typeof o.project === 'string' && o.project.indexOf('p:') === 0 && o.project.length > 2) out.project = o.project.slice(2);
+    var hgt = typeof o.height === 'string' && /^\d+$/.test(o.height) ? Number(o.height) : null;
+    if (hgt) out.height = hgt;
+    if (typeof o.tag === 'string' && o.tag) out.tag = o.tag;
+    return out;
+  }
+
+  function hasLibraryFilters(v) { return Object.keys(libraryFilters(v)).length > 0; }
+
+  // "8 clips across 3 projects" (projects with a name).
+  function librarySummary(entries) {
+    var list = Array.isArray(entries) ? entries : [];
+    if (!list.length) return 'No clips yet';
+    var names = {};
+    list.forEach(function (e) { if (e && typeof e.project === 'string' && e.project) names[e.project] = true; });
+    var n = Object.keys(names).length;
+    var clips = list.length + (list.length === 1 ? ' clip' : ' clips');
+    return n ? clips + ' across ' + n + (n === 1 ? ' project' : ' projects') : clips;
+  }
+
+  // A card's second line: "1:00 · Editing Suite".
+  function libraryMeta(e) {
+    var o = e || {};
+    return [formatDuration(o.duration), o.project || NO_PROJECT].filter(Boolean).join(' · ');
+  }
+
+  // "12 Nov", or "3 Jan 2025" when not this year (local time).
+  function addedDate(iso, nowMs) {
+    if (typeof iso !== 'string' || !iso) return null;
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return null;
+    var now = new Date(typeof nowMs === 'number' ? nowMs : Date.now());
+    var s = d.getDate() + ' ' + MONTHS[d.getMonth()];
+    return d.getFullYear() === now.getFullYear() ? s : s + ' ' + d.getFullYear();
+  }
+
+  // Arrow keys in a grid of `count` cards, `cols` per row: the new index, or null
+  // for a key that does not move.
+  function gridMove(index, key, count, cols) {
+    if (!(count > 0)) return null;
+    var c = Math.max(1, Math.floor(cols) || 1);
+    var i = Math.min(Math.max(0, index | 0), count - 1);
+    var last = count - 1;
+    switch (key) {
+      case 'ArrowRight': return Math.min(last, i + 1);
+      case 'ArrowLeft': return Math.max(0, i - 1);
+      case 'ArrowDown': return i + c <= last ? i + c : (Math.floor(i / c) < Math.floor(last / c) ? last : i);
+      case 'ArrowUp': return i - c >= 0 ? i - c : i;
+      case 'Home': return 0;
+      case 'End': return last;
+      default: return null;
+    }
+  }
+
+  // Resolve's clip and marker colours: the lists settings:update accepts (ipc.js).
+  var CLIP_COLORS = ['Orange', 'Apricot', 'Yellow', 'Lime', 'Olive', 'Green', 'Teal', 'Navy', 'Blue', 'Purple', 'Violet', 'Pink', 'Tan', 'Beige', 'Brown', 'Chocolate'];
+  var MARKER_COLORS = ['Blue', 'Cyan', 'Green', 'Yellow', 'Red', 'Pink', 'Purple', 'Fuchsia', 'Rose', 'Lavender', 'Sky', 'Mint', 'Lemon', 'Sand', 'Cocoa', 'Cream'];
+
   var api = {
     timecode: timecode,
     clock: clock,
@@ -322,6 +474,19 @@
     filterByDuration: filterByDuration,
     mergeResults: mergeResults,
     preselectQuality: preselectQuality,
+    parseTagInput: parseTagInput,
+    mergeTags: mergeTags,
+    tagsProblem: tagsProblem,
+    isTextField: isTextField,
+    libraryOptions: libraryOptions,
+    libraryFilters: libraryFilters,
+    hasLibraryFilters: hasLibraryFilters,
+    librarySummary: librarySummary,
+    libraryMeta: libraryMeta,
+    addedDate: addedDate,
+    gridMove: gridMove,
+    CLIP_COLORS: CLIP_COLORS,
+    MARKER_COLORS: MARKER_COLORS,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ClipGrabberFormat = api;

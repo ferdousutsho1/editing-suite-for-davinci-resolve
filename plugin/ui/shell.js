@@ -1,8 +1,13 @@
 'use strict';
 
-// Editing Suite shell: the left app rail, the settings sheet, toasts, and a
-// couple of DOM helpers shared by the apps. Classic script; exposes
-// globalThis.Shell. Apps call Shell.registerApp(...) before DOMContentLoaded.
+// Editing Suite shell: the left app rail, the settings sheet, toasts, a confirm
+// dialog, a small event bus between apps, and a couple of DOM helpers shared by
+// the apps. Classic script; exposes globalThis.Shell. Apps call
+// Shell.registerApp(...) before DOMContentLoaded.
+//
+//   Shell.on(name, fn) -> off; Shell.emit(name, payload)   e.g. 'library:changed'
+//   Shell.activate(appId)                                  switch apps from code
+//   Shell.confirm({title, message, confirmLabel, danger}) -> Promise<boolean>
 //
 //   registerApp({ id, name, icon, mount(el, suite) -> unmount, settings?(el, suite) -> cleanup })
 //
@@ -57,6 +62,8 @@
     download: [['path', { d: 'M12 4v11' }], ['path', { d: 'M7 10l5 5 5-5' }], ['path', { d: 'M5 20h14' }]],
     place: [['path', { d: 'M4 12h12' }], ['path', { d: 'M12 6l6 6-6 6' }], ['path', { d: 'M20 4v16' }]],
     search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'M20 20l-4-4' }]],
+    library: [['rect', { x: 3, y: 3, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 14, y: 3, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 3, y: 14, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 14, y: 14, width: 7, height: 7, rx: 1.5 }]],
+    more: [['circle', { cx: 5, cy: 12, r: 1 }], ['circle', { cx: 12, cy: 12, r: 1 }], ['circle', { cx: 19, cy: 12, r: 1 }]],
   };
 
   function icon(name, size, strokeWidth) {
@@ -176,6 +183,63 @@
     var last = f[f.length - 1];
     if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+
+  // ---- Event bus ----------------------------------------------------------
+
+  var listeners = Object.create(null);
+  function on(name, fn) {
+    (listeners[name] = listeners[name] || []).push(fn);
+    return function off() { listeners[name] = (listeners[name] || []).filter(function (f) { return f !== fn; }); };
+  }
+  function emit(name, payload) {
+    (listeners[name] || []).slice().forEach(function (fn) {
+      try { fn(payload); } catch (err) { console.error(err); }
+    });
+  }
+
+  // ---- Confirm dialog -----------------------------------------------------
+
+  // A modal with Cancel and a confirm button; Esc or the scrim cancels. Focus
+  // starts on Cancel, stays inside, and goes back where it was.
+  function confirm(opts) {
+    var o = opts || {};
+    return new Promise(function (resolve) {
+      var back = document.activeElement;
+      var cancel = h('button', { class: 'btn btn--md', type: 'button', text: o.cancelLabel || 'Cancel' });
+      var ok = h('button', { class: 'btn btn--md ' + (o.danger ? 'btn--danger' : 'btn--primary'), type: 'button', text: o.confirmLabel || 'OK' });
+      var titleId = 'confirm-title-' + Date.now();
+      var box = h('div', { class: 'confirm', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': titleId, 'aria-describedby': titleId + '-m' },
+        h('h2', { id: titleId, class: 'confirm-title', text: o.title || 'Are you sure?' }),
+        h('p', { id: titleId + '-m', class: 'confirm-message', text: String(o.message || '') }),
+        h('div', { class: 'confirm-actions' }, cancel, ok));
+      var layer = h('div', { class: 'confirm-layer' }, h('div', { class: 'confirm-scrim' }), box);
+      function done(v) {
+        document.removeEventListener('keydown', onKey, true);
+        if (layer.parentNode) layer.parentNode.removeChild(layer);
+        if (back && back.isConnected && back.focus) back.focus();
+        resolve(v);
+      }
+      // Capture phase: the dialog owns the keyboard while it is open.
+      function onKey(e) {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); return; }
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          e.stopPropagation();
+          (document.activeElement === cancel ? ok : cancel).focus();
+          return;
+        }
+        // Enter and Space still press the focused button (their default action).
+        e.stopPropagation();
+        if (!box.contains(e.target)) e.preventDefault();
+      }
+      cancel.addEventListener('click', function () { done(false); });
+      ok.addEventListener('click', function () { done(true); });
+      layer.firstChild.addEventListener('click', function () { done(false); });
+      document.addEventListener('keydown', onKey, true);
+      document.body.appendChild(layer);
+      cancel.focus();
+    });
   }
 
   // ---- Toasts -------------------------------------------------------------
@@ -311,6 +375,10 @@
     errorText: errorText,
     openSettings: openSettings,
     closeSettings: closeSettings,
+    activate: activate,
+    on: on,
+    emit: emit,
+    confirm: confirm,
     h: h,
     clear: clear,
     icon: icon,

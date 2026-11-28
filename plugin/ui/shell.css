@@ -385,3 +385,27 @@ code, pre { font-family: var(--font-mono); }
   opacity: 0.6;
   cursor: progress;
 }
+
+.btn--danger { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-text); font-weight: var(--fw-semibold); }
+.btn--danger:hover:not(:disabled) { background: var(--bad-line); color: #fff; }
+
+/* ---- Confirm dialog -------------------------------------------------- */
+
+.confirm-layer { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; padding: var(--sp-8); }
+.confirm-scrim { position: absolute; inset: 0; background: var(--scrim-dialog); }
+.confirm {
+  position: relative;
+  width: 420px;
+  max-width: 100%;
+  padding: var(--sp-10);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  border-radius: var(--r-xl);
+  background: var(--surface-sheet);
+  border: 1px solid var(--line-chip);
+  box-shadow: var(--shadow-dialog);
+}
+.confirm-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.confirm-message { margin: 0; color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: var(--sp-4); margin-top: var(--sp-4); }
