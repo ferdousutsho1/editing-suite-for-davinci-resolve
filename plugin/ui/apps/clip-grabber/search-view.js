@@ -238,10 +238,14 @@
     });
     btnSearch.addEventListener('click', run);
     btnMore.addEventListener('click', loadMore);
-    // Creative Commons is a different YouTube query: search again (when there is one).
+    // Creative Commons is a different YouTube query: the search on screen runs
+    // again with the new value (its own query, even if the field was edited
+    // since). Before any search it only sets the filter for the first one.
     ccBox.addEventListener('change', function () {
       ccToggle.classList.toggle('is-on', ccBox.checked);
-      if (st && input.value.trim()) run();
+      if (!st) return;
+      input.value = st.query;
+      run();
     });
 
     return {

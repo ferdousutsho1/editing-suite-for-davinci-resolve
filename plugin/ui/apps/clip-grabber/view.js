@@ -5,10 +5,12 @@
 // list (link-view.js), the live timeline status line, and the player
 // (player-view.js), which replaces the card or the results while it is open.
 // It decides what is on screen, which download opens by itself, and the
-// Ctrl+F / "/" keys. The queue/recent lists, settings sheet and setup card live
-// in queue-view.js, settings-view.js and setup-view.js. Registers the app.
+// Ctrl+F / "/" and Ctrl+V (outside text fields: paste a link) keys. The
+// queue/recent lists, settings sheet and setup card live in queue-view.js,
+// settings-view.js and setup-view.js. Registers the app.
 // ClipGrabber.openPlayer(entryId) opens a library clip in the player (for the
-// library rail); it does nothing while the main screen is not mounted.
+// Library app). Called while the main screen is not mounted yet (the Library
+// just switched to Clip Grabber), it waits for the mount, up to PENDING_MS.
 (function () {
   var Shell = globalThis.Shell;
   var F = globalThis.ClipGrabberFormat;
@@ -18,12 +20,23 @@
   var POLL_MS = 1500;
   var CTX_TIMEOUT_MS = 5000; // a hung Resolve call must not freeze the status line
   var CLICK_HOLD_MS = 700; // swallow the second click of a double-click
-  var FIELD = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+  var PENDING_MS = 10000;
   var openPlayerHook = null; // the mounted main screen's openPlayer
+  var pendingOpen = null; // {entryId, at, resolve} waiting for the main screen
 
   CG.openPlayer = function (entryId) {
-    return openPlayerHook ? openPlayerHook(entryId) : Promise.resolve(false);
+    if (openPlayerHook) return openPlayerHook(entryId);
+    if (pendingOpen) pendingOpen.resolve(false);
+    return new Promise(function (resolve) { pendingOpen = { entryId: entryId, at: Date.now(), resolve: resolve }; });
   };
+
+  function takePendingOpen() {
+    var p = pendingOpen;
+    pendingOpen = null;
+    if (!p) return null;
+    if (Date.now() - p.at > PENDING_MS) { p.resolve(false); return null; }
+    return p;
+  }
 
   function mountMain(root, suite, store) {
     var disposers = [];
@@ -112,6 +125,7 @@
     }
 
     backLink.addEventListener('click', function () {
+      forgetWatchedDownload();
       closePlayer(true);
       setMode('results');
       search.focusResults();
@@ -152,7 +166,7 @@
           player = CG.mountPlayer(playerHost, suite, store, entry, {
             onClose: function () { closePlayer(false); },
             focusSearch: function () { search.focus(); },
-            pasteLink: link.pasteFromPlayer,
+            pasteLink: link.pasteLink,
             onDownloadAgain: downloadAgain,
             focus: !auto,
           });
@@ -215,7 +229,7 @@
         watchedJobId: watchedJob,
         jobId: job.id,
         playerOpenFor: player ? player.entryId : null,
-        focusInField: !!(active && active.closest && active.closest(FIELD)),
+        focusInField: F.isTextField(active),
         cardVideoId: mode === 'card' ? link.currentVideoId() : null,
         jobVideoId: job.videoId || watchedVideoId,
       });
@@ -226,9 +240,11 @@
     }
 
     // ---- Keys -------------------------------------------------------------
-    // Ctrl+F or / focuses the search (not from inside text fields, like the
-    // player's keys). Inside the player its own handler runs first and marks the
-    // event handled.
+    // Ctrl+F or / focuses the search; Ctrl+V pastes a link into the link field
+    // and probes it. Not from inside text fields (checkboxes and buttons are not
+    // fields). Inside the player its own handler runs first and marks the event
+    // handled, except for Ctrl+V, which must keep its native paste: pasteLink
+    // ignores the second call of the same key press.
     function onKey(e) {
       if (e.defaultPrevented) return;
       var sheet = document.querySelector('.sheet-layer');
@@ -236,8 +252,9 @@
       var t = e.target;
       var action = P.keyAction({
         key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey, repeat: e.repeat,
-        targetIsField: !!(t && t.closest && t.closest(FIELD)),
+        targetIsField: F.isTextField(t),
       }, 'slot');
+      if (action === 'pasteLink') { link.pasteLink(); return; }
       if (action !== 'focusSearch') return;
       e.preventDefault();
       search.focus();
@@ -294,6 +311,8 @@
     link.checkClipboard();
     search.focus();
     openPlayerHook = openPlayer;
+    var pending = takePendingOpen();
+    if (pending) openPlayer(pending.entryId).then(pending.resolve);
 
     return function unmount() {
       openSeq++;

@@ -6,7 +6,7 @@
 // decides what happens around it (player, search results, auto-open).
 //
 // CG.createLinkView(suite, store, hooks) -> {fieldEl, el, probe, openLink, focus,
-//   pasteFromPlayer, currentVideoId, checkClipboard, dispose}
+//   pasteLink, currentVideoId, checkClipboard, dispose}
 //   hooks.onProbe({cleared}|{normalized})  before a probe (normalized: null for a bad link)
 //   hooks.onDownloadStarted(jobId, videoId)
 (function () {
@@ -386,17 +386,23 @@
       if (!urlInput.value.trim() && current) probe('', false);
     });
 
-    // Ctrl+V in the player: focus moves to the link field during the keydown, so the
-    // native paste of that same key press lands there (the paste listener probes it).
-    // If no paste arrives (nothing readable on the clipboard), the clipboard-watch
-    // link is used instead, when there is one.
-    function pasteFromPlayer() {
+    // Ctrl+V outside text fields (the page, a button, the player): focus moves to
+    // the link field during the keydown, so the native paste of that same key
+    // press lands there (the paste listener probes it). If no paste arrives
+    // (nothing readable on the clipboard), suite.clipboard.read()'s link is used
+    // instead, when there is one. A second call while one is pending is ignored
+    // (the player and the main view both see the same key press).
+    var pastePending = false;
+    function pasteLink() {
+      if (pastePending) return;
+      pastePending = true;
       var pasted = false;
       function onPaste() { pasted = true; }
       urlInput.addEventListener('paste', onPaste, { once: true });
       urlInput.focus();
       urlInput.select();
       setTimeout(function () {
+        pastePending = false;
         urlInput.removeEventListener('paste', onPaste);
         if (pasted || disposed) return;
         suite.clipboard.read().then(function (clip) {
@@ -488,7 +494,7 @@
       probe: probe,
       openLink: openLink,
       focus: function () { urlInput.focus(); },
-      pasteFromPlayer: pasteFromPlayer,
+      pasteLink: pasteLink,
       currentVideoId: function () { return current && current.normalized ? current.normalized.videoId || null : null; },
       checkClipboard: checkClipboard,
       dispose: function () {

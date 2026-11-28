@@ -5,7 +5,10 @@
 //   hooks.onOpen(entryId): open a library clip in the player (queue "Open", Recent tiles)
 //   hooks.onJobDone(job) -> 'open' (it opened the clip itself), 'toast' ("<title> is ready" + Open) or 'none'
 // v2: downloads only save to the library; importing and placing happen in the
-// player, so a finished row offers Open.
+// player, so a finished row offers Open. Recent is the newest library entries;
+// it refreshes on Shell's 'library:changed' (a delete or tag change in the
+// Library app, a finished download: this view emits that one) and shows nothing
+// while library:status is not ok.
 (function () {
   var Shell = globalThis.Shell;
   var F = globalThis.ClipGrabberFormat;
@@ -214,7 +217,7 @@
       });
       primed = true;
       render();
-      if (newlyFinished.some(function (j) { return j.status === 'done'; })) refreshRecent();
+      if (newlyFinished.some(function (j) { return j.status === 'done'; })) Shell.emit('library:changed', { reason: 'download' });
       newlyFinished.forEach(announce);
     }
 
@@ -223,7 +226,9 @@
     var recentKey = null;
     var recentSeq = 0;
     var disposed = false;
+    var libraryOk = null; // null until library:status answers
     function refreshRecent() {
+      if (!libraryOk) return;
       var seq = ++recentSeq;
       suite.library.list({ limit: RECENT_COUNT }).then(function (entries) {
         if (!disposed && seq === recentSeq) renderRecent(Array.isArray(entries) ? entries : []);
@@ -260,7 +265,13 @@
     var unsubJobs = suite.grabber.onJobs(onJobs);
     suite.grabber.list().then(function (j) { if (!primed) onJobs(j); }, function (err) { console.error(err); });
     var tick = setInterval(render, TICK_MS);
-    refreshRecent();
+    var offChanged = Shell.on('library:changed', function () { refreshRecent(); });
+    suite.library.status().then(function (s) {
+      if (disposed) return;
+      libraryOk = !!(s && s.ok);
+      if (libraryOk) refreshRecent();
+      else recentEl.hidden = true;
+    }, function (err) { console.error('library.status failed', err); });
 
     return {
       queueEl: queueEl,
@@ -269,6 +280,7 @@
       dispose: function () {
         disposed = true;
         clearInterval(tick);
+        offChanged();
         if (typeof unsubJobs === 'function') unsubJobs();
       },
     };
