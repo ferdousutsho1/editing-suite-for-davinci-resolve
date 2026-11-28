@@ -343,14 +343,14 @@ test('timecodeToFrames throws BAD_FPS on an unusable frame rate', () => {
 test('freeRange: source frames from seconds, placed length at the timeline rate', () => {
   assert.deepEqual(
     freeRange({ startSec: 2, endSec: 7, tlFps: 24, clipFps: 30, clipFrames: 3000 }),
-    { startFrame: 60, endFrame: 210 - (APPEND_END_INCLUSIVE ? 1 : 0), srcFrames: 150, placedTlFrames: 120 },
+    { startFrame: 60, endFrame: 210 - (APPEND_END_INCLUSIVE ? 1 : 0), srcFrames: 150, placedTlFrames: 120, shortByFrames: 0 },
   );
 });
 
 test('freeRange: endSec past the clip end clamps to the clip', () => {
   assert.deepEqual(
     freeRange({ startSec: 2, endSec: 200, tlFps: 30, clipFps: 30, clipFrames: 300 }),
-    { startFrame: 60, endFrame: 300 - (APPEND_END_INCLUSIVE ? 1 : 0), srcFrames: 240, placedTlFrames: 240 },
+    { startFrame: 60, endFrame: 300 - (APPEND_END_INCLUSIVE ? 1 : 0), srcFrames: 240, placedTlFrames: 240, shortByFrames: 5700 },
   );
 });
 
@@ -380,4 +380,45 @@ test('freeRange: BAD_FPS and BAD_INPUT as sourceRange', () => {
   assert.throws(() => freeRange({ ...base, startSec: NaN }), /BAD_INPUT/);
   assert.throws(() => freeRange({ ...base, endSec: Infinity }), /BAD_INPUT/);
   assert.throws(() => freeRange({ ...base, clipFrames: 0 }), /BAD_INPUT/);
+});
+
+// ---- final fix wave: shortByFrames (I2) and the rate under-fill (I3)
+
+test('sourceRange: shortByFrames is 0 when the clip lasts, else the timeline frames the clip end cost', () => {
+  const full = sourceRange({ offsetSec: 2, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 3000 });
+  assert.equal(full.shortByFrames, 0);
+  // 60 source frames left of 151 wanted: 48 placed instead of 120.
+  const out = sourceRange({ offsetSec: 8, durationTlFrames: 120, tlFps: 24, clipFps: 30, clipFrames: 300 });
+  assert.equal(out.shortByFrames, 72);
+  assert.ok(Number.isInteger(out.shortByFrames));
+  // One frame short on equal rates.
+  const one = sourceRange({ offsetSec: 0, durationTlFrames: 120, tlFps: 30, clipFps: 30, clipFrames: 119 });
+  assert.equal(one.shortByFrames, 1);
+});
+
+test('sourceRange: 24 fps clip on a 30 fps timeline cannot fill 104 frames (R8): 103, not short', () => {
+  const r = sourceRange({ offsetSec: 0, durationTlFrames: 104, tlFps: 30, clipFps: 24, clipFrames: 2400 });
+  assert.equal(r.srcFrames, 83); // floor(83 x 1.25) = 103; 84 would place 105
+  assert.equal(r.placedTlFrames, 103);
+  assert.equal(r.shortByFrames, 0, 'the clip did not run out: the rates are why');
+});
+
+test('sourceRange: 30 fps clip on a 60 fps timeline fills even slots only', () => {
+  const odd = sourceRange({ offsetSec: 0, durationTlFrames: 105, tlFps: 60, clipFps: 30, clipFrames: 3000 });
+  assert.equal(odd.placedTlFrames, 104);
+  assert.equal(odd.shortByFrames, 0);
+  const even = sourceRange({ offsetSec: 0, durationTlFrames: 104, tlFps: 60, clipFps: 30, clipFrames: 3000 });
+  assert.equal(even.placedTlFrames, 104);
+});
+
+test('freeRange: shortByFrames counts the requested frames past the clip end, in timeline frames', () => {
+  const inside = freeRange({ startSec: 1, endSec: 3, tlFps: 30, clipFps: 30, clipFrames: 300 });
+  assert.equal(inside.shortByFrames, 0);
+  // Out at 10.1 s on a 300-frame clip: 3 frames past the end.
+  const past = freeRange({ startSec: 9, endSec: 10.1, tlFps: 30, clipFps: 30, clipFrames: 300 });
+  assert.equal(past.srcFrames, 30);
+  assert.equal(past.shortByFrames, 3);
+  // At 24 on 60: 2 source frames past the end are 5 timeline frames.
+  const mixed = freeRange({ startSec: 0, endSec: 102 / 24, tlFps: 60, clipFps: 24, clipFrames: 100 });
+  assert.equal(mixed.shortByFrames, 5);
 });

@@ -53,10 +53,15 @@
       disposers.push(function () { target.removeEventListener(type, fn, options); });
     }
 
-    var fps = typeof entry.fps === 'number' && entry.fps > 0 ? entry.fps : 30;
-    var dur = typeof entry.duration === 'number' && entry.duration > 0 ? entry.duration : 0;
+    // The clip's rate and length: Resolve's (after a first import), else the
+    // analysed stream, else yt-dlp's fps and the container (P.clipTiming).
+    var videoInfo = null; // analysis {fps, frames}
+    var containerSec = NaN; // video.duration once loaded
+    var timing = P.clipTiming(entry, null, NaN);
+    var fps = timing.fps;
+    var dur = timing.durationSec;
     var mode = null; // 'slot' | 'free', set by applyCtx
-    var win = { start: 0, len: 0, short: 0 };
+    var win = { start: 0, len: 0, note: '' };
     var handles = { inSec: 0, outSec: dur };
     var handlesTouched = false;
     var shuttle = 0; // playback speed: -4..4, 0 = stopped
@@ -155,8 +160,8 @@
         roRange.textContent = r.range;
         roDetail.textContent = r.detail;
         readout.setAttribute('aria-label', r.text);
-        roShort.hidden = !(win.short > 0);
-        roShort.textContent = win.short > 0 ? 'The clip is ' + win.short.toFixed(1) + 's shorter than the slot' : '';
+        roShort.hidden = !win.note;
+        roShort.textContent = win.note;
       } else {
         var f = P.freeReadout(handles.inSec, handles.outSec);
         roLabel.textContent = c && c.timeline ? 'Free range — no In/Out on the timeline' : 'Free range — no timeline open';
@@ -234,12 +239,12 @@
       var c = ctx();
       var next = P.modeFor(c);
       var len = 0;
-      var short = 0;
+      var note = '';
       if (next === 'slot') {
         var tl = c.timeline;
-        var w = P.slotWindow({ slotTlFrames: tl.marks.durationFrames, tlFps: tl.fps, clipFps: fps, clipDurationSec: dur });
+        var w = P.slotWindow({ slotTlFrames: tl.marks.durationFrames, tlFps: tl.fps, clipFps: fps, clipDurationSec: dur, clipFrames: timing.frames });
         len = w ? w.lengthSec : Math.min(dur, tl.marks.durationFrames / tl.fps);
-        short = w ? w.shortBySec : 0;
+        note = P.slotNote(w, tl.marks.durationFrames, tl.fps);
       }
       if (next !== mode) {
         var was = mode;
@@ -252,7 +257,7 @@
         buildModeParts();
       }
       win.len = len;
-      win.short = short;
+      win.note = note;
       win.start = P.frameWindow(win.start, len, dur, fps);
       renderAll();
     }
@@ -400,10 +405,18 @@
     function togglePlay() { if (shuttle !== 0) stop(); else playAt(1); }
 
     // ---- Video events -----------------------------------------------------------
-    on(video, 'loadedmetadata', function () {
-      if (isFinite(video.duration) && video.duration > 0) dur = video.duration;
+    // Re-reads the rate and length after any of their sources changed.
+    function retime() {
+      timing = P.clipTiming(entry, videoInfo, containerSec);
+      fps = timing.fps;
+      if (timing.durationSec > 0) dur = timing.durationSec;
       if (!handlesTouched) handles = { inSec: 0, outSec: dur };
       handles = P.clampHandles(handles, dur, 1 / fps);
+    }
+
+    on(video, 'loadedmetadata', function () {
+      if (isFinite(video.duration) && video.duration > 0) containerSec = video.duration;
+      retime();
       missing.hidden = true;
       applyCtx();
       if (pendingSeek != null) { seek(pendingSeek); pendingSeek = null; } else seek(mode === 'slot' ? win.start : 0);
@@ -474,11 +487,23 @@
         // The player was a poll behind: show Resolve's marks and mode now.
         if (P.refreshesContext(outcome) && o.refreshContext) o.refreshContext();
         if (outcome && outcome.reason === 'FILE_MISSING' && !disposed) showMissing('File missing', 'The file was moved or deleted.', true);
+        if (outcome && outcome.ok && outcome.entryId === entryId) refreshTiming();
       }, function (err) {
         Shell.toast(Shell.errorText(err), { kind: 'error' });
       }).then(function () {
         setTimeout(function () { if (!disposed) renderButtons(); }, CLICK_HOLD_MS + 20);
       });
+    }
+    // The placer stores Resolve's FPS and Frames on the entry after the import:
+    // from then on the window is counted exactly as Resolve will place it.
+    function refreshTiming() {
+      suite.library.get(entryId).then(function (e) {
+        if (disposed || !e || (e.fps === entry.fps && e.frames === entry.frames)) return;
+        entry.fps = e.fps;
+        entry.frames = e.frames;
+        retime();
+        applyCtx();
+      }, function () {});
     }
     function placePrimary() { place(mode === 'slot' ? 'slot' : 'playhead'); }
 
@@ -579,6 +604,7 @@
     function applyAnalysis(a) {
       if (!a || disposed) return;
       if (a.status === 'ready') {
+        if (a.video && !videoInfo) { videoInfo = a.video; retime(); applyCtx(); }
         analysis.state = 'ready';
         analysis.filmstripUrl = a.filmstripId ? CG.mediaUrl(a.filmstripId) : null;
         analysis.cuts = (Array.isArray(a.scenes) ? a.scenes : []).filter(function (s) { return typeof s === 'number' && isFinite(s); });

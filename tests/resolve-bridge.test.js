@@ -291,7 +291,7 @@ test('slot (v1) places the marked length on the first free track >= V2', async (
   const env = makeEnv(); // V1 occupied at the marks, V2 free
   const item = fakeClip({ fps: '30', frames: '3000' });
   const r = await v1Bridge(async () => env.resolve).placeClip(item, SNAP, { bringAudio: false, offsetSec: 2 });
-  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0, warnings: [] });
+  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0, placedTlFrames: 120, shortByFrames: 0, warnings: [] });
   assert.equal(env.calls.append.length, 1);
   assert.deepEqual(env.calls.append[0], [
     { mediaPoolItem: item, startFrame: 60, endFrame: 211, mediaType: 1, trackIndex: 2, recordFrame: 86500 },
@@ -593,7 +593,7 @@ test('placeRange slot: same append as v1 placeClip', async () => {
   const env = makeEnv();
   const item = fakeClip({ fps: '30', frames: '3000' });
   const r = await createBridge(async () => env.resolve).placeRange(item, SLOT, NO_OPTS);
-  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0, warnings: [] });
+  assert.deepEqual(r, { placed: true, timelineName: 'Timeline 1', trackIndex: 2, shortBySec: 0, placedTlFrames: 120, shortByFrames: 0, warnings: [] });
   assert.deepEqual(env.calls.append, [[
     { mediaPoolItem: item, startFrame: 60, endFrame: 211, mediaType: 1, trackIndex: 2, recordFrame: 86500 },
   ]]);
@@ -887,4 +887,22 @@ test('options: the audio item is coloured even when the video SetClipColor fails
   } finally {
     console.error = orig;
   }
+});
+
+// ---- final fix wave: placed length and shortfall in frames (I2, I3)
+
+test('placeRange slot reports the placed length and the clip-end shortfall in timeline frames', async () => {
+  // 24 fps clip on a 30 fps timeline, 104 marked frames: 103 is the most these rates place (R8).
+  const env = makeEnv({ tlFps: '30' });
+  const marks = { in: 100, out: 203, durationFrames: 104 };
+  const r = await createBridge(async () => env.resolve)
+    .placeRange(fakeClip({ fps: '24', frames: '2400' }), { ...SLOT, marks, offsetSec: 0 }, NO_OPTS);
+  assert.equal(r.placedTlFrames, 103);
+  assert.equal(r.shortByFrames, 0);
+  // A 30 fps clip with 100 frames left of the 120 wanted on a 30 fps timeline.
+  const env2 = makeEnv({ tlFps: '30' });
+  const r2 = await createBridge(async () => env2.resolve)
+    .placeRange(fakeClip({ fps: '30', frames: '100' }), { ...SLOT, offsetSec: 0 }, NO_OPTS);
+  assert.equal(r2.placedTlFrames, 100);
+  assert.equal(r2.shortByFrames, 20);
 });

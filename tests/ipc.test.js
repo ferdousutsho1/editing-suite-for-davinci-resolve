@@ -708,7 +708,7 @@ test('analysis:get returns media ids, frames and scenes for a ready entry', asyn
     analysis: { e1: { status: 'ready', filmstrip: FILMSTRIP, frames: 20, scenes: [1.5, 4] } },
   });
   const r = await call('analysis:get', 'e1');
-  assert.deepEqual(Object.keys(r).sort(), ['filmstripId', 'frames', 'scenes', 'status']);
+  assert.deepEqual(Object.keys(r).sort(), ['filmstripId', 'frames', 'scenes', 'status', 'video']);
   assert.equal(r.status, 'ready');
   assert.match(r.filmstripId, HEX32);
   assert.equal(mediaRegistry.resolve(r.filmstripId), FILMSTRIP);
@@ -719,7 +719,7 @@ test('analysis:get returns media ids, frames and scenes for a ready entry', asyn
 test('analysis:get on a never-analysed entry queues it and answers queued', async () => {
   const { call, enqueued } = setup({ entries: [LIB_ENTRY] });
   const r = await call('analysis:get', 'e1');
-  assert.deepEqual(r, { status: 'queued', filmstripId: null, frames: null, scenes: null });
+  assert.deepEqual(r, { status: 'queued', filmstripId: null, frames: null, scenes: null, video: null });
   assert.equal(enqueued.length, 1);
   assert.equal(enqueued[0].id, 'e1');
   assert.equal(enqueued[0].path, LIB_FILE, 'the analyzer gets the real entry');
@@ -728,7 +728,7 @@ test('analysis:get on a never-analysed entry queues it and answers queued', asyn
 test('analysis:get passes a failure on with its error, and rejects unknown entries', async () => {
   const { call } = setup({ entries: [LIB_ENTRY], analysis: { e1: { status: 'failed', error: 'ANALYSIS_FAILED: filmstrip' } } });
   assert.deepEqual(await call('analysis:get', 'e1'),
-    { status: 'failed', filmstripId: null, frames: null, scenes: null, error: 'ANALYSIS_FAILED: filmstrip' });
+    { status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'ANALYSIS_FAILED: filmstrip' });
   await assert.rejects(call('analysis:get', 'nope'), { message: 'Unknown library entry' });
 });
 
@@ -750,7 +750,7 @@ test('the analyzer ready event is forwarded as analysis:ready with media ids, un
   assert.equal(mediaRegistry.resolve(payload.filmstripId), FILMSTRIP);
   assert.equal(JSON.stringify(payload).includes('filmstrip.jpg'), false, 'no paths cross IPC');
   analyzer.emit('ready', 'e2', { status: 'failed', error: 'boom' });
-  assert.deepEqual(sent[1], ['analysis:ready', { entryId: 'e2', status: 'failed', filmstripId: null, frames: null, scenes: null, error: 'boom' }]);
+  assert.deepEqual(sent[1], ['analysis:ready', { entryId: 'e2', status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'boom' }]);
   win.isDestroyed = () => true;
   analyzer.emit('ready', 'e3', { status: 'failed', error: 'x' });
   assert.equal(sent.length, 2);
@@ -844,7 +844,7 @@ test('index.html and preview.html load the same app scripts, in the same order',
 test('analysis:get on an entry whose file is missing reports FILE_MISSING and queues nothing', async () => {
   const { call, enqueued } = setup({ entries: [{ ...LIB_ENTRY, missing: true }] });
   assert.deepEqual(await call('analysis:get', 'e1'),
-    { status: 'failed', filmstripId: null, frames: null, scenes: null, error: 'FILE_MISSING' });
+    { status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'FILE_MISSING' });
   assert.equal(enqueued.length, 0);
 });
 
@@ -896,4 +896,14 @@ test('grabber:place rejects a malformed expect', async () => {
     await assert.rejects(call('grabber:place', { ...ok, expect }), { message: 'Invalid place request' }, JSON.stringify(expect));
   }
   assert.equal(placed.length, 0);
+});
+
+test("analysis:get returns the clip's own rate and length as video {fps, frames}, or null", async () => {
+  const { call } = setup({
+    entries: [LIB_ENTRY],
+    analysis: { e1: { status: 'ready', filmstrip: FILMSTRIP, frames: 20, scenes: [], video: { fps: 30000 / 1001, frames: 300 } } },
+  });
+  assert.deepEqual((await call('analysis:get', 'e1')).video, { fps: 30000 / 1001, frames: 300 });
+  const none = setup({ entries: [LIB_ENTRY], analysis: { e1: { status: 'ready', filmstrip: FILMSTRIP, frames: 20, scenes: [] } } });
+  assert.equal((await none.call('analysis:get', 'e1')).video, null);
 });

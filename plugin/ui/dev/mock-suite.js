@@ -10,7 +10,9 @@
 // ?lib=down or ?library=unavailable (library:status not ok), ?delete=busy (library.delete fails: file in use),
 // ?reset=1 (forget the settings saved in localStorage; they survive reloads otherwise),
 // ?place=<reason> (grabber.place answers {ok: false, reason}; ?place=throw rejects),
-// ?short=<sec> (a slot placement reports shortBySec), ?analysis=queued|failed,
+// ?short=<sec> (the clip is that much shorter for a slot placement: "Clip ran out"),
+// ?tlfps=<fps> (the timeline rate, default 24; ?tlfps=60 with __mock.moveMarks(100, 204)
+// gives a 105-frame slot the 30 fps sample can't fill exactly), ?analysis=queued|failed,
 // ?media=broken (the video fails to load, so the player asks for the proxy),
 // ?filmstrip=canvas (a drawn sprite instead of dev/filmstrip.jpg).
 // ?ctx=slow answers context() with stale: true (the main-side timeout path).
@@ -128,9 +130,10 @@
   var analysisMode = q.get('analysis');
   var pendingAnalysis = new Set(); // fresh downloads: queued until __mock.emitAnalysisReady
   function analysisFor(entryId) {
-    if (analysisMode === 'queued' || pendingAnalysis.has(entryId)) return { status: 'queued', filmstripId: null, frames: null, scenes: null };
-    if (analysisMode === 'failed') return { status: 'failed', filmstripId: null, frames: null, scenes: null, error: 'ANALYSIS_FAILED: filmstrip' };
-    return { status: 'ready', filmstripId: FILMSTRIP_ID, frames: FRAMES, scenes: SCENES.slice() };
+    if (analysisMode === 'queued' || pendingAnalysis.has(entryId)) return { status: 'queued', filmstripId: null, frames: null, scenes: null, video: null };
+    if (analysisMode === 'failed') return { status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'ANALYSIS_FAILED: filmstrip' };
+    // video: the sample's own stream (12 s at 30 fps), as the analyzer reads it from ffmpeg.
+    return { status: 'ready', filmstripId: FILMSTRIP_ID, frames: FRAMES, scenes: SCENES.slice(), video: { fps: 30, frames: 360 } };
   }
   var readyListeners = [];
 
@@ -143,11 +146,30 @@
   var context = function () {
     if (ctxMode === 'off') return { connected: false, projectName: null, projectMediaLocation: null, timeline: null };
     return { connected: true, projectName: projectName, projectMediaLocation: media, stale: ctxMode === 'slow' ? true : undefined, timeline: {
-      id: 'tl-1', name: 'Timeline 1', fps: 24, startFrame: 86400,
+      id: 'tl-1', name: 'Timeline 1', fps: Number(q.get('tlfps')) || 24, startFrame: 86400,
       marks: ctxMode === 'nomarks' ? null : { in: marksIn, out: marksOut, durationFrames: marksOut - marksIn + 1 },
       plannedTrack: ctxMode === 'nomarks' ? null : { trackIndex: 2, needsNewTrack: false },
       playheadFrame: 86520, dropFrame: false, width: 1920, height: 1080 } };
   };
+
+  // The placer's slot warnings (placer.js) for the 12 s, 30 fps sample; ?short=<sec> shortens it.
+  function slotWarnings(out, r, tl) {
+    var TM = globalThis.ClipGrabberTimelineMath;
+    var clipFrames = Math.max(1, 360 - Math.round((Number(q.get('short')) || 0) * 30));
+    var range;
+    try {
+      range = TM.sourceRange({ offsetSec: r.startSec, durationTlFrames: tl.marks.durationFrames, tlFps: tl.fps, clipFps: 30, clipFrames: clipFrames });
+    } catch (err) { return; }
+    out.shortBySec = range.shortBySec;
+    out.shortByFrames = range.shortByFrames;
+    if (range.shortByFrames > 0) {
+      var sec = range.shortByFrames / tl.fps;
+      out.warnings.push(sec >= 1 ? 'Clip ran out ' + sec.toFixed(1) + 's early'
+        : 'Clip ran out ' + range.shortByFrames + (range.shortByFrames === 1 ? ' frame' : ' frames') + ' early');
+    } else if (range.placedTlFrames < tl.marks.durationFrames) {
+      out.warnings.push('Placed ' + range.placedTlFrames + ' of ' + tl.marks.durationFrames + " frames — these frame rates can't fill this slot exactly");
+    }
+  }
 
   function changedSince(expect, tl) {
     if (!tl) return null;
@@ -330,7 +352,17 @@
         var stale = r.mode !== 'pool' && r.expect ? changedSince(r.expect, context().timeline) : null;
         if (stale) return wait(400, { ok: false, reason: stale, mode: r.mode, warnings: [], entryId: r.entryId });
         var out = { ok: true, mode: r.mode, warnings: [], entryId: r.entryId };
-        if (r.mode !== 'pool') { out.trackIndex = 2; out.shortBySec = r.mode === 'slot' ? Number(q.get('short')) || 0 : 0; }
+        if (r.mode !== 'pool') {
+          out.trackIndex = 2;
+          out.shortBySec = 0;
+          out.shortByFrames = 0;
+          if (r.withAudio) out.audioTrackIndex = 2;
+          var tl = context().timeline;
+          if (r.mode === 'slot' && tl && tl.marks) slotWarnings(out, r, tl);
+        }
+        // As the placer does after an import: Resolve's FPS and Frames go on the entry.
+        var placedEntry = findEntry(r.entryId);
+        if (placedEntry) { placedEntry.fps = 30; placedEntry.frames = 360; }
         return wait(400, out);
       },
       destination: function () {

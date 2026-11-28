@@ -368,3 +368,46 @@ test('MODE_CHANGED and MARKS_CHANGED: messages, and they refresh the context', (
   for (const r of ['MODE_CHANGED', 'MARKS_CHANGED', 'TIMELINE_CHANGED']) assert.equal(P.refreshesContext({ ok: false, reason: r }), true, r);
   for (const o of [{ ok: false, reason: 'NO_MARKS' }, { ok: true }, null]) assert.equal(P.refreshesContext(o), false);
 });
+
+// ---- final fix wave: frame exactness (I2, I3)
+
+test("clipTiming: Resolve's FPS/Frames first, then the analysis, then yt-dlp fps and the container length", () => {
+  const resolve = P.clipTiming({ fps: 29.97, frames: 2997 }, { fps: 30000 / 1001, frames: 2998 }, 100.2);
+  assert.deepEqual(resolve, { fps: 29.97, frames: 2997, durationSec: 2997 / 29.97, source: 'resolve' });
+  const analysed = P.clipTiming({ fps: 30 }, { fps: 30000 / 1001, frames: 2998 }, 100.2);
+  assert.deepEqual(analysed, { fps: 30000 / 1001, frames: 2998, durationSec: 2998 / (30000 / 1001), source: 'analysis' });
+  const container = P.clipTiming({ fps: 24 }, null, 10.5);
+  assert.deepEqual(container, { fps: 24, frames: 252, durationSec: 10.5, source: 'container' });
+  // Nothing known: 30 fps and the entry's duration.
+  assert.deepEqual(P.clipTiming({ duration: 12 }, null, NaN), { fps: 30, frames: 360, durationSec: 12, source: 'container' });
+  assert.deepEqual(P.clipTiming({}, null, 0), { fps: 30, frames: 0, durationSec: 0, source: 'container' });
+});
+
+test('slotWindow: clipFrames, when given, is the clip length (not duration x fps)', () => {
+  const w = P.slotWindow({ slotTlFrames: 120, tlFps: 30, clipFps: 30, clipDurationSec: 4, clipFrames: 119 });
+  assert.equal(w.srcFrames, 119);
+  assert.equal(w.shortByFrames, 1);
+  assert.equal(w.placedTlFrames, 119);
+});
+
+test('slotNote: the clip is short, or the rates cannot fill the slot (R8), or nothing', () => {
+  const rates = P.slotWindow({ slotTlFrames: 104, tlFps: 30, clipFps: 24, clipDurationSec: 100 });
+  assert.equal(rates.placedTlFrames, 103);
+  assert.equal(P.slotNote(rates, 104, 30), "Fills 103 of 104 frames — these frame rates can't fill this slot exactly");
+  const odd = P.slotWindow({ slotTlFrames: 105, tlFps: 60, clipFps: 30, clipDurationSec: 100 });
+  assert.equal(P.slotNote(odd, 105, 60), "Fills 104 of 105 frames — these frame rates can't fill this slot exactly");
+  const exact = P.slotWindow({ slotTlFrames: 120, tlFps: 24, clipFps: 30, clipDurationSec: 100 });
+  assert.equal(P.slotNote(exact, 120, 24), '');
+  const short = P.slotWindow({ slotTlFrames: 120, tlFps: 30, clipFps: 30, clipDurationSec: 2 });
+  assert.equal(P.slotNote(short, 120, 30), 'The clip is 2.0s shorter than the slot');
+  const oneFrame = P.slotWindow({ slotTlFrames: 120, tlFps: 30, clipFps: 30, clipDurationSec: 4, clipFrames: 119 });
+  assert.equal(P.slotNote(oneFrame, 120, 30), 'The clip is 1 frame shorter than the slot');
+  assert.equal(P.slotNote(null, 120, 30), '');
+});
+
+test('placeMessages: with shortByFrames (the placer warns in frames) there is no seconds toast', () => {
+  assert.deepEqual(P.placeMessages({ ok: true, mode: 'slot', trackIndex: 2, shortBySec: 0.1, shortByFrames: 3, warnings: ['Clip ran out 3 frames early'] }, false), [
+    { kind: 'success', text: 'Placed on V2' },
+    { kind: 'warn', text: 'Clip ran out 3 frames early' },
+  ]);
+});

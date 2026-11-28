@@ -69,6 +69,10 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
       filmstripId: ready && s.filmstrip ? mediaRegistry.register(s.filmstrip) : null,
       frames: ready && Number.isFinite(s.frames) ? s.frames : null,
       scenes: ready && Array.isArray(s.scenes) ? s.scenes.slice() : null,
+      // The clip's own rate and frame count (from its video stream), for the player's
+      // window length; `frames` above is the filmstrip's frame count.
+      video: ready && s.video && s.video.fps > 0 && Number.isInteger(s.video.frames)
+        ? { fps: s.video.fps, frames: s.video.frames } : null,
     };
     if (s.error) out.error = String(s.error);
     return out;

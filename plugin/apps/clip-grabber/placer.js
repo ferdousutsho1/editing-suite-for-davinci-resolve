@@ -14,9 +14,19 @@ const TO_END_SEC = 24 * 60 * 60;
 const MARKS_WARNING = 'Could not set the In/Out marks';
 const AUDIO_WARNING = 'Could not place the audio';
 // Copied onto the entry made for a copy in another project's folder.
-const COPY_FIELDS = ['videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'codec', 'tags'];
+const COPY_FIELDS = ['videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'frames', 'codec', 'tags'];
 
 const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+// "Clip ran out 3 frames early", or in seconds from one second on. `fps` is the
+// rate the frames are counted at (the timeline's; the clip's for the Media Pool).
+function ranOutWarning(frames, fps) {
+  const sec = fps > 0 ? frames / fps : 0;
+  if (sec >= 1) return `Clip ran out ${sec.toFixed(1)}s early`;
+  return `Clip ran out ${frames} frame${frames === 1 ? '' : 's'} early`;
+}
+const underfillWarning = (placed, slot) =>
+  `Placed ${placed} of ${slot} frames — these frame rates can't fill this slot exactly`;
 
 /**
  * @param {object} deps
@@ -138,19 +148,22 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
 
     const s = settings.get() || {};
     const item = await bridge.importFile(entry.path, { binName: s.binName, comment: entry.url });
+    // Resolve's own rate and length, so the player's window is what gets placed next time.
+    const info = await rememberClipInfo(entry, item);
 
     // 4. Media Pool only: In/Out marks on the source clip. The clip is in the pool
     //    either way, so marks that can't be set are a warning, not a failure.
     if (mode === 'pool') {
       const warnings = [];
       try {
-        const { fps, frames } = await bridge.clipInfo(item);
+        const { fps, frames } = info || {};
         const range = freeRange({ startSec, endSec: endSec ?? TO_END_SEC, tlFps: fps, clipFps: fps, clipFrames: frames });
         const marks = await bridge.addToMediaPool(item, {
           inFrame: range.startFrame,
           outFrame: exclusiveToInclusiveOut(range.endFrame),
         });
         if (!marks || !marks.ok) warnings.push(MARKS_WARNING);
+        else if (endSec != null && range.shortByFrames > 0) warnings.push(ranOutWarning(range.shortByFrames, fps));
       } catch {
         warnings.push(MARKS_WARNING);
       }
@@ -168,9 +181,33 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     const r = await bridge.placeRange(item, target, optionsFor(entry, withAudio)) || {};
     if (!r.placed) return done(fail(r.reason || 'APPEND_FAILED'));
     const warnings = Array.isArray(r.warnings) ? r.warnings.slice() : [];
+    // "To the end of the clip" (no endSec) is never short: the end is where it stops.
+    const shortByFrames = mode === 'playhead' && endSec == null ? 0 : (Number.isInteger(r.shortByFrames) ? r.shortByFrames : 0);
+    if (shortByFrames > 0) {
+      warnings.unshift(ranOutWarning(shortByFrames, tl.fps));
+    } else if (mode === 'slot' && Number.isInteger(r.placedTlFrames) && r.placedTlFrames < tl.marks.durationFrames) {
+      // R8: the clip lasted, but no source length places exactly the marked frames at these rates.
+      warnings.unshift(underfillWarning(r.placedTlFrames, tl.marks.durationFrames));
+    }
     if (withAudio && r.audioPlaced === false) warnings.push(AUDIO_WARNING);
     library.touch(entry.id);
-    return done({ ok: true, mode, trackIndex: r.trackIndex, shortBySec: r.shortBySec || 0, warnings });
+    return done({ ok: true, mode, trackIndex: r.trackIndex, shortBySec: r.shortBySec || 0, shortByFrames, warnings });
+  }
+
+  // Reads the imported clip's FPS and Frames and stores them on the library entry
+  // (library.add merges by path) when they are new. Never fails the placement.
+  async function rememberClipInfo(entry, item) {
+    let info = null;
+    try {
+      info = await bridge.clipInfo(item);
+      if (info && info.fps > 0 && Number.isInteger(info.frames) && info.frames > 0
+        && (entry.fps !== info.fps || entry.frames !== info.frames)) {
+        library.add({ path: entry.path, fps: info.fps, frames: info.frames });
+      }
+    } catch (err) {
+      console.error('Editing Suite: reading the clip rate after the import failed', err);
+    }
+    return info;
   }
 
   /**
@@ -178,7 +215,9 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
    *   expect?: {timelineId: string|null, mode: 'slot'|'free', marks: {in: number, out: number}|null}}} req
    *   expect is what the player showed; slot / playhead placements fail with TIMELINE_CHANGED,
    *   MODE_CHANGED or MARKS_CHANGED when the snapshot differs from it.
-   * @returns {Promise<{ok: boolean, reason?: string, mode: string, trackIndex?: number, shortBySec?: number, warnings: string[], entryId: string}>}
+   * @returns {Promise<{ok: boolean, reason?: string, mode: string, trackIndex?: number, shortBySec?: number,
+   *   shortByFrames?: number, warnings: string[], entryId: string}>} shortByFrames: timeline frames the clip
+   *   ran out early (the warning says so); a slot the rates can't fill exactly is a warning too (R8).
    */
   async function place(req) {
     const r = req || {};

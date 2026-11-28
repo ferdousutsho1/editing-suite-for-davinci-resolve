@@ -51,6 +51,9 @@ function setup({
     findByPath: (p) => { const e = lib.find((x) => x.path.toLowerCase() === p.toLowerCase()); return e ? { ...e } : null; },
     add: (fields) => {
       calls.add.push(fields);
+      // Same path: merged into that entry, as core/library.js does.
+      const same = lib.find((x) => x.path.toLowerCase() === fields.path.toLowerCase());
+      if (same) { Object.assign(same, fields); return { ...same }; }
       const e = { ...fields, id: 'new-' + nextId++ };
       lib.unshift(e);
       return { ...e };
@@ -107,7 +110,7 @@ test('slot: offsetSec is startSec and the marks come from the context read at th
   assert.deepEqual(calls.placeRange[0][1], {
     kind: 'slot', timelineId: 'tl-1', timelineName: 'Main', marks: MARKS, offsetSec: 2.5,
   });
-  assert.deepEqual(r, { ok: true, mode: 'slot', trackIndex: 2, shortBySec: 0, warnings: [], entryId: 'e1' });
+  assert.deepEqual(r, { ok: true, mode: 'slot', trackIndex: 2, shortBySec: 0, shortByFrames: 0, warnings: [], entryId: 'e1' });
 });
 
 test('playhead: recordFrame is the playheadFrame captured at the click, not after the import', async () => {
@@ -232,7 +235,7 @@ test('a clip from another project folder is copied into the destination and beco
   assert.deepEqual(calls.unlink, [part]);
   assert.equal(files.has(part), false);
   assert.ok(files.has(COPY));
-  assert.equal(calls.add.length, 1);
+  assert.equal(calls.add.filter((f) => 'videoId' in f).length, 1, 'one new entry (the other add is the clip-info write-back)');
   const added = calls.add[0];
   assert.equal(added.path, COPY);
   assert.equal(added.project, 'Proj');
@@ -260,7 +263,7 @@ test('an existing destination file that is already in the library reuses that en
   const here = { ...ENTRY, id: 'e1', path: COPY };
   const { placer, calls } = setup({ entries: [other, here], existing: [OTHER_FILE, COPY] });
   const r = await placer.place(req({ entryId: 'e9' }));
-  assert.equal(calls.add.length, 0);
+  assert.equal(calls.add.filter((f) => 'videoId' in f).length, 0, 'no new entry');
   assert.equal(r.entryId, 'e1');
 });
 
@@ -269,7 +272,7 @@ test('a clip already in the destination folder is used in place (case-insensitiv
   const { placer, calls } = setup({ entries: [lower], existing: [FILE.toLowerCase()] });
   await placer.place(req());
   assert.equal(calls.copyFile.length, 0);
-  assert.equal(calls.add.length, 0);
+  assert.equal(calls.add.filter((f) => 'videoId' in f).length, 0, 'no new entry');
   assert.equal(calls.importFile[0][0], FILE.toLowerCase());
 });
 
@@ -322,7 +325,7 @@ test('bridge warnings, the shortfall and an audio failure are passed on', async 
   });
   const r = await placer.place(req({ withAudio: true }));
   assert.deepEqual(r, {
-    ok: true, mode: 'slot', trackIndex: 3, shortBySec: 1.5,
+    ok: true, mode: 'slot', trackIndex: 3, shortBySec: 1.5, shortByFrames: 0,
     warnings: ['Could not set clip color', 'Could not place the audio'], entryId: 'e1',
   });
 });
@@ -454,4 +457,68 @@ test('a timeline with an unreadable playhead -> PLAYHEAD_UNREADABLE', async () =
   const r = await placer.place(req({ mode: 'playhead', endSec: 4, expect: { timelineId: 'tl-1', mode: 'free', marks: null } }));
   assert.equal(r.reason, 'PLAYHEAD_UNREADABLE');
   assert.equal(calls.importFile.length, 0);
+});
+
+// ---- final fix wave: frame exactness (I2, I3)
+
+const placed = (extra) => ({ placed: true, timelineName: 'Main', trackIndex: 2, shortBySec: 0, placedTlFrames: 120, shortByFrames: 0, warnings: [], ...extra });
+const writeBacks = (calls) => calls.add.filter((f) => !('videoId' in f));
+
+test('a slot the rates cannot fill exactly is placed, with a warning (R8)', async () => {
+  const marks = { in: 100, out: 203, durationFrames: 104 };
+  const { placer } = setup({ ctxs: [makeCtx({ timeline: { fps: 30, marks } })], placeResult: placed({ placedTlFrames: 103 }) });
+  const r = await placer.place(req());
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.warnings, ["Placed 103 of 104 frames — these frame rates can't fill this slot exactly"]);
+});
+
+test('the clip running out is a frames warning, not the rate warning', async () => {
+  let s = setup({ placeResult: placed({ placedTlFrames: 117, shortByFrames: 3, shortBySec: 0.1 }) });
+  let r = await s.placer.place(req());
+  assert.deepEqual(r.warnings, ['Clip ran out 3 frames early']);
+  assert.equal(r.shortByFrames, 3);
+  s = setup({ placeResult: placed({ placedTlFrames: 119, shortByFrames: 1 }) });
+  r = await s.placer.place(req());
+  assert.deepEqual(r.warnings, ['Clip ran out 1 frame early']);
+  // A second or more reads better in seconds (24 fps timeline: 36 frames = 1.5 s).
+  s = setup({ placeResult: placed({ placedTlFrames: 84, shortByFrames: 36, shortBySec: 1.5 }) });
+  r = await s.placer.place(req());
+  assert.deepEqual(r.warnings, ['Clip ran out 1.5s early']);
+});
+
+test('playhead: the shortfall is reported only for a real Out, not for "to the end"', async () => {
+  let s = setup({ placeResult: placed({ placedTlFrames: 50, shortByFrames: 2 }) });
+  let r = await s.placer.place(req({ mode: 'playhead', startSec: 0, endSec: 4 }));
+  assert.deepEqual(r.warnings, ['Clip ran out 2 frames early']);
+  s = setup({ placeResult: placed({ placedTlFrames: 50, shortByFrames: 2000000 }) });
+  r = await s.placer.place(req({ mode: 'playhead', startSec: 0 }));
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.shortByFrames, 0);
+});
+
+test('pool: an Out past the clip end warns in frames too', async () => {
+  const { placer, calls } = setup({ clipInfo: { fps: 30, frames: 100 } });
+  const r = await placer.place(req({ mode: 'pool', startSec: 3, endSec: 100 / 30 + 2 / 30 }));
+  assert.deepEqual(calls.addToMediaPool[0][1], { inFrame: 90, outFrame: 99 });
+  assert.deepEqual(r.warnings, ['Clip ran out 2 frames early']);
+});
+
+test("after the import, Resolve's FPS and Frames are written back to the library entry", async () => {
+  const { placer, calls, lib } = setup({ clipInfo: { fps: 29.97, frames: 2997 } });
+  await placer.place(req());
+  assert.deepEqual(writeBacks(calls), [{ path: FILE, fps: 29.97, frames: 2997 }]);
+  assert.equal(lib.find((e) => e.id === 'e1').frames, 2997);
+  // Unreadable clip info writes nothing.
+  const s = setup({ clipInfo: { fps: null, frames: null } });
+  await s.placer.place(req());
+  assert.deepEqual(writeBacks(s.calls), []);
+});
+
+test('the write-back is skipped when the entry already holds those values, and a failure is not fatal', async () => {
+  const s = setup({ entries: [{ ...ENTRY, fps: 30, frames: 3000 }] });
+  await s.placer.place(req());
+  assert.deepEqual(writeBacks(s.calls), []);
+  const broken = setup({ clipInfo: null });
+  const r = await broken.placer.place(req());
+  assert.equal(r.ok, true);
 });

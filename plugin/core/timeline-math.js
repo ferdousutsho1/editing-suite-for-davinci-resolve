@@ -88,6 +88,10 @@
       srcFrames,
       placedTlFrames,
       shortBySec: Math.round(((want - srcFrames) / clipFps) * 10) / 10,
+      // Timeline frames lost because the clip ended (0 when it lasted). A placed
+      // length below durationTlFrames with shortByFrames 0 is the rates (R8):
+      // no source length places exactly that many frames.
+      shortByFrames: srcFrames < want ? placedLength(want, clipFps, tlFps) - placedTlFrames : 0,
     };
   }
 
@@ -127,14 +131,19 @@
     if (!Number.isFinite(startSec) || startSec < 0 || !Number.isFinite(endSec)) throw new Error('BAD_INPUT');
     if (!Number.isFinite(clipFrames) || clipFrames < 1) throw new Error('BAD_INPUT');
     const startFrame = Math.round(startSec * clipFps);
-    const end = Math.min(Math.round(endSec * clipFps), clipFrames);
+    const askedEnd = Math.round(endSec * clipFps);
+    const end = Math.min(askedEnd, clipFrames);
     const srcFrames = end - startFrame;
     if (srcFrames < 1) throw new Error('EMPTY_RANGE');
+    const placedTlFrames = placedLength(srcFrames, clipFps, tlFps);
     return {
       startFrame,
       endFrame: startFrame + srcFrames - (APPEND_END_INCLUSIVE ? 1 : 0),
       srcFrames,
-      placedTlFrames: placedLength(srcFrames, clipFps, tlFps),
+      placedTlFrames,
+      // Timeline frames of the asked range past the clip end (0 when it fits).
+      // Huge for an "until the end" endSec: callers only report it for a real Out.
+      shortByFrames: askedEnd > end ? placedLength(askedEnd - startFrame, clipFps, tlFps) - placedTlFrames : 0,
     };
   }
 

@@ -360,6 +360,10 @@ function createBridge(getResolve, {
       timelineName: target.timelineName,
       trackIndex: video.trackIndex,
       shortBySec: range.shortBySec || 0,
+      // The placer turns these into warnings: the clip ran out (shortByFrames), or
+      // the rates can't fill the slot exactly (placedTlFrames < the marked length, R8).
+      placedTlFrames: range.placedTlFrames,
+      shortByFrames: range.shortByFrames || 0,
     };
     let audioItem = null;
     if (withAudio) {

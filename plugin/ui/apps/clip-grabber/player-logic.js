@@ -23,10 +23,13 @@
   // timeline-math sourceRange (measured floor rule, exact NTSC rates). The
   // window length is srcFrames / clipFps; a clip shorter than the slot gives a
   // window over the whole clip and shortBySec > 0. Null when it can't be computed.
+  // `clipFrames`, when known (Resolve's Frames, or the analysed stream), is the
+  // clip length; else round(clipDurationSec x clipFps).
   function slotWindow(o) {
     var a = o || {};
     if (!validFps(a.tlFps) || !validFps(a.clipFps) || !finite(a.clipDurationSec) || a.clipDurationSec <= 0) return null;
     if (!finite(a.slotTlFrames) || a.slotTlFrames < 1) return null;
+    var frames = finite(a.clipFrames) && a.clipFrames >= 1 ? Math.floor(a.clipFrames) : Math.max(1, Math.round(a.clipDurationSec * a.clipFps));
     var r;
     try {
       r = TM.sourceRange({
@@ -34,12 +37,45 @@
         durationTlFrames: a.slotTlFrames,
         tlFps: a.tlFps,
         clipFps: a.clipFps,
-        clipFrames: Math.max(1, Math.round(a.clipDurationSec * a.clipFps)),
+        clipFrames: frames,
       });
     } catch (err) {
       return null;
     }
-    return { lengthSec: r.srcFrames / a.clipFps, shortBySec: r.shortBySec, srcFrames: r.srcFrames };
+    return {
+      lengthSec: r.srcFrames / a.clipFps, shortBySec: r.shortBySec, srcFrames: r.srcFrames,
+      placedTlFrames: r.placedTlFrames, shortByFrames: r.shortByFrames,
+    };
+  }
+
+  // The slot box's note: the clip is shorter than the slot, or (R8) these rates
+  // can't fill it exactly. '' when the window fills the slot.
+  function slotNote(w, slotTlFrames, tlFps) {
+    if (!w || !finite(slotTlFrames)) return '';
+    if (w.shortByFrames > 0) {
+      var sec = validFps(tlFps) ? w.shortByFrames / tlFps : 0;
+      return 'The clip is ' + (sec >= 1 ? sec.toFixed(1) + 's' : w.shortByFrames + (w.shortByFrames === 1 ? ' frame' : ' frames')) + ' shorter than the slot';
+    }
+    if (w.placedTlFrames < slotTlFrames) {
+      return 'Fills ' + w.placedTlFrames + ' of ' + slotTlFrames + " frames — these frame rates can't fill this slot exactly";
+    }
+    return '';
+  }
+
+  // The clip's rate and length for the player, best source first: Resolve's FPS
+  // and Frames (written to the entry after an import), the analysed video
+  // stream, then yt-dlp's fps (often 30 for a 29.97 stream) and the container length.
+  function clipTiming(entry, video, containerSec) {
+    var e = entry || {};
+    if (validFps(e.fps) && finite(e.frames) && e.frames > 0) {
+      return { fps: e.fps, frames: e.frames, durationSec: e.frames / e.fps, source: 'resolve' };
+    }
+    if (video && validFps(video.fps) && finite(video.frames) && video.frames > 0) {
+      return { fps: video.fps, frames: video.frames, durationSec: video.frames / video.fps, source: 'analysis' };
+    }
+    var fps = validFps(e.fps) ? e.fps : 30;
+    var sec = finite(containerSec) && containerSec > 0 ? containerSec : finite(e.duration) && e.duration > 0 ? e.duration : 0;
+    return { fps: fps, frames: Math.round(sec * fps), durationSec: sec, source: 'container' };
   }
 
   // The window start, kept so the whole window stays inside the clip.
@@ -284,7 +320,10 @@
       var text = finite(o.trackIndex) ? 'Placed on V' + o.trackIndex : 'Placed';
       if (withAudio && finite(o.audioTrackIndex)) text += ' + A' + o.audioTrackIndex;
       out.push({ kind: 'success', text: text });
-      if (finite(o.shortBySec) && o.shortBySec > 0) out.push({ kind: 'warn', text: 'Clip ran out ' + o.shortBySec.toFixed(1) + 's early' });
+      // A placer that reports shortByFrames puts "Clip ran out ..." in its warnings itself.
+      if (!finite(o.shortByFrames) && finite(o.shortBySec) && o.shortBySec > 0) {
+        out.push({ kind: 'warn', text: 'Clip ran out ' + o.shortBySec.toFixed(1) + 's early' });
+      }
     }
     (Array.isArray(o.warnings) ? o.warnings : []).forEach(function (w) { out.push({ kind: 'warn', text: String(w) }); });
     return out;
@@ -333,6 +372,8 @@
 
   var api = {
     slotWindow: slotWindow,
+    slotNote: slotNote,
+    clipTiming: clipTiming,
     clampWindow: clampWindow,
     snapTo: snapTo,
     snapWindow: snapWindow,

@@ -9,7 +9,7 @@ const MAX_TAG_LENGTH = 40;
 
 // Persisted fields of a LibraryEntry. `missing` is computed on read, never stored.
 const FIELDS = [
-  'videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'codec',
+  'videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'frames', 'codec',
   'path', 'project', 'tags', 'addedAt', 'lastUsedAt',
 ];
 

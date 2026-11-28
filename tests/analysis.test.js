@@ -125,7 +125,7 @@ test('analyzer: enqueueing the same entry twice runs filmstrip + scenes once', a
   assert.deepEqual(s.scenes, [1.2, 4.0, 9.75]);
   assert.equal(s.filmstrip, path.join(cacheDirFor(entry), 'filmstrip.jpg'));
   const json = JSON.parse(fs.readFileSync(path.join(cacheDirFor(entry), 'scenes.json'), 'utf8'));
-  assert.deepEqual(json, { scenes: [1.2, 4.0, 9.75], frames: 20, durationSec: 10 });
+  assert.deepEqual(json, { scenes: [1.2, 4.0, 9.75], frames: 20, durationSec: 10, video: null });
   assert.equal(calls[0].args[calls[0].args.indexOf('-i') + 1], entry.path);
 });
 
@@ -376,3 +376,82 @@ test('analyzer: a failed entry is retried by enqueue', async () => {
   assert.equal((await second).status, 'ready');
   assert.equal(analyzer.status(entry).status, 'ready');
 });
+
+// ---- final fix wave: the real stream rate and frame count (I2)
+
+const STREAM = (rate) => [
+  "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':",
+  '  Duration: 00:00:10.01, start: 0.000000, bitrate: 4500 kb/s',
+  '  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 1920x1080 [SAR 1:1 DAR 16:9], 4396 kb/s, ' + rate + ' (default)',
+  '  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s (default)',
+].join('\n');
+
+test('parseVideoStream: the fps of the first video stream, exact for NTSC rates', () => {
+  const { parseVideoStream } = analysis;
+  assert.equal(parseVideoStream(STREAM('29.97 fps, 29.97 tbr, 30k tbn')), 30000 / 1001);
+  assert.equal(parseVideoStream(STREAM('23.98 fps, 23.98 tbr, 24k tbn')), 24000 / 1001);
+  assert.equal(parseVideoStream(STREAM('59.94 fps, 59.94 tbr, 60k tbn')), 60000 / 1001);
+  assert.equal(parseVideoStream(STREAM('25 fps, 25 tbr, 12800 tbn')), 25);
+  assert.equal(parseVideoStream(STREAM('30 fps, 30 tbr, 15360 tbn')), 30);
+  // No fps field: tbr.
+  assert.equal(parseVideoStream(STREAM('24 tbr, 1k tbn')), 24);
+  // Cover art is not the video.
+  const art = '  Stream #0:0: Video: mjpeg (Baseline), yuvj420p, 600x600, 90k tbr, 90k tbn (attached pic)\n' + STREAM('50 fps, 50 tbr, 12800 tbn');
+  assert.equal(parseVideoStream(art), 50);
+  assert.equal(parseVideoStream('no streams here'), null);
+  assert.equal(parseVideoStream(''), null);
+});
+
+test('analyzer: scenes.json and the status carry the stream fps and frames, read from the filmstrip run', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const base = fakeRun(calls);
+  const run = async (cmd, args, opts) => {
+    const r = await base(cmd, args, opts);
+    return isFilmstripArgs(args) ? { ...r, stderr: STREAM('29.97 fps, 29.97 tbr, 30k tbn') } : r;
+  };
+  const analyzer = make(run);
+  const entry = makeEntry(root, { duration: 10 });
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  // Duration 10.01 s (from ffmpeg, not the rounded 10 from yt-dlp) x 30000/1001 = 300.0 -> 300.
+  assert.deepEqual(st.video, { fps: 30000 / 1001, frames: 300 });
+  assert.equal(calls.length, 2, 'no extra ffmpeg run');
+  const json = JSON.parse(fs.readFileSync(path.join(cacheDirFor(entry), 'scenes.json'), 'utf8'));
+  assert.deepEqual(json.video, { fps: 30000 / 1001, frames: 300 });
+  // A fresh analyzer reads it back from the cache.
+  assert.deepEqual(make(fakeRun([])).status(entry).video, { fps: 30000 / 1001, frames: 300 });
+});
+
+test('analyzer: with no duration, the probe run gives the rate too', async () => {
+  const root = tmpRoot();
+  const base = fakeRun([]);
+  const run = async (cmd, args, opts) => {
+    if (args.length === 3 && args[1] === '-i') return { code: 1, stdout: '', stderr: STREAM('25 fps, 25 tbr, 12800 tbn') };
+    return base(cmd, args, opts);
+  };
+  const analyzer = make(run);
+  const entry = makeEntry(root, { duration: null });
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.deepEqual(st.video, { fps: 25, frames: 250 });
+});
+
+test('analyzer: an unreadable rate leaves video null; an old cache without it reads as null', async () => {
+  const root = tmpRoot();
+  const analyzer = make(fakeRun([]));
+  const entry = makeEntry(root);
+  const ready = waitReady(analyzer, 'e1');
+  analyzer.enqueue(entry);
+  assert.equal((await ready).video, null);
+  const old = makeEntry(tmpRoot());
+  const dir = cacheDirFor(old);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'filmstrip.jpg'), 'x');
+  fs.writeFileSync(path.join(dir, 'scenes.json'), JSON.stringify({ scenes: [], frames: 20, durationSec: 10 }));
+  assert.equal(make(fakeRun([])).status(old).video, null);
+});
+
+function isFilmstripArgs(args) { return args.some((a) => /tile=/.test(a)); }

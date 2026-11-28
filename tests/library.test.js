@@ -386,3 +386,18 @@ test('add on an existing path never overwrites the project with null', () => wit
   assert.equal(lib.add(fields(1, { project: undefined })).project, 'Client Edit');
   assert.equal(lib.add(fields(1, { project: 'Other' })).project, 'Other');
 }));
+
+test("frames is stored, and a merge with only {path, fps, frames} keeps everything else (Resolve's clip info)", () => withDir((dir) => {
+  const lib = make(dir);
+  const a = lib.add(fields(1));
+  lib.setTags(a.id, ['keep']);
+  assert.equal(a.frames, null);
+  const b = lib.add({ path: a.path, fps: 23.976, frames: 1438 });
+  assert.equal(b.id, a.id);
+  assert.equal(b.fps, 23.976);
+  assert.equal(b.frames, 1438);
+  assert.equal(b.title, 'Title 1');
+  assert.equal(b.project, 'P');
+  assert.deepEqual(b.tags, ['keep']);
+  assert.equal(make(dir).get(a.id).frames, 1438, 'persisted');
+}));

@@ -85,6 +85,37 @@ function parseProbeDuration(stderr) {
   return sec > 0 ? sec : null;
 }
 
+// NTSC rates are N x 1000/1001; ffmpeg prints them rounded ("23.98 fps").
+const NTSC_BASES = [24, 30, 48, 60, 120];
+function exactFps(fps) {
+  for (const n of NTSC_BASES) {
+    if (Math.abs(fps - (n * 1000) / 1001) < 0.01) return (n * 1000) / 1001;
+  }
+  return fps;
+}
+
+// The frame rate of the first real video stream (not cover art) in `ffmpeg -i`
+// stderr: its "<N> fps", else its "<N> tbr". Null when there is none.
+function parseVideoStream(stderr) {
+  for (const line of String(stderr || '').split(/\r?\n/)) {
+    if (!/Stream #\d+:\d+.*?: Video:/.test(line) || /attached pic/.test(line)) continue;
+    const m = /,\s*(\d+(?:\.\d+)?)(k?) fps\b/.exec(line) || /,\s*(\d+(?:\.\d+)?)(k?) tbr\b/.exec(line);
+    const fps = m ? Number(m[1]) * (m[2] ? 1000 : 1) : NaN;
+    return fps > 0 && Number.isFinite(fps) ? exactFps(fps) : null;
+  }
+  return null;
+}
+
+// {fps, frames} of the clip as the player should count it, or null. The length
+// comes from ffmpeg's Duration when printed (yt-dlp's duration is whole seconds).
+function videoInfo(stderr, fallbackDurationSec) {
+  const fps = parseVideoStream(stderr);
+  if (!fps) return null;
+  const durationSec = parseProbeDuration(stderr) || Number(fallbackDurationSec);
+  const frames = Math.round(durationSec * fps);
+  return frames > 0 ? { fps, frames } : null;
+}
+
 function createAnalyzer({
   run = proc.run,
   getFfmpeg,
@@ -145,19 +176,22 @@ function createAnalyzer({
       if (!exists(filmstrip) || !exists(scenesFile)) return null;
       const j = JSON.parse(readFile(scenesFile));
       if (!j || !Array.isArray(j.scenes) || !Number.isFinite(j.frames)) return null;
-      return { status: 'ready', filmstrip, frames: j.frames, scenes: j.scenes };
+      const v = j.video;
+      const video = v && v.fps > 0 && Number.isInteger(v.frames) && v.frames > 0 ? { fps: v.fps, frames: v.frames } : null;
+      return { status: 'ready', filmstrip, frames: j.frames, scenes: j.scenes, video };
     } catch {
       return null;
     }
   }
 
   function view(s) {
-    return Object.assign({}, s, s.scenes ? { scenes: s.scenes.slice() } : {});
+    return Object.assign({}, s, s.scenes ? { scenes: s.scenes.slice() } : {}, s.video ? { video: { ...s.video } } : {});
   }
 
-  async function probeDuration(ffmpeg, entry) {
+  // `ffmpeg -i` alone: its stderr describes the file (duration, streams).
+  async function probe(ffmpeg, entry) {
     const r = await run(ffmpeg, ['-hide_banner', '-i', entry.path], onSpawn ? { onSpawn } : {});
-    return parseProbeDuration(r && r.stderr);
+    return (r && r.stderr) || '';
   }
 
   async function analyze(entry) {
@@ -166,14 +200,21 @@ function createAnalyzer({
     mkdir(dir);
 
     let durationSec = Number(entry.duration);
-    if (!(durationSec > 0)) durationSec = await probeDuration(ffmpeg, entry);
+    let probed = null;
+    if (!(durationSec > 0)) {
+      probed = await probe(ffmpeg, entry);
+      durationSec = parseProbeDuration(probed);
+    }
     if (!(durationSec > 0)) throw new Error('could not determine clip duration');
 
     const count = filmstripCount(durationSec);
     const filmstrip = path.join(dir, FILMSTRIP_FILE);
     const part = path.join(dir, FILMSTRIP_PART);
+    let video;
     try {
-      await runFfmpeg(ffmpeg, buildFilmstripArgs(entry.path, part, { durationSec, count }), 'filmstrip');
+      const r = await runFfmpeg(ffmpeg, buildFilmstripArgs(entry.path, part, { durationSec, count }), 'filmstrip');
+      // The filmstrip run prints the same input description as a probe: no extra run.
+      video = videoInfo(probed || (r && r.stderr), durationSec);
       if (!exists(part)) throw new Error('ANALYSIS_FAILED: filmstrip');
       rename(part, filmstrip);
     } catch (err) {
@@ -190,8 +231,9 @@ function createAnalyzer({
     }
 
     // scenes.json is written last: its presence marks a complete analysis.
-    writeFile(path.join(dir, SCENES_FILE), JSON.stringify({ scenes, frames: count, durationSec }));
-    return { status: 'ready', filmstrip, frames: count, scenes };
+    // `frames` is the filmstrip's frame count; `video` the clip's own rate and length.
+    writeFile(path.join(dir, SCENES_FILE), JSON.stringify({ scenes, frames: count, durationSec, video }));
+    return { status: 'ready', filmstrip, frames: count, scenes, video };
   }
 
   async function pump() {
@@ -288,5 +330,5 @@ function createAnalyzer({
 
 module.exports = {
   SENSITIVITY, filmstripCount, buildFilmstripArgs, buildSceneArgs, parseSceneTimes,
-  buildProxyArgs, cacheDirFor, parseProbeDuration, createAnalyzer,
+  buildProxyArgs, cacheDirFor, parseProbeDuration, parseVideoStream, createAnalyzer,
 };
