@@ -3,7 +3,7 @@
 const nodeFs = require('fs');
 const path = require('path');
 const { normalizeUrl } = require('./url');
-const { qualityOptions, availableQualities, QUALITIES } = require('./formats');
+const { availableQualities, QUALITIES } = require('./formats');
 const { createPlacer } = require('./placer');
 const { registerLibraryIpc } = require('./library-ipc');
 const { resolveDestination } = require('../../core/paths');
@@ -229,8 +229,6 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
         duration: info.duration == null ? null : info.duration,
       },
       qualities: availableQualities(info),
-      // TODO(v2 Task 10): the v1 quality pills read this; drop it with them.
-      options: qualityOptions(info),
       normalized,
     };
   });

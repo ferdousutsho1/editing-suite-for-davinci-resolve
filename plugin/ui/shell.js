@@ -56,6 +56,7 @@
     alert: [['path', { d: 'M12 7v6' }], ['path', { d: 'M12 17h.01' }]],
     download: [['path', { d: 'M12 4v11' }], ['path', { d: 'M7 10l5 5 5-5' }], ['path', { d: 'M5 20h14' }]],
     place: [['path', { d: 'M4 12h12' }], ['path', { d: 'M12 6l6 6-6 6' }], ['path', { d: 'M20 4v16' }]],
+    search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'M20 20l-4-4' }]],
   };
 
   function icon(name, size, strokeWidth) {

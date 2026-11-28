@@ -1,7 +1,8 @@
 'use strict';
 
 // Pure display formatting for the Clip Grabber screen: timecode, speed/ETA,
-// the timeline status line, queue chips and download progress passes.
+// the timeline status line, queue chips, download progress passes, and the
+// quality list and search helpers (sizes, views, duration filter, preselect).
 // No DOM, no Node-only APIs.
 //
 // Loads as CommonJS (node tests) or as a plain <script>, where it attaches
@@ -24,7 +25,7 @@
     return pad2(hh) + ':' + pad2(mm) + ':' + pad2(ss) + ':' + pad2(ff);
   }
 
-  // Seconds -> "9:56" or "1:02:03" (video durations, ETA, the "Start at" field).
+  // Seconds -> "9:56" or "1:02:03" (video durations, ETA); null when unknown.
   function clock(sec) {
     if (typeof sec !== 'number' || !isFinite(sec) || sec < 0) return null;
     var s = Math.round(sec);
@@ -153,14 +154,109 @@
     return t ? t.split(/\r?\n/)[0].trim() : '';
   }
 
+  // Tooltips for the quality list's tags (HDR: the approved mockup sentence).
   var HDR_TIP = 'Only an HDR version exists at this quality; colours may look washed out on an SDR timeline';
-  // Tooltip for a quality pill (null when there is nothing to say).
-  function qualityTitle(o) {
-    if (!o || !o.available) return 'Not available for this video';
-    var tips = [];
-    if (o.converts) tips.push('Needs converting from VP9 — takes longer');
-    if (o.hdr) tips.push(HDR_TIP);
-    return tips.length ? tips.join('. ') : null;
+  var CONVERTS_TIP = 'Needs converting from VP9 — takes longer';
+
+  // Rounds to at most `digits` decimals and drops trailing zeros: 1.40 -> "1.4".
+  var trimmed = function (v, digits) { return String(Number(v.toFixed(digits))); };
+  var isCount = function (n) { return typeof n === 'number' && isFinite(n) && n >= 0; };
+
+  // Bytes -> "182 MB", "1.4 GB", "~1.21 GB" (approx). Decimal units, like file
+  // sizes in Explorer's details pane are usually quoted. '' when unknown.
+  var BYTE_UNITS = [['B', 0], ['KB', 0], ['MB', 1], ['GB', 2], ['TB', 2]];
+  function formatBytes(n, approx) {
+    if (!isCount(n)) return '';
+    var i = 0;
+    var v = n;
+    while (v >= 1000 && i < BYTE_UNITS.length - 1) { v /= 1000; i++; }
+    // Below 10 a unit keeps its decimals (5.4 MB, 1.21 GB); from 10 up one fewer (12.3 GB, 182 MB).
+    var digits = v >= 10 ? Math.max(0, BYTE_UNITS[i][1] - 1) : BYTE_UNITS[i][1];
+    var text = trimmed(v, digits);
+    if (Number(text) >= 1000 && i < BYTE_UNITS.length - 1) { i++; text = trimmed(v / 1000, BYTE_UNITS[i][1]); }
+    return (approx ? '~' : '') + text + ' ' + BYTE_UNITS[i][0];
+  }
+
+  // A quality-list entry ({label, codecLabel, sizeBytes, sizeApprox} from the
+  // probe) as its columns: ['1080p60', 'H.264', '~182 MB'], unknown parts left out.
+  function qualityParts(q) {
+    if (!q) return [];
+    var label = q.label || (typeof q.height === 'number' ? q.height + 'p' : '');
+    return [label, q.codecLabel || '', formatBytes(q.sizeBytes, q.sizeApprox)].filter(Boolean);
+  }
+  // ...and as one line: '1080p60 · H.264 · ~182 MB'.
+  function qualityLine(q) {
+    return qualityParts(q).join(' · ');
+  }
+
+  // View counts the way YouTube shows them: "312K views", "1.2M views".
+  var VIEW_UNITS = [['', 1], ['K', 1e3], ['M', 1e6], ['B', 1e9]];
+  function formatViews(n) {
+    if (!isCount(n)) return '';
+    var c = Math.round(n);
+    if (c < 1000) return c + (c === 1 ? ' view' : ' views');
+    var i = 1;
+    while (i < VIEW_UNITS.length - 1 && c >= VIEW_UNITS[i + 1][1]) i++;
+    var v = c / VIEW_UNITS[i][1];
+    var text = trimmed(v, v >= 10 ? 0 : 1);
+    // 999,999 rounds to "1000K": say "1M" instead.
+    if (Number(text) >= 1000 && i < VIEW_UNITS.length - 1) { i++; text = trimmed(c / VIEW_UNITS[i][1], 1); }
+    return text + VIEW_UNITS[i][0] + ' views';
+  }
+
+  // Seconds -> "9:56" or "1:02:03"; '' when unknown.
+  function formatDuration(sec) {
+    return clock(sec) || '';
+  }
+
+  // The search duration filter: 'any' | 'short' (< 240 s) | 'medium' (240–1200 s,
+  // both inclusive) | 'long' (> 1200 s). Unknown durations only pass 'any'.
+  // DUPLICATE of filterByDuration in apps/clip-grabber/search.js (a main-process
+  // CommonJS module the sandboxed renderer cannot load); keep the boundaries in
+  // step. tests/ui-format.test.js checks both give the same answers.
+  var SHORT_MAX_SEC = 240;
+  var MEDIUM_MAX_SEC = 1200;
+  function filterByDuration(results, bucket) {
+    var list = Array.isArray(results) ? results : [];
+    if (!bucket || bucket === 'any') return list;
+    return list.filter(function (r) {
+      var d = r ? r.duration : null;
+      if (typeof d !== 'number' || !isFinite(d)) return false;
+      if (bucket === 'short') return d < SHORT_MAX_SEC;
+      if (bucket === 'medium') return d >= SHORT_MAX_SEC && d <= MEDIUM_MAX_SEC;
+      if (bucket === 'long') return d > MEDIUM_MAX_SEC;
+      return true;
+    });
+  }
+
+  // Search pages joined by videoId: a later page can repeat a video (YouTube's
+  // order shifts between fetches); the copy already shown stays where it is.
+  function mergeResults(shown, more) {
+    var out = [];
+    var seen = Object.create(null);
+    [shown, more].forEach(function (list) {
+      (Array.isArray(list) ? list : []).forEach(function (r) {
+        if (!r || typeof r.videoId !== 'string' || !r.videoId || seen[r.videoId]) return;
+        seen[r.videoId] = true;
+        out.push(r);
+      });
+    });
+    return out;
+  }
+
+  // The quality row to preselect after a probe: the stored default height when
+  // the video has it, else the nearest lower height, else (or for 'best' or
+  // nothing stored) the highest. Returns a height, or null for an empty list.
+  function preselectQuality(qualities, storedHeight) {
+    var heights = (Array.isArray(qualities) ? qualities : [])
+      .map(function (q) { return q && q.height; })
+      .filter(function (hgt) { return typeof hgt === 'number' && isFinite(hgt); })
+      .sort(function (a, b) { return b - a; });
+    if (!heights.length) return null;
+    var want = typeof storedHeight === 'string' && /^\d+$/.test(storedHeight) ? Number(storedHeight) : storedHeight;
+    if (typeof want !== 'number' || !isFinite(want)) return heights[0];
+    var lower = heights.filter(function (hgt) { return hgt <= want; });
+    return lower.length ? lower[0] : heights[0];
   }
 
   // Resolves like `promise`, or rejects with Error('TIMEOUT') after `ms`.
@@ -216,8 +312,16 @@
     withTimeout: withTimeout,
     createInFlight: createInFlight,
     droppedText: droppedText,
-    qualityTitle: qualityTitle,
     HDR_TIP: HDR_TIP,
+    CONVERTS_TIP: CONVERTS_TIP,
+    formatBytes: formatBytes,
+    qualityParts: qualityParts,
+    qualityLine: qualityLine,
+    formatViews: formatViews,
+    formatDuration: formatDuration,
+    filterByDuration: filterByDuration,
+    mergeResults: mergeResults,
+    preselectQuality: preselectQuality,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ClipGrabberFormat = api;

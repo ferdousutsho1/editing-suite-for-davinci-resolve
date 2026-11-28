@@ -4,12 +4,15 @@
 // (plugin/ui/preview.html). main.js never loads this file.
 // Query params: ?setup=1 (yt-dlp missing), ?setup=ffmpeg (yt-dlp, ffmpeg and node missing), ?ctx=nomarks|off|hang|slow,
 // ?marks=0 (same as ?ctx=nomarks; __mock.setMarks(true|false) switches it live),
-// ?hdr=1 (2160p/Best are HDR-only), ?library=unavailable (library:status not ok),
+// ?hdr=0 (2160p is not HDR-only; by default it is, as in the mockup), ?library=unavailable (library:status not ok),
 // ?place=<reason> (grabber.place answers {ok: false, reason}; ?place=throw rejects),
 // ?short=<sec> (a slot placement reports shortBySec), ?analysis=queued|failed,
 // ?media=broken (the video fails to load, so the player asks for the proxy),
 // ?filmstrip=canvas (a drawn sprite instead of dev/filmstrip.jpg).
 // ?ctx=slow answers context() with stale: true (the main-side timeout path).
+// Search: any query gives 26 results over 2 pages (page 2 repeats 2 of page 1, as
+// YouTube's shifting order does); Creative Commons only gives the 8 CC ones on one
+// page; a query containing "fail" fails, "nothing" finds nothing.
 //
 // The player plays a local sample instead of es-media:// (which a browser does not
 // have): ClipGrabber.mediaUrl is pre-seeded here, so every video id plays
@@ -114,21 +117,58 @@
       playheadFrame: 86520, dropFrame: false, width: 1920, height: 1080 } };
   };
 
-  // ---- Search: 6 canned results ---------------------------------------------
+  // ---- Search: 26 results over 2 pages ------------------------------------
+  // [id, title, channel, duration (s), views, Creative Commons]
   var SEARCH = [
-    ['dQw4w9WgXcQ', 'Drone over city at night 4K', 'Skyline Films', 212],
-    ['aqz-KE-bpKQ', 'Big Buck Bunny 60fps 4K', 'Blender', 596],
-    ['YE7VzlLtp-4', 'Ocean waves slow motion', 'Calm Footage', 95],
-    ['eRsGyueVLvQ', 'Coffee shop ambience b-roll', 'Cafe Clips', 1520],
-    ['LXb3EKWsInQ', 'Forest path walking POV', 'Nature Stock', 180],
-    ['jNQXAC9IVRw', 'Neon street rain reflections', 'Urban CC', 64],
+    ['dQw4w9WgXcQ', 'FREE Night Drone Hyperlapse: City Lights (Royalty-Free Stock Footage)', 'mynbalaofficial', 134, 1100000, true],
+    ['aqz-KE-bpKQ', 'City timelapse at dusk — 4K stock footage', 'Urban Frames', 60, 312000, true],
+    ['YE7VzlLtp-4', 'Aerial night city 4K | free b-roll', 'Free Footage Co', 221, 88000, false],
+    ['eRsGyueVLvQ', 'Downtown lights, drone flyover (CC BY)', 'SkyLens', 58, 41000, true],
+    ['LXb3EKWsInQ', 'Neon streets at night — cinematic 4K', 'Nightwalk', 726, 1900000, false],
+    ['jNQXAC9IVRw', 'Highway traffic at night from above', 'DroneDiaries', 107, 205000, false],
+    ['cgMockVid07', 'Harbour bridge at blue hour, slow pan', 'Coastline Media', 312, 15400, true],
+    ['cgMockVid08', 'Rain on a city window — 1 hour ambience', 'Calm Loops', 3600, 2400000, false],
+    ['cgMockVid09', 'Skyscraper rooftops sunset drone 4K', 'Altitude', 189, 67000, false],
+    ['cgMockVid10', 'Night market crowd walking POV', 'Street Stock', 945, 9800, true],
+    ['cgMockVid11', 'Cyberpunk city ambience, 20 minutes', 'Synth Spaces', 1260, 530000, false],
+    ['cgMockVid12', 'Bridge traffic timelapse (no copyright)', 'Open B-Roll', 45, 1, true],
+    ['cgMockVid13', 'Subway train arriving at night', 'Transit Clips', 75, 742, false],
+    ['cgMockVid14', 'Fog over the skyline, aerial', 'MistyAir', 260, 120000, false],
+    ['cgMockVid15', 'City lights bokeh background loop', 'Loop Lab', 30, 48000, true],
+    ['cgMockVid16', 'Drone flight through downtown — full flight', 'FPV Nights', 1830, 76000, false],
+    ['cgMockVid17', 'Taxi ride at night, dashcam', 'Ride Along', 1140, 3300, false],
+    ['cgMockVid18', 'Evening rush hour crosswalk overhead', 'Overhead Co', 98, 21000, false],
+    ['cgMockVid19', 'Lightning over the city — storm timelapse', 'StormChasers', 154, 880000, true],
+    ['cgMockVid20', 'Quiet streets at 4am, walking tour', 'Slow Walks', 2400, 61000, false],
+    ['cgMockVid21', 'Ferris wheel lights at night', 'Fairground Films', 66, 5100, false],
+    ['cgMockVid22', 'Parking garage drone reveal', 'RevealShots', 41, 900, false],
+    ['cgMockVid23', 'Snowfall in the city at night', 'Winter Stock', 488, 140000, false],
+    ['cgMockVid24', 'Harbor container port aerial 4K', 'Port Views', 203, 33000, false],
+    ['cgMockVid25', 'Live stream replay: city cam', 'CityCam', null, 12000, false],
+    ['cgMockVid26', 'Neon signs close-up macro', 'Macro Night', 119, 7700, false],
   ].map(function (r) {
-    return { id: r[0], url: 'https://www.youtube.com/watch?v=' + r[0], title: r[1], channel: r[2], duration: r[3],
-      thumbnail: 'https://i.ytimg.com/vi/' + r[0] + '/hqdefault.jpg' };
+    return { videoId: r[0], url: 'https://www.youtube.com/watch?v=' + r[0], title: r[1], channel: r[2], duration: r[3],
+      views: r[4], thumbnail: 'https://i.ytimg.com/vi/' + r[0] + '/hqdefault.jpg', cc: r[5] };
   });
+  var searches = [];
+  // The page as main returns it (20 per page). Page 2 starts 2 early: the order shifted.
+  function searchPage(query, cc, page) {
+    if (/nothing/i.test(query)) return { results: [], hasMore: false };
+    if (cc) return { results: page === 1 ? SEARCH.filter(function (r) { return r.cc; }) : [], hasMore: false };
+    if (page === 1) return { results: SEARCH.slice(0, 20), hasMore: true };
+    if (page === 2) return { results: SEARCH.slice(18), hasMore: false };
+    return { results: [], hasMore: false };
+  }
+  var strip = function (r) { var o = clone(r); delete o.cc; return o; };
+  var findVideo = function (url) {
+    var m = /[?&]v=([A-Za-z0-9_-]{11})/.exec(String(url)) || /youtu\.be\/([A-Za-z0-9_-]{11})/.exec(String(url));
+    var id = m ? m[1] : ID;
+    return SEARCH.find(function (r) { return r.videoId === id; }) || null;
+  };
+  var probedTitles = {};
 
   // ---- Downloads -------------------------------------------------------------
-  var hdr = q.get('hdr') === '1';
+  var hdr = q.get('hdr') !== '0';
   var probes = [];
   var places = [];
   var jobs = [];
@@ -182,11 +222,13 @@
     return s;
   }
 
+  // The probe's quality list, as in the approved Pick mockup.
   var QUALITIES = [
-    { height: 2160, label: '2160p60', fps: 60, codec: 'av01', codecLabel: 'AV1', hdr: hdr, converts: false, sizeBytes: 912e6, sizeApprox: true },
-    { height: 1440, label: '1440p60', fps: 60, codec: 'vp9', codecLabel: 'VP9 → H.265', hdr: false, converts: true, sizeBytes: 420e6, sizeApprox: true },
-    { height: 1080, label: '1080p60', fps: 60, codec: 'avc1', codecLabel: 'H.264', hdr: false, converts: false, sizeBytes: 210e6, sizeApprox: false },
+    { height: 2160, label: '2160p60', fps: 60, codec: 'av01', codecLabel: 'AV1', hdr: hdr, converts: false, sizeBytes: 1.21e9, sizeApprox: true },
+    { height: 1440, label: '1440p60', fps: 60, codec: 'vp9', codecLabel: 'VP9 → H.265', hdr: false, converts: true, sizeBytes: 640e6, sizeApprox: true },
+    { height: 1080, label: '1080p60', fps: 60, codec: 'avc1', codecLabel: 'H.264', hdr: false, converts: false, sizeBytes: 182e6, sizeApprox: false },
     { height: 720, label: '720p60', fps: 60, codec: 'avc1', codecLabel: 'H.264', hdr: false, converts: false, sizeBytes: 96e6, sizeApprox: false },
+    { height: 480, label: '480p', fps: 30, codec: 'avc1', codecLabel: 'H.264', hdr: false, converts: false, sizeBytes: 41e6, sizeApprox: false },
   ];
 
   var PROXY_ID = hexId(77);
@@ -200,28 +242,30 @@
       probe: function (url, opts) {
         probes.push({ url: url, force: !!(opts && opts.force) });
         if (/fail/.test(url)) return wait(600).then(function () { throw new Error("Error invoking remote method 'grabber:probe': Error: ERROR: [youtube] " + ID + ': Unable to extract nsig function code'); });
+        var v = findVideo(url);
+        var meta = v ? { id: v.videoId, title: v.title, channel: v.channel, thumbnail: v.thumbnail, duration: v.duration }
+          : { id: ID, title: 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', channel: 'Blender', thumbnail: THUMB, duration: 596 };
+        var normUrl = 'https://www.youtube.com/watch?v=' + meta.id;
+        probedTitles[normUrl] = meta.title;
         return wait(900, {
-          meta: { id: ID, title: 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', channel: 'Blender', thumbnail: THUMB, duration: 596 },
+          meta: meta,
           qualities: clone(QUALITIES),
-          options: [
-            { key: 'best', label: 'Best (2160p)', available: true, converts: false, hdr: hdr },
-            { key: 2160, label: '2160p', available: true, converts: false, hdr: hdr },
-            { key: 1440, label: '1440p', available: true, converts: true, hdr: false },
-            { key: 1080, label: '1080p', available: true, converts: false, hdr: false },
-            { key: 720, label: '720p', available: true, converts: false, hdr: false },
-            { key: 480, label: '480p', available: false, converts: false, hdr: false },
-          ],
-          normalized: { url: 'https://www.youtube.com/watch?v=' + ID, videoId: ID, startSec: /t=45/.test(url) ? 45 : null },
+          normalized: { url: normUrl, videoId: meta.id, startSec: /t=45/.test(url) ? 45 : null },
         });
       },
       search: function (a) {
         var query = a && typeof a.query === 'string' ? a.query.trim() : '';
+        var page = a && a.page != null ? a.page : 1;
+        searches.push({ query: query, cc: !!(a && a.cc), page: page });
         if (!query) return wait(50).then(function () { throw new Error("Error invoking remote method 'grabber:search': Error: Type something to search."); });
-        return wait(700, { results: clone(SEARCH), hasMore: false });
+        if (/fail/i.test(query)) return wait(500).then(function () { throw new Error("Error invoking remote method 'grabber:search': Error: Search took too long. Try again."); });
+        var res = searchPage(query, !!(a && a.cc), page);
+        return wait(700, { results: res.results.map(strip), hasMore: res.hasMore });
       },
       download: function (a) {
         if (!a || typeof a.height !== 'number') return Promise.reject(new Error('Invalid download request'));
-        return wait(50, addJob('Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film', downloadSteps(a.height === 1440), a.height));
+        var title = probedTitles[a.url] || 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
+        return wait(50, addJob(title, downloadSteps(a.height === 1440), a.height));
       },
       cancel: function (id) {
         jobs.forEach(function (j) { if (j.id === id && j.status !== 'done') { j.status = 'cancelled'; j.percent = null; } });
@@ -334,6 +378,7 @@
     setMarks: function (on) { ctxMode = on ? null : 'nomarks'; },
     probes: probes,
     places: places,
+    searches: searches,
     proxyCalls: function () { return proxyCalls; },
     mediaUrl: mediaUrl,
     // Fires analysis:ready as main would once an entry's analysis finishes.

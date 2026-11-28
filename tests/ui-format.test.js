@@ -242,12 +242,118 @@ test('droppedText takes the first URL of text/uri-list, skipping comments', () =
   assert.equal(F.droppedText(undefined, undefined), '');
 });
 
-test('qualityTitle explains unavailable, converts and HDR options', () => {
-  assert.equal(F.qualityTitle({ available: false }), 'Not available for this video');
-  assert.equal(F.qualityTitle({ available: true }), null);
-  assert.match(F.qualityTitle({ available: true, converts: true }), /VP9/);
-  assert.match(F.qualityTitle({ available: true, hdr: true }), /Only an HDR version exists at this quality; colours may look washed out on an SDR timeline/);
-  const both = F.qualityTitle({ available: true, converts: true, hdr: true });
-  assert.match(both, /VP9/);
-  assert.match(both, /HDR/);
+test('quality tag tooltips: HDR is the approved mockup sentence', () => {
+  assert.equal(F.HDR_TIP, 'Only an HDR version exists at this quality; colours may look washed out on an SDR timeline');
+  assert.match(F.CONVERTS_TIP, /VP9/);
+});
+
+// ---- v2 Task 10: quality list and search
+
+test('formatBytes: decimal units, ~ for estimates, empty when unknown', () => {
+  assert.equal(F.formatBytes(182_000_000, true), '~182 MB');
+  assert.equal(F.formatBytes(1_400_000_000, false), '1.4 GB');
+  assert.equal(F.formatBytes(1_210_000_000, true), '~1.21 GB');
+  assert.equal(F.formatBytes(640_000_000, true), '~640 MB');
+  assert.equal(F.formatBytes(96_000_000), '96 MB');
+  assert.equal(F.formatBytes(5_400_000), '5.4 MB');
+  assert.equal(F.formatBytes(800_000), '800 KB');
+  assert.equal(F.formatBytes(12_345_000_000), '12.3 GB');
+  assert.equal(F.formatBytes(null), '');
+  assert.equal(F.formatBytes(undefined, true), '');
+  assert.equal(F.formatBytes(NaN), '');
+  assert.equal(F.formatBytes(-1), '');
+});
+
+test('qualityLine for the Task 1 fixture 1080 entry', () => {
+  const { availableQualities } = require('../plugin/apps/clip-grabber/formats');
+  const video = (id, vcodec, width, height, tbr) => ({ format_id: id, vcodec, acodec: 'none', width, height, tbr });
+  const info = { formats: [
+    { ...video('137', 'avc1.640028', 1920, 1080, 4000), fps: 60, filesize: 150_000_000 },
+    video('399', 'av01.0.08M.08', 1920, 1080, 5000),
+    { format_id: '140', vcodec: 'none', acodec: 'mp4a.40.2', abr: 129, tbr: 129, filesize: 30_000_000 },
+  ] };
+  const q = availableQualities(info).find((x) => x.height === 1080);
+  assert.equal(F.qualityLine(q), '1080p60 · H.264 · 180 MB');
+});
+
+test('qualityLine: estimates get ~, unknown sizes and codecs are left out', () => {
+  assert.equal(F.qualityLine({ label: '1080p60', codecLabel: 'H.264', sizeBytes: 182e6, sizeApprox: true }), '1080p60 · H.264 · ~182 MB');
+  assert.equal(F.qualityLine({ label: '1440p60', codecLabel: 'VP9 → H.265', sizeBytes: null }), '1440p60 · VP9 → H.265');
+  assert.equal(F.qualityLine({ label: '480p' }), '480p');
+  assert.equal(F.qualityLine({ height: 720 }), '720p');
+  assert.deepEqual(F.qualityParts({ label: '720p60', codecLabel: 'H.264', sizeBytes: 96e6 }), ['720p60', 'H.264', '96 MB']);
+  assert.equal(F.qualityLine(null), '');
+});
+
+test('formatViews', () => {
+  assert.equal(F.formatViews(1_234_567), '1.2M views');
+  assert.equal(F.formatViews(312_000), '312K views');
+  assert.equal(F.formatViews(88_400), '88K views');
+  assert.equal(F.formatViews(1_500), '1.5K views');
+  assert.equal(F.formatViews(1_000_000), '1M views');
+  assert.equal(F.formatViews(19_400_000), '19M views');
+  assert.equal(F.formatViews(2_100_000_000), '2.1B views');
+  assert.equal(F.formatViews(999), '999 views');
+  assert.equal(F.formatViews(1), '1 view');
+  assert.equal(F.formatViews(0), '0 views');
+  assert.equal(F.formatViews(999_999), '1M views');
+  assert.equal(F.formatViews(null), '');
+  assert.equal(F.formatViews(-3), '');
+});
+
+test('formatDuration', () => {
+  assert.equal(F.formatDuration(3723), '1:02:03');
+  assert.equal(F.formatDuration(596), '9:56');
+  assert.equal(F.formatDuration(58), '0:58');
+  assert.equal(F.formatDuration(null), '');
+  assert.equal(F.formatDuration(-1), '');
+});
+
+test('filterByDuration: the four buckets with the main-side boundaries', () => {
+  const r = [null, 0, 239, 240, 1200, 1201, 5000].map((duration, i) => ({ videoId: 'v' + i, duration }));
+  const ids = (list) => list.map((x) => x.duration);
+  assert.deepEqual(ids(F.filterByDuration(r, 'any')), [null, 0, 239, 240, 1200, 1201, 5000]);
+  assert.deepEqual(ids(F.filterByDuration(r)), ids(r));
+  assert.deepEqual(ids(F.filterByDuration(r, 'short')), [0, 239]);
+  assert.deepEqual(ids(F.filterByDuration(r, 'medium')), [240, 1200]);
+  assert.deepEqual(ids(F.filterByDuration(r, 'long')), [1201, 5000]);
+  assert.deepEqual(F.filterByDuration(null, 'short'), []);
+});
+
+test('filterByDuration matches the main-process search.js filter', () => {
+  const S = require('../plugin/apps/clip-grabber/search');
+  const r = [null, 0, 120, 239, 240, 600, 1200, 1201, 7200].map((duration, i) => ({ videoId: 'v' + i, duration }));
+  for (const b of ['any', 'short', 'medium', 'long']) assert.deepEqual(F.filterByDuration(r, b), S.filterByDuration(r, b), b);
+});
+
+test('mergeResults appends new videos and drops ones already shown', () => {
+  const a = [{ videoId: 'a', title: 'A' }, { videoId: 'b', title: 'B' }];
+  const b = [{ videoId: 'b', title: 'B again' }, { videoId: 'c', title: 'C' }, { videoId: 'c', title: 'C2' }, { title: 'no id' }];
+  const m = F.mergeResults(a, b);
+  assert.deepEqual(m.map((x) => x.videoId), ['a', 'b', 'c']);
+  assert.equal(m[1].title, 'B'); // the first one shown stays
+  assert.equal(a.length, 2); // inputs are not changed
+  assert.deepEqual(F.mergeResults(null, a).map((x) => x.videoId), ['a', 'b']);
+});
+
+const QS = [2160, 1440, 1080, 720, 480].map((height) => ({ height, label: height + 'p' }));
+
+test('preselectQuality: the stored height when available', () => {
+  assert.equal(F.preselectQuality(QS, 1080), 1080);
+  assert.equal(F.preselectQuality(QS, '720'), 720);
+});
+
+test('preselectQuality: else the nearest lower height', () => {
+  const list = QS.filter((q) => q.height !== 1080 && q.height !== 720);
+  assert.equal(F.preselectQuality(list, 1080), 480);
+  assert.equal(F.preselectQuality(QS.filter((q) => q.height !== 1440), 1440), 1080);
+});
+
+test('preselectQuality: else (or for best / nothing stored) the highest', () => {
+  assert.equal(F.preselectQuality([{ height: 1080 }, { height: 720 }], 480), 1080);
+  assert.equal(F.preselectQuality(QS, 'best'), 2160);
+  assert.equal(F.preselectQuality(QS, null), 2160);
+  assert.equal(F.preselectQuality([{ height: 720 }, { height: 1440 }], 'best'), 1440); // order does not matter
+  assert.equal(F.preselectQuality([], 1080), null);
+  assert.equal(F.preselectQuality(null, 1080), null);
 });

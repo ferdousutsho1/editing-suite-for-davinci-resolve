@@ -161,13 +161,13 @@ function setup({
   };
 }
 
-test('grabber:probe returns meta, qualities, options and normalized, not the full info', async () => {
+test('grabber:probe returns meta, qualities and normalized, not the full info', async () => {
   const { call } = setup();
   const r = await call('grabber:probe', 'youtu.be/dQw4w9WgXcQ?t=30');
   assert.deepEqual(r.meta, { id: 'dQw4w9WgXcQ', title: 'Big Buck Bunny', channel: 'Blender', thumbnail: 'https://i/t.jpg', duration: 596 });
   assert.equal(r.normalized.url, URL1);
   assert.equal(r.normalized.startSec, 30);
-  assert.equal(r.options.length, 6); // v1 quality pills, until Task 10
+  assert.equal('options' in r, false); // the v1 quality pills are gone
   assert.deepEqual(r.qualities.map((q) => q.height), [1080]);
   assert.equal(r.qualities[0].fps, 30);
   assert.equal('formats' in r, false);
@@ -833,6 +833,9 @@ test('index.html and preview.html load the same app scripts, in the same order',
   before('apps/clip-grabber/player-logic.js', 'apps/clip-grabber/player-scrubber.js');
   before('apps/clip-grabber/player-scrubber.js', 'apps/clip-grabber/player-view.js');
   before('apps/clip-grabber/player-view.js', 'apps/clip-grabber/view.js');
+  before('apps/clip-grabber/format.js', 'apps/clip-grabber/link-view.js');
+  before('apps/clip-grabber/link-view.js', 'apps/clip-grabber/view.js');
+  before('apps/clip-grabber/search-view.js', 'apps/clip-grabber/view.js');
 });
 
 test('analysis:get on an entry whose file is missing reports FILE_MISSING and queues nothing', async () => {
