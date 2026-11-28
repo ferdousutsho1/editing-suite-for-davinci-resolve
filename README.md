@@ -34,32 +34,40 @@ Because the plugin folder is a junction, edits to files in `plugin/` show up the
    - **Paste a link.** Paste into the link field, drag a link (from a browser tab or the address bar) onto the window, or click the "Paste link from clipboard" chip that appears when you copy a video link and focus the window. Press Enter to read the link again instead of using the cached details. Only that one video is fetched; `&list=` is ignored. Any site yt-dlp supports is accepted, but YouTube is the one that is tested.
 2. **Pick a quality.** The list shows only the qualities the video really has, one per height, each with fps, codec, an approximate size (`~` when it is an estimate) and **HDR** or **converts** tags where they apply. For example `1080p60 · H.264 · ~182 MB`. The default is your Default quality from Settings (else the nearest lower one, else the highest).
 3. **Download.** Downloads run one at a time with percent, speed, ETA and a cancel button on each job. Cancelling deletes the partial files. Closing the window with downloads active asks whether to cancel them; the queue is not saved between sessions.
-4. **Player.** When the download you just started finishes, the player replaces the video card, unless you have started typing or moved to another video or clip, in which case a toast offers **Open**. Finished jobs in the queue, tiles in **Recent** (the newest library clips) and Library clips also open in the player. Play, pause, scrub and frame-step; the filmstrip and scene ticks appear along the scrubber when the background analysis finishes (the player works before that). If a file will not play, the player builds a 540p H.264 preview proxy.
+4. **Player.** When the download you just started finishes, the player replaces the video card, unless you have started typing or moved to another video or clip, in which case a toast offers **Open**. Finished jobs in the queue, tiles in **Recent** (the newest library clips) and Library clips also open in the player. Play, pause, scrub, frame-step (**◀ 1f** / **1f ▶**) and shuttle (**J ◀◀** / **K ■** / **L ▶▶**), with buttons under the scrubber or the keys; the filmstrip and scene ticks appear along the scrubber when the background analysis finishes (the player works before that). If a file will not play, the player builds a 540p H.264 preview proxy.
 5. **Choose the part.**
-   - **Slot mode** (the active timeline has both In and Out). A window locked to the slot's length sits on the scrubber. Drag it to choose which part of the source fills the slot; playback loops the window. The slot's timecodes, duration and target track update live if you move the marks. If the clip is shorter than the slot, the window covers the whole clip and a warning shows the shortfall.
-   - **Free mode** (no marks, or no timeline open). Set In and Out with the handles or the **I** and **O** keys.
+   - **Slot mode** (the active timeline has both In and Out). A window locked to the slot's length sits on the scrubber. Drag it to choose which part of the source fills the slot; playback loops the window. The slot's timecodes, duration and target track update live if you move the marks. If the clip is shorter than the slot, the window covers the whole clip and a note shows the shortfall. If the two frame rates can't fill the slot exactly (for example a 24 fps clip in a 104-frame slot on a 30 fps timeline places 103 frames), the slot box says so before you place.
+   - The window is counted the way Resolve will place it: with Resolve's own frame rate and frame count for the clip once it has been imported, before that with the real rate and length of the video stream (read by the background analysis), and only as a last resort with the rate YouTube reports, which is often rounded (30 for a 29.97 stream).
+   - Switching from free to slot mode (marks set in Resolve) starts the window at the current playhead.
+   - **Free mode** (no marks, or no timeline open). Set In and Out with the handles, the **Set In** / **Set Out** buttons or the **I** and **O** keys.
    - Window and handles snap to scene cuts within 8 px. Hold **Alt** while dragging to move freely.
 6. **Video or Video + Audio.** The toggle next to the place buttons is remembered, and is the same value as Default import in Settings. There is no audio-only option.
 7. **Place.**
-   - **Place in slot** (slot mode): puts the chosen part into the timeline In/Out slot, from the In point, filling it exactly (never past Out).
+   - **Place in slot** (slot mode): puts the chosen part into the timeline In/Out slot, from the In point, never past Out. It fills the slot exactly whenever the frame rates allow it; when they don't (Resolve places `floor(source frames x timeline fps / clip fps)` frames, so some lengths can't be reached), it places the nearest shorter length and warns: "Placed 103 of 104 frames — these frame rates can't fill this slot exactly".
    - **Place at playhead** (free mode): starts at the timeline playhead; the length is your In to Out range.
    - **Add to Media Pool (with In/Out)**: imports the clip into the Media Pool bin (default `YouTube B-Roll`, created if needed) and sets In/Out on the pool clip, ready to drag. It works with no timeline open.
    - Video goes on the lowest video track above V1 that is empty over the range, or on a new track if none is free; audio likewise from A2. Several placements on the same marks stack on V2, V3, V4 and never overwrite each other.
-   - If the clip is shorter than the range, what is available is placed and you get a warning.
+   - If the clip is shorter than the range, what is available is placed and you get a warning in frames ("Clip ran out 3 frames early"), or in seconds from one second on.
    - With no project open all three buttons are disabled with the reason; with no timeline open, only Add to Media Pool works.
 8. **Placement options** (Settings), applied to the placed clip. A failure in any of them is a warning and never undoes the placement.
    - **Scaling:** Fill (default), Fit or Off. Applied only when the clip's shape differs from the timeline's, so vertical or 4:3 clips cover the frame.
    - **Clip colour:** default Orange. With Video + Audio the audio clip gets it too.
    - **Credit marker:** default Blue, at the clip's first frame on the video item, named with the video title, with the channel and link in its note.
 9. **Snapshot at click.** The project, timeline, marks or playhead, and your chosen window or range are read at the moment you click Place and used as they were. If the project or timeline changes between the click and the placement, nothing is placed and a message says so. Placement always targets the project and timeline open at that moment.
-10. **Other projects' clips.** A library clip that lives in another project's folder is copied into the current project's folder before import (never over an existing file). The copy is its own library entry.
-11. **Moved or deleted files.** A missing file shows as **Missing**, with **Download again**.
+   - The player sends what it showed with every Place, and the placement is refused when Resolve has moved on since its last check, for example when you set In/Out in Resolve and click straight back to Place:
+     - **MODE_CHANGED**: marks were set or cleared, so the player is in the wrong mode. "The timeline marks changed — the player has switched mode. Check it and place again."
+     - **MARKS_CHANGED**: In or Out moved. "The timeline In/Out changed — check the window and place again."
+     - **TIMELINE_CHANGED**: another timeline is open.
+   - In each case the player re-reads Resolve at once and shows the new state. While the player is open it checks Resolve every 1.5 s while the window has focus, and every 3 s while it is visible but not focused (you are working in Resolve).
+   - **PLAYHEAD_UNREADABLE**: a timeline is open but its playhead position can't be read; click in the timeline and try again.
+10. **Other projects' clips.** A library clip that lives in another project's folder is copied into the current project's folder before import (through a `.part` file, never over an existing file). The copy is its own library entry, and Recent shows it straight away.
+11. **Moved or deleted files.** A missing file shows as **Missing**, with **Download again**. When that download finishes into the same path it is the same library entry again; into another folder or at another height, the new entry takes the missing one's tags and the missing entry is removed.
 
 The **Save to** row shows the current destination, with **Change** (per-project folder), **Reset**, and a button to reveal the folder in Explorer.
 
 ## Keyboard shortcuts
 
-Keys are ignored while a text field has focus, except Esc (and Enter, which only submits that field). Every action is also a button. Press **?** in the player for the same list.
+Keys are ignored while a text field has focus, except Esc (Enter there only submits that field and never places). Every action is also a button: frame step and shuttle are under the scrubber in both modes. Press **?** in the player for the same list.
 
 | Key | Action |
 |---|---|
@@ -71,7 +79,7 @@ Keys are ignored while a text field has focus, except Esc (and Enter, which only
 | Enter | Primary place action (Place in slot, or Place at playhead). Ignored in text fields; on a focused button it presses that button |
 | Esc | Close the player |
 | Ctrl+F or / | Focus search |
-| Ctrl+V | Outside a text field, paste a link (needs "Watch the clipboard" on) |
+| Ctrl+V | Outside a text field, paste a link into the link field (works whatever the "Watch the clipboard" setting; that setting only controls the paste chip) |
 | Alt (while dragging) | Drag the window or handles without snapping |
 | ? | Show the shortcut list |
 
@@ -79,9 +87,9 @@ Keys are ignored while a text field has focus, except Esc (and Enter, which only
 
 The **Library** app on the rail lists every clip downloaded in any project, newest first, with no size cap. Version 1's history is imported into it once, on first run.
 
-- Search by title or channel; filter by project, quality and tag.
+- Search by title or channel; filter by project, quality, length (Any length, Under 4 min, 4-20 min, Over 20 min: the same buckets as Search; clips with an unknown duration show only under Any length) and tag.
 - Open a clip's drawer to edit its tags, **Open in player** (to place it), **Reveal file**, **Download again** (missing files) or **Delete**.
-- Delete removes the file and its analysis folder, after a confirmation that warns other Resolve projects using the file will show it offline.
+- Delete removes the file and its analysis folder, after a confirmation that warns other Resolve projects using the file will show it offline. Any analysis still running for that clip is stopped first, so ffmpeg does not hold the file open.
 - The project filter means "downloaded or copied into".
 - If `library.json` cannot be read, the app runs on an empty in-memory library and says so, so the real file is never overwritten.
 
@@ -98,7 +106,7 @@ Open them with the gear on the rail (also reachable from the Library). Stored in
 - Credit marker: on/off and one of 16 marker colours (default on, Blue).
 - Scene detection: on/off and sensitivity Low / Medium / High (thresholds 0.45 / 0.35 / 0.25; default on, Medium).
 - Default tags added to every new download.
-- Watch the clipboard (default on).
+- Watch the clipboard (default on): shows the "Paste link from clipboard" chip when you focus the window with a video link copied. Ctrl+V works either way.
 - Update yt-dlp.
 
 Per-project folders are kept in the same file. The library is in `library.json` beside it.
@@ -119,10 +127,11 @@ The analysis cache for each clip is `<destination>\.editingsuite-cache\<videoId>
 
 ## Analysis
 
-After a download, the clip is analysed in the background: one clip at a time, at below-normal priority, so it never blocks downloads or Resolve.
+After a download, the clip is analysed in the background: one clip at a time, at below-normal priority, with two decoder threads. Downloads and Resolve keep running alongside it, though a long clip's analysis still uses some CPU while it runs. A preview proxy you are waiting for goes ahead of queued analysis. Closing the plugin stops any running ffmpeg.
 
 - **Filmstrip:** one sprite row of 20 to 120 frames (one per 2 seconds of video), 160 px wide each.
-- **Scene cuts:** ffmpeg shot detection at the sensitivity from Settings; cuts closer than 0.5 s to the previous one are ignored. Off when scene detection is off (the filmstrip is still built).
+- **Scene cuts:** ffmpeg shot detection at the sensitivity from Settings, on a 320 px wide copy of the picture (cheaper, same cuts); cuts closer than 0.5 s to the previous one are ignored. Off when scene detection is off (the filmstrip is still built).
+- **Frame rate and length:** the video stream's real frame rate (exact for 23.976 / 29.97 / 59.94) and its frame count, stored in `scenes.json` for the player.
 - **Proxy:** a 540p H.264 preview, built only when a file will not play.
 
 ## Quality and codecs
@@ -136,7 +145,6 @@ After a download, the clip is analysed in the background: one clip at a time, at
 
 ## Known limitations
 
-- Ctrl+V outside a text field needs "Watch the clipboard" turned on in Settings.
 - When the player opened by itself after a download, the shortcuts become active once you click the player.
 - Library delete removes the file from disk, so other Resolve projects that use it will show the clip offline.
 - Analysis runs one clip at a time, in the background; a clip opened right after download may show its filmstrip and cuts a little later.
@@ -152,23 +160,30 @@ After a download, the clip is analysed in the background: one clip at a time, at
 - **A clip will not play in the player:** the player falls back to the 540p proxy; this needs ffmpeg.
 - **DevTools:** set the environment variable `EDITING_SUITE_DEV=1` before starting Resolve to open DevTools with the plugin window.
 
-## Verified so far (v2)
+## Verified so far
 
-Checked in real DaVinci Resolve Studio during this build:
+From version 1, still true:
+
+- The plugin loads in Resolve Studio 21.1 and connects (Workspace > Workflow Integrations > Editing Suite).
+- A real download of Big Buck Bunny at 720p produced an H.264 + AAC MP4 (`scripts/smoke-download.js`).
+- Timeline marks are relative to the timeline start and both ends are inclusive (Out - In + 1 frames); `recordFrame = start + In` lands exactly at the In point; the AppendToTimeline end frame is exclusive.
+- On a timeline starting at 01:00:00:00, a 5 s In/Out at 24 fps filled with 120 frames.
+
+Checked in real DaVinci Resolve Studio during the v2 build:
 
 - Fill and Fit scaling both apply (Resolve's `SCALE_FILL` is 3 and `SCALE_FIT` is 2).
 - The clip colour and the credit marker apply to placed items.
 - Media Pool In/Out marks round-trip.
 - Playhead placement is exact on a 29.97 drop-frame timeline.
-- Resolve places `floor(source frames x timeline fps / clip fps)` timeline frames, measured over 474 placements. A 120-frame slot on a 29.97 timeline filled exactly with a 30 fps clip.
+- Resolve places `floor(source frames x timeline fps / clip fps)` timeline frames, measured over 474 placements (timelines 29.97 / 23.976 / 24). A 120-frame slot on a 29.97 timeline filled exactly with a 30 fps clip. The rule is extrapolated to 25, 59.94 and 60 fps timelines; see the checklist.
 - Live YouTube search returned 20 results in about 2 seconds, both plain and with Creative Commons only.
-- The analysis found a hard cut at 4.0 s on a test clip and built the 20-frame filmstrip.
+- The analysis found a hard cut at 4.0 s on a test clip and built the 20-frame filmstrip. Re-checked after the cheaper scene pass (320 px, two threads): an 8 s 29.97 fps clip with a cut at 4 s gives a cut at 4.004 s (frame 120), a rate of exactly 30000/1001 and 240 frames.
 
 ## To verify in Resolve (v2)
 
 Manual checklist for the v2 flow, not yet run. Tick each item once it has been checked.
 
-- [ ] Marks set: the player shows a slot window of the exact length. Drag it, then **Place in slot** fills In to Out exactly, from the chosen part.
+- [ ] Marks set: the player shows a slot window of the exact length. Drag it, then **Place in slot** fills In to Out exactly (when the frame rates allow it; see below), from the chosen part.
 - [ ] **Video + Audio** places the audio on A2 or above.
 - [ ] No marks: set a free In/Out, then **Place at playhead** lands at the playhead.
 - [ ] **Add to Media Pool**: the pool clip has In/Out set.
@@ -180,6 +195,14 @@ Manual checklist for the v2 flow, not yet run. Tick each item once it has been c
 - [ ] Every keyboard shortcut works.
 - [ ] A 23.976 clip on a 24 fps timeline fills exactly.
 - [ ] Playhead placement on a 29.97 drop-frame timeline.
+- [ ] A 24 fps clip on a 30 fps timeline: a 120-frame slot fills exactly; a 104-frame slot places 103 frames with the "can't fill this slot exactly" warning, and the slot box shows the same hint before placing.
+- [ ] A 30 fps clip on a 60 fps timeline: an even slot fills exactly; an odd one (say 105 frames) places 104 with the warning.
+- [ ] A slot window dragged to the very end of a clip: Place fills the slot (or warns "Clip ran out N frames early" if the clip really is too short), and nothing lands past Out.
+- [ ] A 25 fps timeline: a slot fills exactly with a 25 fps clip, and with a 30 fps clip as the floor rule predicts.
+- [ ] A 59.94 fps timeline: a slot fills exactly with a 59.94 fps clip and with a 29.97 fps clip (even slot).
+- [ ] Set In/Out in Resolve, click straight back to the plugin and press Place before it refreshes: MODE_CHANGED (marks newly set or cleared) or MARKS_CHANGED (marks moved) is shown, nothing is placed, and the player switches to the new state at once. Placing again then works.
+- [ ] Scene ticks line up with the picture: scrub to a tick and the cut is on that frame (or the next one).
+- [ ] After a first placement, a 29.97 clip's window matches Resolve exactly (the player uses Resolve's frame count from then on).
 
 ### v1 checklist (superseded where v2 changed behaviour)
 
@@ -209,7 +232,7 @@ Runs Node's built-in test runner over `tests/`. It covers the pure logic (URL an
 Layout of `plugin/`:
 
 - `manifest.xml`, `main.js`, `preload.js`: the plugin entry. `main.js` loads `WorkflowIntegration.node`, creates the window and wires the IPC; `preload.js` exposes a narrow API to the sandboxed renderer.
-- `core/`: shared main-process code. `resolve-bridge.js` (all Resolve calls), `settings.js`, `library.js`, `media-protocol.js`, `tools.js` (locate and install yt-dlp, ffmpeg, encoder detection), `proc.js`, `paths.js`, `timeline-math.js` (also loaded by the renderer as a script), `ipc-guard.js`.
+- `core/`: shared main-process code. `resolve-bridge.js` (all Resolve calls), `settings.js`, `library.js`, `media-protocol.js`, `tools.js` (locate and install yt-dlp, ffmpeg, encoder detection), `proc.js`, `paths.js`, `safe-copy.js` (the `.part`, no-overwrite file copy), `timeline-math.js` (also loaded by the renderer as a script), `ipc-guard.js`.
 - `apps/clip-grabber/`: main-side logic for the app: `ipc.js`, `library-ipc.js`, `service.js`, `queue.js`, `placer.js`, `search.js`, `analysis.js`, `ytdlp.js`, `formats.js`, `cache.js`, `url.js`.
 - `ui/`: the renderer. `index.html`, `shell.js` and `shell.css` (the rail, settings sheet, confirm dialog and toasts), `tokens.css` (design tokens), `apps/clip-grabber/` and `apps/library/` (the apps' screens), `preview.html` and `dev/mock-suite.js` (browser preview).
 
@@ -233,13 +256,15 @@ That is a 12 s, 1280x720, 30 fps clip with a cut at 6 s. Query flags (combine wi
 
 | Flag | Effect |
 |---|---|
-| `?marks=0` | No In/Out on the timeline (free mode); same as `?ctx=nomarks`. `__mock.setMarks(true\|false)` switches it live |
+| `?marks=0` | No In/Out on the timeline (free mode); same as `?ctx=nomarks`. `__mock.setMarks(true\|false)` switches it live and `__mock.moveMarks(in, out)` moves them; a Place before the next poll gets MODE_CHANGED / MARKS_CHANGED |
 | `?ctx=nomarks\|off\|hang\|slow` | Timeline without marks, Resolve disconnected, no answer, or a stale answer |
 | `?setup=1` | yt-dlp missing (setup card); `?setup=ffmpeg` also hides ffmpeg and Node |
 | `?lib=down` | Library unavailable (also `?library=unavailable`) |
 | `?delete=busy` | Library delete fails as if the file were in use |
 | `?place=<reason>` | Place answers `{ok: false, reason}`; `?place=throw` rejects |
-| `?short=<sec>` | A slot placement reports it ran out that many seconds early |
+| `?short=<sec>` | The clip is that much shorter for a slot placement ("Clip ran out ...") |
+| `?tlfps=<fps>` | Timeline frame rate (default 24). `?tlfps=60` with `__mock.moveMarks(100, 204)` gives a 105-frame slot the 30 fps sample can't fill exactly |
+| `?copy=1` | A placement reports `copied: true` (Recent reloads) |
 | `?analysis=queued\|failed` | Analysis stays queued or fails |
 | `?media=broken` | The video fails to load, so the player asks for the proxy |
 | `?filmstrip=canvas` | A drawn filmstrip instead of `dev/filmstrip.jpg` |
