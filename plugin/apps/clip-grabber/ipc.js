@@ -55,8 +55,6 @@ const SETTINGS_VALIDATORS = {
   globalRoot: (v) => (typeof v === 'string' && v.trim() && path.isAbsolute(v) ? v : undefined),
   binName: (v) => (typeof v === 'string' && v.trim() && v.length <= 60 && !BIN_NAME_ILLEGAL.test(v) ? v : undefined),
   importAudio: bool,
-  // v1 name; stored as importAudio (see settings:update). TODO(v2 Task 11): drop once the renderer sends importAudio.
-  bringAudio: bool,
   watchClipboard: bool,
   scaling: (v) => (SCALING.includes(v) ? v : undefined),
   clipColor: toggleWithColor(CLIP_COLORS),
@@ -291,25 +289,14 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   }
   ipcMain.handle('grabber:destination', () => currentDestination());
 
-  // TODO(v2 Task 11): renderer reads library directly. Until then the Recent strip
-  // and the audio toggle keep reading the v1 field names, mapped back here (both
-  // settings:get and settings:update return this shape; the store keeps the result).
+  // The stored settings, minus the v1 history (the library replaced it; Recent
+  // reads library:list).
   function settingsForRenderer(s) {
-    const history = library.list({ limit: 50 }).map((e) => ({
-      videoId: e.videoId, url: e.url, title: e.title, channel: e.channel, thumbnail: e.thumbnail,
-      height: e.height, path: e.path, project: e.project, at: e.addedAt,
-    }));
-    return { ...s, history, bringAudio: s.importAudio };
+    const { history, ...rest } = s || {};
+    return rest;
   }
   ipcMain.handle('settings:get', () => settingsForRenderer(settings.get()));
-  ipcMain.handle('settings:update', (_e, patch) => {
-    const clean = validateSettingsPatch(patch);
-    if ('bringAudio' in clean) {
-      clean.importAudio = clean.bringAudio;
-      delete clean.bringAudio;
-    }
-    return settingsForRenderer(settings.update(clean));
-  });
+  ipcMain.handle('settings:update', (_e, patch) => settingsForRenderer(settings.update(validateSettingsPatch(patch))));
   ipcMain.handle('settings:pickFolder', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { properties: ['openDirectory'] });
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0];

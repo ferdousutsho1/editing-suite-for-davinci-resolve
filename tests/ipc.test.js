@@ -242,27 +242,28 @@ test('settings:update only passes whitelisted keys', async () => {
   assert.deepEqual(updates, [{ quality: 720 }]);
 });
 
-test('settings:get and settings:update return the v1 shape: recent history from the library, bringAudio from importAudio', async () => {
-  const entries = [
-    { videoId: 'v2', url: 'u2', title: 'T2', channel: 'C', thumbnail: 'th', height: 720, path: 'D:/b.mp4', project: 'P', addedAt: '2026-02-01T00:00:00.000Z', tags: ['x'], missing: false },
-    { videoId: 'v1', url: 'u1', title: 'T1', channel: 'C', thumbnail: 'th', height: 1080, path: 'D:/a.mp4', project: null, addedAt: '2026-01-01T00:00:00.000Z', tags: [], missing: false },
-  ];
-  const { call } = setup({ entries, state: { importAudio: true } });
+test('settings:get and settings:update return the settings as stored: no history, no bringAudio', async () => {
+  const entries = [{ videoId: 'v1', url: 'u1', title: 'T1', height: 1080, path: 'D:/a.mp4', addedAt: 'a' }];
+  const { call, listCalls } = setup({ entries, state: { importAudio: true, history: [{ path: 'D:/old.mp4' }] } });
   const got = await call('settings:get');
-  assert.deepEqual(got.history, [
-    { videoId: 'v2', url: 'u2', title: 'T2', channel: 'C', thumbnail: 'th', height: 720, path: 'D:/b.mp4', project: 'P', at: '2026-02-01T00:00:00.000Z' },
-    { videoId: 'v1', url: 'u1', title: 'T1', channel: 'C', thumbnail: 'th', height: 1080, path: 'D:/a.mp4', project: null, at: '2026-01-01T00:00:00.000Z' },
-  ]);
-  assert.equal(got.bringAudio, true);
   assert.equal(got.importAudio, true);
+  assert.equal('history' in got, false);
+  assert.equal('bringAudio' in got, false);
   const upd = await call('settings:update', { quality: 720 });
-  assert.equal(upd.history.length, 2);
+  assert.equal('history' in upd, false);
+  assert.equal('bringAudio' in upd, false);
+  assert.equal(listCalls.length, 0, 'settings no longer read the library');
 });
 
-test('settings:get caps the Recent history at 50', async () => {
-  const entries = Array.from({ length: 60 }, (_, i) => ({ videoId: 'v' + i, height: 720, path: 'D:/' + i + '.mp4', addedAt: 'a' }));
-  const { call } = setup({ entries });
-  assert.equal((await call('settings:get')).history.length, 50);
+test('library:list clamps limit to 0..1000 and drops a non-numeric one', async () => {
+  const { call, listCalls } = setup({ entries: [] });
+  await call('library:list', { limit: 4 });
+  await call('library:list', { limit: 1e9 });
+  await call('library:list', { limit: -3 });
+  await call('library:list', { limit: 2.7 });
+  await call('library:list', { limit: '5' });
+  await call('library:list', { limit: Infinity });
+  assert.deepEqual(listCalls, [{ limit: 4 }, { limit: 1000 }, { limit: 0 }, { limit: 2 }, {}, {}]);
 });
 
 test('settings:pickFolder returns the chosen folder or null when cancelled', async () => {
@@ -329,7 +330,7 @@ test('settings:update validates values and ignores non-updatable keys', async ()
   const root = win('D:', 'Downloads');
   await call('settings:update', {
     quality: '1080', globalRoot: root, binName: 'My Bin', bringAudio: true, watchClipboard: false,
-    projectFolders: { x: 'y' }, history: [], importAudio: false,
+    projectFolders: { x: 'y' }, history: [], importAudio: true,
   });
   assert.deepEqual(updates, [{ quality: 1080, globalRoot: root, binName: 'My Bin', importAudio: true, watchClipboard: false }]);
   await call('settings:update', { quality: 'best' });
@@ -342,7 +343,6 @@ test('settings:update rejects bad values with Invalid setting: <key>', async () 
     quality: 999,
     globalRoot: 'relative/path',
     binName: 'a/b',
-    bringAudio: 'yes',
     watchClipboard: 1,
   };
   for (const [key, value] of Object.entries(bad)) {

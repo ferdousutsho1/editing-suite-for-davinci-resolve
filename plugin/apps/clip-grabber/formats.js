@@ -107,21 +107,6 @@ function chooseAudio(info) {
   return pool.reduce(betterAudio);
 }
 
-function qualityOptions(info) {
-  const cands = videoCandidates(info);
-  return QUALITIES.map((key) => {
-    const { height, chosen } = resolve(cands, key);
-    const label = key === 'best' ? (chosen ? `Best (${height}p)` : 'Best') : `${key}p`;
-    return {
-      key,
-      label,
-      available: !!chosen,
-      converts: !!chosen && chosen.family.codec === 'vp9',
-      hdr: !!chosen && !isSdr(chosen.f),
-    };
-  });
-}
-
 const CODEC_LABELS = { avc1: 'H.264', av01: 'AV1', vp9: 'VP9 → H.265' };
 
 // Known byte size of a stream: exact `filesize`, else `filesize_approx`, else null.
@@ -194,4 +179,4 @@ function pickFormats(info, quality) {
   };
 }
 
-module.exports = { QUALITIES, qualityOptions, pickFormats, availableQualities };
+module.exports = { QUALITIES, pickFormats, availableQualities };

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { QUALITIES, qualityOptions, pickFormats, availableQualities } = require('../plugin/apps/clip-grabber/formats');
+const { QUALITIES, pickFormats, availableQualities } = require('../plugin/apps/clip-grabber/formats');
 
 const video = (id, vcodec, width, height, tbr) => ({ format_id: id, vcodec, acodec: 'none', width, height, tbr });
 const audio = (id, acodec, abr) => ({ format_id: id, vcodec: 'none', acodec, width: null, height: null, abr, tbr: abr });
@@ -25,17 +25,11 @@ test('QUALITIES lists the options in order', () => {
   assert.deepEqual(QUALITIES, ['best', 2160, 1440, 1080, 720, 480]);
 });
 
-test('qualityOptions availability and converts', () => {
-  const opts = qualityOptions(info);
-  assert.deepEqual(opts.map((o) => o.key), QUALITIES);
-  const by = (k) => opts.find((o) => o.key === k);
-  assert.equal(by(2160).available, true);
+test('availableQualities availability and converts', () => {
+  const by = (k) => availableQualities(info).find((q) => q.height === k);
   assert.equal(by(2160).converts, false);
-  assert.equal(by(1440).available, true);
   assert.equal(by(1440).converts, true);
-  assert.equal(by(480).available, false);
-  assert.equal(by('best').label, 'Best (2160p)');
-  assert.equal(by(1080).label, '1080p');
+  assert.equal(by(480), undefined);
 });
 
 test('pickFormats 1080 prefers H.264 even when AV1 has higher tbr', () => assert.deepEqual(pickFormats(info, 1080), {
@@ -64,7 +58,7 @@ test('pickFormats throws for unavailable quality', () => assert.throws(() => pic
 
 test('vertical video uses short side', () => {
   const v = { formats: [{ format_id: 'v', vcodec: 'avc1.64', width: 1080, height: 1920 }, audio('140', 'mp4a.40.2', 129)] };
-  assert.equal(qualityOptions(v).find((o) => o.key === 1080).available, true);
+  assert.equal(availableQualities(v).some((q) => q.height === 1080), true);
   assert.equal(pickFormats(v, 1080).formatSpec, 'v+140');
 });
 
@@ -88,7 +82,7 @@ test('null dimensions and storyboards are ignored', () => {
     { format_id: 'x', vcodec: 'avc1', acodec: 'none', width: null, height: null },
     { format_id: 'sb', ext: 'mhtml', vcodec: 'avc1', acodec: 'none', width: 160, height: 90 },
   ] };
-  assert.equal(qualityOptions(n).some((o) => o.available), false);
+  assert.deepEqual(availableQualities(n), []);
 });
 
 const one = (w, h) => ({ formats: [video('v', 'avc1.640028', w, h, 3000), audio('140', 'mp4a.40.2', 129)] });
@@ -96,7 +90,7 @@ const one = (w, h) => ({ formats: [video('v', 'avc1.640028', w, h, 3000), audio(
 test('letterboxed and non-16:9 content keeps its nominal tier', () => {
   for (const [w, h, q] of [[1920, 804, 1080], [1920, 1038, 1080], [1440, 1080, 1080], [1280, 536, 720]]) {
     const i = one(w, h);
-    assert.equal(qualityOptions(i).find((o) => o.key === q).available, true, `${w}x${h}`);
+    assert.equal(availableQualities(i).some((x) => x.height === q), true, `${w}x${h}`);
     const p = pickFormats(i, q);
     assert.equal(p.height, q, `${w}x${h}`);
     assert.equal(p.formatSpec, 'v+140');
@@ -107,10 +101,8 @@ test('vertical 1080x1920 still lands in 1080', () => assert.equal(pickFormats(on
 
 test('only a non-standard height: standards unavailable, best falls back to it', () => {
   const i = one(640, 360);
-  const opts = qualityOptions(i);
-  assert.deepEqual(opts.filter((o) => o.key !== 'best').map((o) => o.available), [false, false, false, false, false]);
-  assert.equal(opts.find((o) => o.key === 'best').label, 'Best (360p)');
-  assert.equal(opts.find((o) => o.key === 'best').available, true);
+  assert.deepEqual(availableQualities(i), []);
+  for (const q of [2160, 1440, 1080, 720, 480]) assert.throws(() => pickFormats(i, q), /QUALITY_UNAVAILABLE/);
   assert.equal(pickFormats(i, 'best').height, 360);
 });
 
@@ -141,7 +133,7 @@ test('numeric-string quality is coerced', () => assert.equal(pickFormats(info, '
 
 test('DCI 4K (4096x2160) counts as 2160', () => {
   const i = one(4096, 2160);
-  assert.equal(qualityOptions(i).find((o) => o.key === 2160).available, true);
+  assert.equal(availableQualities(i).some((q) => q.height === 2160), true);
   assert.equal(pickFormats(i, 2160).height, 2160);
 });
 
@@ -158,7 +150,7 @@ test('HDR: SDR AV1 is chosen over a higher-bitrate HDR AV1 at 2160', () => {
   const p = pickFormats(i, 2160);
   assert.equal(p.formatSpec, '401+140');
   assert.equal(p.hdr, false);
-  const o = qualityOptions(i).find((x) => x.key === 2160);
+  const o = availableQualities(i).find((x) => x.height === 2160);
   assert.equal(o.hdr, false);
 });
 
@@ -192,10 +184,9 @@ test('HDR: an HDR-only bucket is still offered, flagged hdr: true', () => {
   const p = pickFormats(i, 2160);
   assert.equal(p.formatSpec, '701+140', 'bitrate breaks ties within HDR');
   assert.equal(p.hdr, true);
-  const opts = qualityOptions(i);
-  assert.equal(opts.find((x) => x.key === 2160).hdr, true);
-  assert.equal(opts.find((x) => x.key === 'best').hdr, true);
-  assert.equal(opts.find((x) => x.key === 1080).hdr, false);
+  const opts = availableQualities(i);
+  assert.equal(opts.find((x) => x.height === 2160).hdr, true);
+  assert.equal(opts.find((x) => x.height === 1080).hdr, false);
   assert.equal(pickFormats(i, 1080).hdr, false);
 });
 
