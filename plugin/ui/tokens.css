@@ -47,6 +47,36 @@
   --tag-bg: #33281b;        /* "converts" tag */
   --tag-text: #f0b56f;
 
+  /* v2 screens (approved 2026-11-28): quality tags, player, shortcuts */
+  --tag-converts-bg: var(--tag-bg);   /* #33281b */
+  --tag-converts-text: var(--tag-text); /* #f0b56f */
+  --tag-hdr-bg: #1d2635;
+  --tag-hdr-text: #9cc2f5;
+  --video-bg: #0a0b0c;              /* behind the <video> */
+  --video-badge: rgba(0, 0, 0, 0.7);  /* time label on the video */
+  --video-play: rgba(0, 0, 0, 0.55);  /* round play button */
+  --strip-bg: #0f1012;              /* scrubber / filmstrip track */
+  --strip-dim: rgba(10, 11, 12, 0.55);/* dims the filmstrip outside the window */
+  --slot-window: #f0a24a;           /* slot window frame */
+  --slot-fill: rgba(240, 162, 74, 0.10);
+  --slot-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  --cut-tick: rgba(231, 231, 234, 0.55);
+  --playhead: #ffffff;
+  --handle: #f0a24a;                /* free-mode In/Out handles */
+  --handle-w: 6px;
+  --range-fill: rgba(240, 162, 74, 0.16); /* between the handles */
+  --seg-bg: #141518;                /* segmented control track */
+  --seg-line: #2e3035;
+  --seg-off-text: #a1a3aa;
+  --seg-on-bg: #2a2118;
+  --seg-on-text: #f6c48a;
+  --seg-on-ring: #f0a24a;
+  --kbd-bg: #141518;
+  --kbd-line: #3a3d44;
+  --kbd-line-faint: #34363c;        /* inline "?" hint */
+  --kbd-text: #e7e7ea;
+  --scrim-dialog: rgba(5, 5, 6, 0.72);
+
   /* Status */
   --ok: #5cc98b;
   --ok-bg: #172219;
@@ -112,6 +142,7 @@
   /* Elevation */
   --shadow-toast: 0 10px 30px rgba(0, 0, 0, 0.45);
   --shadow-sheet: -20px 0 40px rgba(0, 0, 0, 0.4);
+  --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.55);
 
   /* Motion: small transitions on progress and toasts only */
   --dur-fast: 120ms;
