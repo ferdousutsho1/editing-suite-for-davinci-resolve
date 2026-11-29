@@ -68,11 +68,21 @@ function withCredit(licence, { title, creator, sourceName, line } = {}) {
   return { ...licence, creditLine: line || creditLine({ title, creator, sourceName, licence }) };
 }
 
+// Links the user may open outside the app: https only. A link that is not https (http:,
+// javascript:, a relative path) becomes null; one that is absent stays ''.
+function httpsLink(url) {
+  if (url == null || url === '') return '';
+  return typeof url === 'string' && url.startsWith('https://') ? url : null;
+}
+
 function result(fields) {
-  return {
+  const out = {
     creator: '', creatorUrl: '', sourceUrl: '', thumbnail: '', preview: null, waveform: null,
     duration: null, width: null, height: null, ...fields,
   };
+  out.creatorUrl = httpsLink(out.creatorUrl);
+  out.sourceUrl = httpsLink(out.sourceUrl);
+  return out;
 }
 
 // Some APIs give a field as a string and others as a list of strings: the first one.

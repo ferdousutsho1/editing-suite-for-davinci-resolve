@@ -604,3 +604,35 @@ test('titles and creators are capped at 200 characters', async () => {
   assert.equal(r.items[0].title.length, 200);
   assert.equal(r.items[0].creator.length, 200);
 });
+
+test('a creator or source link that is not https comes out null, in every adapter', async () => {
+  const bad = ['http://example.com/page', 'javascript:alert(1)', '//example.com/x', '/relative'];
+  const secrets = fakeSecrets({ freesound: { clientSecret: 'k' }, jamendo: { clientId: 'k' }, pexels: { apiKey: 'k' } });
+  const run = (adapter, category, data) => adapter.search({
+    query: 'q', category, page: 1, filters: {}, secrets, http: fakeHttp(data),
+  });
+  for (const url of bad) {
+    const fs1 = fixture('freesound-search.json');
+    fs1.results[0].url = url;
+    assert.equal((await run(freesound, 'sfx', fs1)).items[0].sourceUrl, null, url);
+
+    const cc = fixture('ccmixter-query.json');
+    cc[0].artist_page_url = url;
+    cc[0].file_page_url = url;
+    const c = (await run(ccmixter, 'music', cc)).items[0];
+    assert.equal(c.creatorUrl, null, url);
+    assert.equal(c.sourceUrl, null, url);
+
+    const jam = fixture('jamendo-tracks.json');
+    jam.results[0].shareurl = url;
+    assert.equal((await run(jamendo, 'music', jam)).items[0].sourceUrl, null, url);
+  }
+  // The Task 8 adapters share the same builder.
+  const pexels = require('../plugin/apps/open-shelf/sources/pexels');
+  const px = fixture('pexels-videos.json');
+  px.videos[0].url = 'http://www.pexels.com/video/x-1/';
+  px.videos[0].user.url = 'javascript:alert(1)';
+  const v = (await run(pexels, 'video', px)).items[0];
+  assert.equal(v.sourceUrl, null);
+  assert.equal(v.creatorUrl, null);
+});
