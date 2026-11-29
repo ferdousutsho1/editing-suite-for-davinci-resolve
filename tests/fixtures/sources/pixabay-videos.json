@@ -1,0 +1,51 @@
+{
+  "total": 12,
+  "totalHits": 12,
+  "hits": [
+    {
+      "id": 125,
+      "pageURL": "https://pixabay.com/videos/rose-flower-red-flower-125/",
+      "type": "film",
+      "tags": "rose, flower, red flower",
+      "duration": 12,
+      "picture_id": "529927645",
+      "videos": {
+        "large": {
+          "url": "https://cdn.pixabay.com/video/2015/08/08/125-136138476_large.mp4",
+          "width": 1920,
+          "height": 1080,
+          "size": 6615235,
+          "thumbnail": "https://cdn.pixabay.com/video/2015/08/08/125-136138476_large.jpg"
+        },
+        "medium": {
+          "url": "https://cdn.pixabay.com/video/2015/08/08/125-136138476_medium.mp4",
+          "width": 1280,
+          "height": 720,
+          "size": 3000000,
+          "thumbnail": "https://cdn.pixabay.com/video/2015/08/08/125-136138476_medium.jpg"
+        },
+        "small": {
+          "url": "https://cdn.pixabay.com/video/2015/08/08/125-136138476_small.mp4",
+          "width": 640,
+          "height": 360,
+          "size": 1000000,
+          "thumbnail": "https://cdn.pixabay.com/video/2015/08/08/125-136138476_small.jpg"
+        },
+        "tiny": {
+          "url": "",
+          "width": 0,
+          "height": 0,
+          "size": 0,
+          "thumbnail": ""
+        }
+      },
+      "views": 4462,
+      "downloads": 1464,
+      "likes": 18,
+      "comments": 4,
+      "user_id": 1664300,
+      "user": "Coverr-Free-Footage",
+      "userImageURL": "https://cdn.pixabay.com/user/2015/10/16/09-28-45-303_250x250.png"
+    }
+  ]
+}

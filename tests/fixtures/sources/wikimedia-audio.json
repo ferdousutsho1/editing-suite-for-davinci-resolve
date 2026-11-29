@@ -1,0 +1,43 @@
+{
+  "batchcomplete": "",
+  "query": {
+    "pages": {
+      "42": {
+        "pageid": 42,
+        "ns": 6,
+        "title": "File:Domestic_cats_eating.ogg",
+        "index": 1,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 2252524,
+            "width": 0,
+            "height": 0,
+            "duration": 99.13469387755102,
+            "thumburl": "https://commons.wikimedia.org/w/resources/assets/file-type-icons/fileicon-ogg.png",
+            "thumbwidth": 480,
+            "thumbheight": 480,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/d/da/Domestic_cats_eating.ogg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Domestic_cats_eating.ogg",
+            "mime": "application/ogg",
+            "mediatype": "AUDIO",
+            "extmetadata": {
+              "Artist": {
+                "value": "Marcus Kuerten",
+                "source": "commons-desc-page"
+              },
+              "LicenseShortName": {
+                "value": "Public domain",
+                "source": "commons-desc-page"
+              },
+              "License": {
+                "value": "pd",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

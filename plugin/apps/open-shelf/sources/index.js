@@ -1,5 +1,9 @@
 'use strict';
 
-// The registry: every adapter, in the order their results are interleaved. Task 8
-// onwards adds them here.
-module.exports = [];
+// The registry: every adapter, in the order their results are interleaved.
+module.exports = [
+  require('./pexels'),
+  require('./pixabay'),
+  require('./openverse'),
+  require('./wikimedia'),
+];

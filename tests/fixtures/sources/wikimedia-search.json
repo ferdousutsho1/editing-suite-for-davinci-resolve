@@ -1,0 +1,82 @@
+{
+  "batchcomplete": "",
+  "continue": {
+    "gsroffset": 30,
+    "continue": "gsroffset||"
+  },
+  "query": {
+    "pages": {
+      "111": {
+        "pageid": 111,
+        "ns": 6,
+        "title": "File:Second_cat.jpg",
+        "index": 2,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 100,
+            "width": 800,
+            "height": 600,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2b/Second_cat.jpg/480px-Second_cat.jpg",
+            "thumbwidth": 480,
+            "thumbheight": 360,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/2/2b/Second_cat.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Second_cat.jpg",
+            "mime": "image/jpeg",
+            "mediatype": "BITMAP",
+            "extmetadata": {
+              "Artist": {
+                "value": "Nobody",
+                "source": "commons-desc-page"
+              },
+              "LicenseShortName": {
+                "value": "GFDL",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      },
+      "6010336": {
+        "pageid": 6010336,
+        "ns": 6,
+        "title": "File:A_cat_on_the_sofa.jpg",
+        "index": 1,
+        "imagerepository": "local",
+        "imageinfo": [
+          {
+            "size": 2252524,
+            "width": 4000,
+            "height": 3000,
+            "thumburl": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/da/A_cat_on_the_sofa.jpg/480px-A_cat_on_the_sofa.jpg",
+            "thumbwidth": 480,
+            "thumbheight": 360,
+            "url": "https://upload.wikimedia.org/wikipedia/commons/d/da/A_cat_on_the_sofa.jpg",
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:A_cat_on_the_sofa.jpg",
+            "descriptionshorturl": "https://commons.wikimedia.org/wiki/Special:Redirect/page/6010336",
+            "mime": "image/jpeg",
+            "mediatype": "BITMAP",
+            "extmetadata": {
+              "Artist": {
+                "value": "<a href=\"//commons.wikimedia.org/wiki/User:Jane\" title=\"User:Jane\">Jane <b>Q.</b> Doe</a> &amp; friends",
+                "source": "commons-desc-page"
+              },
+              "LicenseShortName": {
+                "value": "CC BY-SA 4.0",
+                "source": "commons-desc-page"
+              },
+              "License": {
+                "value": "cc-by-sa-4.0",
+                "source": "commons-desc-page"
+              },
+              "LicenseUrl": {
+                "value": "https://creativecommons.org/licenses/by-sa/4.0",
+                "source": "commons-desc-page"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

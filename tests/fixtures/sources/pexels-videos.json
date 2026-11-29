@@ -1,0 +1,83 @@
+{
+  "page": 1,
+  "per_page": 30,
+  "total_results": 57,
+  "url": "https://www.pexels.com/search/videos/cats/",
+  "next_page": "https://api.pexels.com/videos/search/?page=2&per_page=30&query=cats",
+  "videos": [
+    {
+      "id": 3045163,
+      "width": 3840,
+      "height": 2160,
+      "url": "https://www.pexels.com/video/two-cats-playing-on-a-couch-3045163/",
+      "image": "https://images.pexels.com/videos/3045163/free-video-3045163.jpg?auto=compress&cs=tinysrgb&fit=crop&h=630&w=1200",
+      "duration": 15,
+      "user": {
+        "id": 680589,
+        "name": "Ivan Samkov",
+        "url": "https://www.pexels.com/@ivan-samkov"
+      },
+      "video_files": [
+        {
+          "id": 9100001,
+          "quality": "sd",
+          "file_type": "video/mp4",
+          "width": 640,
+          "height": 360,
+          "fps": 25,
+          "link": "https://videos.pexels.com/video-files/3045163/3045163-sd_640_360_25fps.mp4"
+        },
+        {
+          "id": 9100002,
+          "quality": "uhd",
+          "file_type": "video/mp4",
+          "width": 3840,
+          "height": 2160,
+          "fps": 25,
+          "link": "https://videos.pexels.com/video-files/3045163/3045163-uhd_3840_2160_25fps.mp4"
+        },
+        {
+          "id": 9100003,
+          "quality": "hd",
+          "file_type": "video/mp4",
+          "width": 1920,
+          "height": 1080,
+          "fps": 29.97,
+          "link": "https://videos.pexels.com/video-files/3045163/3045163-hd_1920_1080_30fps.mp4"
+        }
+      ],
+      "video_pictures": [
+        {
+          "id": 1,
+          "nr": 0,
+          "picture": "https://images.pexels.com/videos/3045163/pictures/preview-0.jpg"
+        }
+      ]
+    },
+    {
+      "id": 857251,
+      "width": 1080,
+      "height": 1920,
+      "url": "https://www.pexels.com/video/a-cat-857251/",
+      "image": "https://images.pexels.com/videos/857251/free-video-857251.jpg",
+      "duration": 8,
+      "user": {
+        "id": 1,
+        "name": "Someone",
+        "url": "https://www.pexels.com/@someone"
+      },
+      "video_files": [
+        {
+          "id": 9200001,
+          "quality": "hd",
+          "file_type": "video/mp4",
+          "width": 1080,
+          "height": 1920,
+          "fps": 25,
+          "link": "https://videos.pexels.com/video-files/857251/857251-hd_1080_1920_25fps.mp4"
+        }
+      ],
+      "video_pictures": []
+    }
+  ]
+}

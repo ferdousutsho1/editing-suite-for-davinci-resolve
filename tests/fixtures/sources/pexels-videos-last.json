@@ -1,0 +1,33 @@
+{
+  "page": 2,
+  "per_page": 30,
+  "total_results": 31,
+  "url": "https://www.pexels.com/search/videos/cats/",
+  "prev_page": "https://api.pexels.com/videos/search/?page=1&per_page=30&query=cats",
+  "videos": [
+    {
+      "id": 5,
+      "width": 1920,
+      "height": 1080,
+      "url": "https://www.pexels.com/video/last-5/",
+      "image": "https://images.pexels.com/videos/5/free-video-5.jpg",
+      "duration": 3,
+      "user": {
+        "id": 2,
+        "name": "Last",
+        "url": "https://www.pexels.com/@last"
+      },
+      "video_files": [
+        {
+          "id": 55,
+          "quality": "hd",
+          "file_type": "video/mp4",
+          "width": 1920,
+          "height": 1080,
+          "fps": 24,
+          "link": "https://videos.pexels.com/video-files/5/5-hd.mp4"
+        }
+      ]
+    }
+  ]
+}

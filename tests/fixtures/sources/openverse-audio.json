@@ -1,0 +1,46 @@
+{
+  "result_count": 1,
+  "page_count": 1,
+  "page_size": 20,
+  "page": 1,
+  "results": [
+    {
+      "id": "6b072076-066b-45b6-9695-367a6260c96d",
+      "title": "Rain, Moderate, C.wav",
+      "indexed_on": "2024-05-21T15:00:07.873258Z",
+      "foreign_landing_url": "https://freesound.org/people/InspectorJ/sounds/401275",
+      "url": "https://cdn.freesound.org/previews/401/401275_5121236-hq.mp3",
+      "creator": "InspectorJ",
+      "creator_url": "https://freesound.org/people/InspectorJ",
+      "license": "by",
+      "license_version": "4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "provider": "freesound",
+      "source": "freesound",
+      "category": null,
+      "genres": null,
+      "filesize": 1379890,
+      "filetype": "mp3",
+      "tags": [
+        {
+          "name": "Rain",
+          "accuracy": null
+        }
+      ],
+      "alt_files": [],
+      "attribution": "\"Rain, Moderate, C.wav\" by InspectorJ is licensed under CC BY 4.0.",
+      "fields_matched": [
+        "title"
+      ],
+      "mature": false,
+      "audio_set": null,
+      "duration": 57000,
+      "bit_rate": 128000,
+      "sample_rate": 44100,
+      "thumbnail": "https://api.openverse.org/v1/audio/6b072076-066b-45b6-9695-367a6260c96d/thumb/",
+      "detail_url": "https://api.openverse.org/v1/audio/6b072076-066b-45b6-9695-367a6260c96d/",
+      "related_url": "",
+      "waveform": "https://api.openverse.org/v1/audio/6b072076-066b-45b6-9695-367a6260c96d/waveform/"
+    }
+  ]
+}
