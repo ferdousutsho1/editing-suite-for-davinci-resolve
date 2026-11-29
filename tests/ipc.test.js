@@ -37,7 +37,6 @@ function setup({
   const settingsState = {
     globalRoot: 'D:/Downloads',
     projectFolders: {},
-    binName: 'YouTube B-Roll',
     importAudio: false,
     watchClipboard: true,
     ...state,
@@ -196,7 +195,7 @@ test('grabber:download queues a download-only job with the destination and proje
   assert.deepEqual(Object.keys(job).sort(), [
     'channel', 'destDir', 'duration', 'info', 'projectName', 'quality', 'thumbnail', 'title', 'url', 'videoId',
   ]);
-  assert.equal(job.destDir, path.join('E:/Media', 'My Proj', 'YouTube B-Roll'));
+  assert.equal(job.destDir, path.join('E:/Media', 'My Proj', 'Clip Grabber'));
   assert.equal(job.projectName, 'My Proj');
   assert.equal(job.url, URL1);
   assert.equal(job.videoId, 'dQw4w9WgXcQ');
@@ -210,10 +209,10 @@ test('grabber:download queues a download-only job with the destination and proje
 test('grabber:download: per-project override wins; no project falls back to the global root', async () => {
   const over = setup({ state: { projectFolders: { 'My Proj': 'F:/Override' } } });
   await over.call('grabber:download', { url: URL1, height: 1080 });
-  assert.equal(over.added[0].destDir, 'F:/Override');
+  assert.equal(over.added[0].destDir, path.join('F:/Override', 'Clip Grabber'));
   const none = setup({ ctx: { connected: true, projectName: null, projectMediaLocation: null, timeline: null } });
   await none.call('grabber:download', { url: URL1, height: 1080 });
-  assert.equal(none.added[0].destDir, path.join('D:/Downloads', 'No Project'));
+  assert.equal(none.added[0].destDir, path.join('D:/Downloads', 'No Project', 'Clip Grabber'));
   assert.equal(none.added[0].projectName, null);
 });
 
@@ -293,7 +292,7 @@ test('grabber:download reads the destination and project before a slow probe, no
   });
   await call('grabber:download', { url: URL1, height: 1080 });
   assert.equal(added[0].projectName, 'A');
-  assert.equal(added[0].destDir, path.join('D:/Downloads', 'A'));
+  assert.equal(added[0].destDir, path.join('D:/Downloads', 'A', 'Clip Grabber'));
 });
 
 const BS = String.fromCharCode(92); // avoids escape confusion in Windows path literals
@@ -331,10 +330,10 @@ test('settings:update validates values and ignores non-updatable keys', async ()
   const { call, updates } = setup();
   const root = win('D:', 'Downloads');
   await call('settings:update', {
-    quality: '1080', globalRoot: root, binName: 'My Bin', bringAudio: true, watchClipboard: false,
+    quality: '1080', globalRoot: root, binName: 'My Bin', defaultTags: ['x'], bringAudio: true, watchClipboard: false,
     projectFolders: { x: 'y' }, history: [], importAudio: true,
   });
-  assert.deepEqual(updates, [{ quality: 1080, globalRoot: root, binName: 'My Bin', importAudio: true, watchClipboard: false }]);
+  assert.deepEqual(updates, [{ quality: 1080, globalRoot: root, importAudio: true, watchClipboard: false }]);
   await call('settings:update', { quality: 'best' });
   assert.deepEqual(updates[1], { quality: 'best' });
 });
@@ -344,16 +343,16 @@ test('settings:update rejects bad values with Invalid setting: <key>', async () 
   const bad = {
     quality: 999,
     globalRoot: 'relative/path',
-    binName: 'a/b',
     watchClipboard: 1,
   };
   for (const [key, value] of Object.entries(bad)) {
     await assert.rejects(call('settings:update', { [key]: value }), { message: `Invalid setting: ${key}` }, key);
   }
   await assert.rejects(call('settings:update', { globalRoot: '' }), { message: 'Invalid setting: globalRoot' });
-  await assert.rejects(call('settings:update', { binName: '' }), { message: 'Invalid setting: binName' });
-  await assert.rejects(call('settings:update', { binName: 'x'.repeat(61) }), { message: 'Invalid setting: binName' });
-  await assert.rejects(call('settings:update', { binName: 'a?b' }), { message: 'Invalid setting: binName' });
+  // retired: ignored, not rejected
+  await call('settings:update', { binName: 'a?b', defaultTags: 'nope' });
+  assert.deepEqual(updates, [{}]);
+  updates.length = 0;
   assert.equal(updates.length, 0);
 });
 
@@ -373,16 +372,16 @@ test('clipboard:read returns {url, startSec} only when watchClipboard is on', as
 test('setProjectFolder sets the current project folder and returns the resolved destination', async () => {
   const { call, folderSets, added } = setup();
   const folder = win('F:', 'Shots');
-  assert.equal(await call('settings:setProjectFolder', folder), folder);
+  assert.equal(await call('settings:setProjectFolder', folder), path.join(folder, 'Clip Grabber'));
   assert.deepEqual(folderSets, [['My Proj', folder]]);
   await call('grabber:download', { url: URL1, height: 1080 });
-  assert.equal(added[0].destDir, folder); // download uses the same destination
+  assert.equal(added[0].destDir, path.join(folder, 'Clip Grabber')); // download uses the same destination
 });
 
 test('setProjectFolder(null) resets to the default destination', async () => {
   const folder = win('F:', 'Shots');
   const { call, folderSets } = setup({ state: { projectFolders: { 'My Proj': folder } } });
-  assert.equal(await call('settings:setProjectFolder', null), path.join('E:/Media', 'My Proj', 'YouTube B-Roll'));
+  assert.equal(await call('settings:setProjectFolder', null), path.join('E:/Media', 'My Proj', 'Clip Grabber'));
   assert.deepEqual(folderSets, [['My Proj', null]]);
 });
 
@@ -407,26 +406,26 @@ test('setProjectFolder rejects when no project is open', async () => {
 
 test('grabber:destination returns the resolved folder and whether it is overridden', async () => {
   const media = setup();
-  assert.deepEqual(await media.call('grabber:destination'), { path: path.join('E:/Media', 'My Proj', 'YouTube B-Roll'), overridden: false });
+  assert.deepEqual(await media.call('grabber:destination'), { path: path.join('E:/Media', 'My Proj', 'Clip Grabber'), overridden: false });
   const folder = win('F:', 'Shots');
   const over = setup({ state: { projectFolders: { 'My Proj': folder } } });
-  assert.deepEqual(await over.call('grabber:destination'), { path: folder, overridden: true });
+  assert.deepEqual(await over.call('grabber:destination'), { path: path.join(folder, 'Clip Grabber'), overridden: true });
   const noProject = setup({ ctx: { connected: false, projectName: null, projectMediaLocation: null, timeline: null } });
-  assert.deepEqual(await noProject.call('grabber:destination'), { path: path.join('D:/Downloads', 'No Project'), overridden: false });
+  assert.deepEqual(await noProject.call('grabber:destination'), { path: path.join('D:/Downloads', 'No Project', 'Clip Grabber'), overridden: false });
 });
 
 test('grabber:destination follows setProjectFolder', async () => {
   const { call } = setup();
   const folder = win('F:', 'Shots');
   await call('settings:setProjectFolder', folder);
-  assert.deepEqual(await call('grabber:destination'), { path: folder, overridden: true });
+  assert.deepEqual(await call('grabber:destination'), { path: path.join(folder, 'Clip Grabber'), overridden: true });
   await call('settings:setProjectFolder', null);
   assert.equal((await call('grabber:destination')).overridden, false);
 });
 
 test('shell:revealFolder creates the destination folder and opens it', async () => {
   const { call, opened, mkdirs } = setup();
-  const dir = path.join('E:/Media', 'My Proj', 'YouTube B-Roll');
+  const dir = path.join('E:/Media', 'My Proj', 'Clip Grabber');
   await call('shell:revealFolder', 'ignored-argument');
   assert.deepEqual(mkdirs, [[dir, { recursive: true }]]);
   assert.deepEqual(opened, [dir]);
@@ -768,7 +767,10 @@ test('settings:update accepts the v2 keys', async () => {
     clipColor: { enabled: false, color: 'Teal' },
     creditMarker: { enabled: true, color: 'Cyan' },
     sceneDetection: { enabled: true, sensitivity: 'high' },
-    defaultTags: [' broll ', 'BROLL', 'city'],
+    categoryTags: {
+      broll: [' broll ', 'BROLL', 'city'], music: ['BGM'], sfx: ['SFX'], video: ['Stock Video'],
+      image: ['Stock Image'], gif: ['GIF'], sticker: ['Sticker'],
+    },
   });
   assert.deepEqual(updates[0], {
     importAudio: true,
@@ -776,7 +778,10 @@ test('settings:update accepts the v2 keys', async () => {
     clipColor: { enabled: false, color: 'Teal' },
     creditMarker: { enabled: true, color: 'Cyan' },
     sceneDetection: { enabled: true, sensitivity: 'high' },
-    defaultTags: ['broll', 'city'],
+    categoryTags: {
+      broll: ['broll', 'city'], music: ['BGM'], sfx: ['SFX'], video: ['Stock Video'],
+      image: ['Stock Image'], gif: ['GIF'], sticker: ['Sticker'],
+    },
   });
 });
 
@@ -788,7 +793,8 @@ test('settings:update rejects bad v2 values', async () => {
     clipColor: [{ enabled: true, color: 'Red' }, { enabled: 'yes', color: 'Orange' }, { enabled: true }, 'Orange', null],
     creditMarker: [{ enabled: true, color: 'Orange' }, { enabled: 1, color: 'Blue' }, {}],
     sceneDetection: [{ enabled: true, sensitivity: 'max' }, { enabled: 'no', sensitivity: 'low' }, { sensitivity: 'low' }],
-    defaultTags: ['x', [1], ['x'.repeat(41)], Array.from({ length: 21 }, (_, i) => 't' + i)],
+    tags: ['x', [1], ['x'.repeat(41)], Array.from({ length: 201 }, (_, i) => 't' + i)],
+    saveTo: 'cloud',
   };
   for (const [key, values] of Object.entries(bad)) {
     for (const value of Array.isArray(values) ? values : [values]) {

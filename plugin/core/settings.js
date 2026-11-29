@@ -2,13 +2,15 @@
 
 const fs = require('fs');
 const path = require('path');
+const { CATEGORY_IDS, DEFAULT_CATEGORY_TAGS, DEFAULT_CATEGORY_COLORS } = require('./categories');
+
+const LEGACY_BIN_NAME = 'YouTube B-Roll';
 
 function DEFAULTS(documentsDir) {
   return {
     quality: 1080,
     globalRoot: path.join(documentsDir, 'Editing Suite', 'Downloads'),
     projectFolders: {},
-    binName: 'YouTube B-Roll',
     watchClipboard: true,
     // v1 download history: only read once, to seed the library (see library.migrateHistory).
     history: [],
@@ -17,7 +19,18 @@ function DEFAULTS(documentsDir) {
     clipColor: { enabled: true, color: 'Orange' },
     creditMarker: { enabled: true, color: 'Blue' },
     sceneDetection: { enabled: true, sensitivity: 'medium' },
-    defaultTags: [],
+    // Open Shelf and the shared foundation.
+    saveTo: 'project',
+    sharedRoot: path.join(documentsDir, 'Editing Suite', 'Shared'),
+    imageDurationSec: 5,
+    audioFades: { music: { in: 0, out: 1 }, sfx: { in: 0, out: 0 } },
+    hideNonCommercial: false,
+    tags: CATEGORY_IDS.map((id) => DEFAULT_CATEGORY_TAGS[id]),
+    categoryTags: Object.fromEntries(CATEGORY_IDS.map((id) => [id, [DEFAULT_CATEGORY_TAGS[id]]])),
+    categoryColors: { ...DEFAULT_CATEGORY_COLORS },
+    sources: {},
+    // The pre-Open Shelf bin (settings.binName) and the projects it was dealt with in.
+    legacyBin: { name: LEGACY_BIN_NAME, declined: [], done: [] },
   };
 }
 
@@ -28,6 +41,21 @@ function clone(v) {
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
+
+// Case-insensitively de-duplicated, first spelling kept, non-strings and blanks dropped.
+function dedupeTags(tags) {
+  const seen = new Set();
+  const out = [];
+  for (const t of tags) {
+    const trimmed = typeof t === 'string' ? t.trim() : '';
+    if (!trimmed || seen.has(trimmed.toLowerCase())) continue;
+    seen.add(trimmed.toLowerCase());
+    out.push(trimmed);
+  }
+  return out;
+}
+
+const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
 
 function createSettings(dir, defaults) {
   const file = path.join(dir, 'settings.json');
@@ -41,7 +69,45 @@ function createSettings(dir, defaults) {
     delete s.bringAudio;
     if (!isPlainObject(s.projectFolders)) s.projectFolders = {};
     if (!Array.isArray(s.history)) s.history = [];
-    if (!Array.isArray(s.defaultTags)) s.defaultTags = [];
+
+    // The keys that hold one value per category or per fade are filled in key by key,
+    // so an older or partial file still has every one.
+    const base = clone(defaults);
+    s.categoryTags = isPlainObject(s.categoryTags) ? clone(s.categoryTags) : {};
+    s.categoryColors = isPlainObject(s.categoryColors) ? clone(s.categoryColors) : {};
+    s.audioFades = isPlainObject(s.audioFades) ? clone(s.audioFades) : {};
+    for (const id of CATEGORY_IDS) {
+      if (!Array.isArray(s.categoryTags[id])) s.categoryTags[id] = base.categoryTags[id];
+    }
+    for (const id of Object.keys(base.categoryColors)) {
+      if (typeof s.categoryColors[id] !== 'string') s.categoryColors[id] = base.categoryColors[id];
+    }
+    for (const kind of Object.keys(base.audioFades)) {
+      const f = isPlainObject(s.audioFades[kind]) ? s.audioFades[kind] : {};
+      s.audioFades[kind] = {
+        in: isNumber(f.in) ? f.in : base.audioFades[kind].in,
+        out: isNumber(f.out) ? f.out : base.audioFades[kind].out,
+      };
+    }
+    if (!Array.isArray(s.tags)) s.tags = base.tags;
+    if (!isPlainObject(s.sources)) s.sources = {};
+
+    // binName and defaultTags are retired. They migrate once: a file without legacyBin
+    // is one that hasn't been migrated yet, and the migration then adds it.
+    if (!isPlainObject(obj.legacyBin)) {
+      const name = typeof obj.binName === 'string' && obj.binName.trim() ? obj.binName : base.legacyBin.name;
+      s.legacyBin = { name, declined: [], done: [] };
+      if (Array.isArray(obj.defaultTags)) s.categoryTags.broll = dedupeTags([...base.categoryTags.broll, ...obj.defaultTags]);
+    } else {
+      const l = obj.legacyBin;
+      s.legacyBin = {
+        name: typeof l.name === 'string' && l.name.trim() ? l.name : base.legacyBin.name,
+        declined: Array.isArray(l.declined) ? l.declined : [],
+        done: Array.isArray(l.done) ? l.done : [],
+      };
+    }
+    delete s.binName;
+    delete s.defaultTags;
     return s;
   }
 

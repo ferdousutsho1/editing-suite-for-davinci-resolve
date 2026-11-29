@@ -21,7 +21,8 @@ function clone(v) {
 const pathKey = (p) => path.resolve(String(p)).toLowerCase();
 
 // Trimmed, case-insensitively de-duplicated, empties dropped. Throws on bad input.
-function normalizeTags(tags) {
+// `max` is the most tags allowed (a library entry's 20; the shared tag list takes more).
+function normalizeTags(tags, max = MAX_TAGS) {
   if (!Array.isArray(tags)) throw new Error('Invalid tags');
   const out = [];
   const seen = new Set();
@@ -35,7 +36,7 @@ function normalizeTags(tags) {
     seen.add(key);
     out.push(trimmed);
   }
-  if (out.length > MAX_TAGS) throw new Error('Invalid tags');
+  if (out.length > max) throw new Error('Invalid tags');
   return out;
 }
 

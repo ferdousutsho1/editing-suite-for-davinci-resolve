@@ -37,7 +37,6 @@ test('DEFAULTS: shape', () => {
     quality: 1080,
     globalRoot: path.join('C:\\Docs', 'Editing Suite', 'Downloads'),
     projectFolders: {},
-    binName: 'YouTube B-Roll',
     watchClipboard: true,
     history: [],
     importAudio: false,
@@ -45,7 +44,19 @@ test('DEFAULTS: shape', () => {
     clipColor: { enabled: true, color: 'Orange' },
     creditMarker: { enabled: true, color: 'Blue' },
     sceneDetection: { enabled: true, sensitivity: 'medium' },
-    defaultTags: [],
+    saveTo: 'project',
+    sharedRoot: path.join('C:\\Docs', 'Editing Suite', 'Shared'),
+    imageDurationSec: 5,
+    audioFades: { music: { in: 0, out: 1 }, sfx: { in: 0, out: 0 } },
+    hideNonCommercial: false,
+    tags: ['B-roll', 'BGM', 'SFX', 'Stock Video', 'Stock Image', 'GIF', 'Sticker'],
+    categoryTags: {
+      broll: ['B-roll'], music: ['BGM'], sfx: ['SFX'], video: ['Stock Video'],
+      image: ['Stock Image'], gif: ['GIF'], sticker: ['Sticker'],
+    },
+    categoryColors: { music: 'Teal', sfx: 'Blue', video: 'Purple', image: 'Lime', gif: 'Pink', sticker: 'Pink' },
+    sources: {},
+    legacyBin: { name: 'YouTube B-Roll', declined: [], done: [] },
   });
 });
 
@@ -70,7 +81,8 @@ test('new defaults are present when loading an old settings file', () => withDir
   const got = createSettings(dir, defaults).get();
   assert.equal(got.scaling, 'fill');
   assert.deepEqual(got.clipColor, { enabled: true, color: 'Orange' });
-  assert.deepEqual(got.defaultTags, []);
+  assert.deepEqual(got.categoryTags.broll, ['B-roll']);
+  assert.equal(got.saveTo, 'project');
 }));
 
 test('addHistory is gone; history stays readable for the one-time migration', () => withDir((dir) => {
@@ -91,7 +103,7 @@ test('update persists across instances', () => withDir((dir) => {
   assert.equal(out.quality, 720);
   const s2 = createSettings(dir, defaults);
   assert.equal(s2.get().quality, 720);
-  assert.equal(s2.get().binName, 'YouTube B-Roll');
+  assert.equal(s2.get().legacyBin.name, 'YouTube B-Roll');
   assert.equal(fs.existsSync(path.join(dir, 'settings.json.tmp')), false);
 }));
 
@@ -119,4 +131,56 @@ test('setProjectFolder sets and clears', () => withDir((dir) => {
   assert.deepEqual(createSettings(dir, defaults).get().projectFolders, { P1: 'D:\\p1' });
   s.setProjectFolder('P1', null);
   assert.deepEqual(createSettings(dir, defaults).get().projectFolders, {});
+}));
+
+test('binName and defaultTags migrate once into legacyBin.name and categoryTags.broll', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ binName: 'My Bin', defaultTags: ['x'] }));
+  const s = createSettings(dir, defaults);
+  const got = s.get();
+  assert.deepEqual(got.legacyBin, { name: 'My Bin', declined: [], done: [] });
+  assert.deepEqual(got.categoryTags.broll, ['B-roll', 'x']);
+  assert.equal('binName' in got, false);
+  assert.equal('defaultTags' in got, false);
+  // the other categories keep their defaults
+  assert.deepEqual(got.categoryTags.music, ['BGM']);
+  // persist, reload: the migration does not run a second time
+  s.update({ quality: 720 });
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+  assert.equal('binName' in saved, false);
+  assert.equal('defaultTags' in saved, false);
+  const again = createSettings(dir, defaults).get();
+  assert.deepEqual(again.legacyBin, { name: 'My Bin', declined: [], done: [] });
+  assert.deepEqual(again.categoryTags.broll, ['B-roll', 'x']);
+}));
+
+test('migration: old defaultTags are de-duplicated against B-roll, order kept', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ defaultTags: ['b-roll', 'City', 'city', 'x'] }));
+  const got = createSettings(dir, defaults).get();
+  assert.deepEqual(got.categoryTags.broll, ['B-roll', 'City', 'x']);
+  assert.equal(got.legacyBin.name, 'YouTube B-Roll');
+}));
+
+test('a stale binName next to an existing legacyBin is dropped without re-migrating', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({
+    binName: 'Stale', defaultTags: ['stale'], legacyBin: { name: 'Kept', declined: ['p'], done: ['q'] },
+    categoryTags: { broll: ['B-roll'] },
+  }));
+  const got = createSettings(dir, defaults).get();
+  assert.deepEqual(got.legacyBin, { name: 'Kept', declined: ['p'], done: ['q'] });
+  assert.deepEqual(got.categoryTags.broll, ['B-roll']);
+  assert.equal('binName' in got, false);
+  assert.equal('defaultTags' in got, false);
+}));
+
+test('a partial categoryTags/categoryColors/audioFades from disk is filled from the defaults', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({
+    legacyBin: { name: 'X', declined: [], done: [] },
+    categoryTags: { sfx: ['Hit'] }, categoryColors: { music: 'Red' }, audioFades: { music: { in: 2, out: 3 } },
+  }));
+  const got = createSettings(dir, defaults).get();
+  assert.deepEqual(got.categoryTags.sfx, ['Hit']);
+  assert.deepEqual(got.categoryTags.broll, ['B-roll']);
+  assert.equal(got.categoryColors.music, 'Red');
+  assert.equal(got.categoryColors.sfx, 'Blue');
+  assert.deepEqual(got.audioFades, { music: { in: 2, out: 3 }, sfx: { in: 0, out: 0 } });
 }));

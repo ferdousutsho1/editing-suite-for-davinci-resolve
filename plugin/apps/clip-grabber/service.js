@@ -13,6 +13,9 @@ const CODE_MESSAGES = {
   QUALITY_UNAVAILABLE: "That quality isn't available for this video.",
 };
 
+// Tags a new download starts with: the b-roll category's tags (defaultTags is the retired spelling).
+const clipGrabberTags = (s) => (s.categoryTags && s.categoryTags.broll) || s.defaultTags || [];
+
 function codedError(code) {
   const err = new Error(CODE_MESSAGES[code] || code);
   err.code = code;
@@ -142,7 +145,7 @@ function createGrabberService({ settings, library, analyzer, ytdlp, fs, tools, e
       codec: fileCodec(formats),
       path: filePath,
       project: job.projectName ?? null,
-      tags: settings.get().defaultTags || [],
+      tags: clipGrabberTags(settings.get()),
     });
     if (job.replacesEntryId) replaceMissing(job.replacesEntryId, entry);
     try {

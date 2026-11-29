@@ -127,7 +127,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     if ((await bridge.getProjectName()) !== ctx.projectName) return done(fail('PROJECT_CHANGED'));
 
     const s = settings.get() || {};
-    const item = await bridge.importFile(entry.path, { binName: s.binName, comment: entry.url });
+    const item = await bridge.importFile(entry.path, { binName: s.binName || (s.legacyBin && s.legacyBin.name), comment: entry.url });
     // Resolve's own rate and length, so the player's window is what gets placed next time.
     const info = await rememberClipInfo(entry, item);
 

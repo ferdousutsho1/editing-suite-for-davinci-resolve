@@ -1,7 +1,9 @@
 'use strict';
 
 const path = require('path');
+const { CATEGORIES } = require('./categories');
 
+const SUITE_BIN = 'Editing Suite';
 const MAX_NAME_LENGTH = 120;
 const RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 // Windows-illegal characters plus C0 control characters.
@@ -34,22 +36,49 @@ function buildFilename(title, videoId, height) {
 }
 
 const NO_PROJECT = 'No Project';
-const DEFAULT_BIN = 'YouTube B-Roll';
 
 // Folder name for the current project ('No Project' when none is open).
 function projectFolderName(projectName) {
   return projectName == null || !String(projectName).trim() ? NO_PROJECT : sanitizeFilename(projectName);
 }
 
-// Priority: explicit override, then
-// <project media location>/<project name>/<bin name> (the media location is
-// usually shared by every project, so the project name keeps them apart),
-// then <global root>/<project name>. Names are sanitized as folder names.
-function resolveDestination({ projectName, projectMediaLocation, override, globalRoot, binName } = {}) {
+// Where one project's files live. Priority: the per-project override (used as it
+// is), then <project media location>\<project name> (the media location is usually
+// shared by every project, so the project name keeps them apart), then
+// <global root>\<project name>. The project name is sanitized as a folder name.
+function projectBase({ projectName, projectMediaLocation, override, globalRoot } = {}) {
   if (override) return override;
   const project = projectFolderName(projectName);
-  if (projectMediaLocation) return path.join(projectMediaLocation, project, sanitizeFilename(binName || DEFAULT_BIN));
-  return path.join(globalRoot, project);
+  return path.join(projectMediaLocation || globalRoot, project);
+}
+
+function category(categoryId) {
+  const c = CATEGORIES[categoryId];
+  if (!c) throw new Error(`Unknown category: ${categoryId}`);
+  return c;
+}
+
+// <base>\Clip Grabber for b-roll, <base>\Open Shelf\<folder> for the rest.
+function suiteFolder(base, categoryId) {
+  const c = category(categoryId);
+  return c.app === 'open-shelf' ? path.join(base, 'Open Shelf', c.folder) : path.join(base, c.folder);
+}
+
+// The category's bin in Resolve's Media Pool, from the root bin down.
+function binPath(categoryId) {
+  const c = category(categoryId);
+  return c.app === 'open-shelf' ? [SUITE_BIN, 'Open Shelf', c.bin] : [SUITE_BIN, c.bin];
+}
+
+// `<title> [<source>-<sourceId>].<ext>`; the ext may come with its dot.
+function buildShelfFilename(title, source, sourceId, ext) {
+  return `${sanitizeFilename(title)} [${source}-${sourceId}].${String(ext).replace(/^\./, '')}`;
+}
+
+// Clip Grabber's folder for a project's downloads. The old per-bin folder name is
+// gone, so a `binName` passed by older callers is ignored.
+function resolveDestination(args = {}) {
+  return suiteFolder(projectBase(args), 'broll');
 }
 
 // Makes sure `dir` exists. Node's recursive mkdir throws EPERM on Windows when
@@ -64,4 +93,6 @@ function ensureDir(dir, fs = require('fs')) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-module.exports = { sanitizeFilename, buildFilename, resolveDestination, ensureDir };
+module.exports = {
+  sanitizeFilename, buildFilename, buildShelfFilename, projectBase, suiteFolder, binPath, resolveDestination, ensureDir,
+};

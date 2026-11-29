@@ -8,7 +8,7 @@ const { createPlacer } = require('./placer');
 const { registerLibraryIpc } = require('./library-ipc');
 const { resolveDestination, ensureDir } = require('../../core/paths');
 const { guardIpcMain } = require('../../core/ipc-guard');
-const { normalizeTags } = require('../../core/library');
+const { validateSettingsPatch, CLIP_COLORS, MARKER_COLORS } = require('../../core/settings-validators');
 
 const PROBE_CACHE_SIZE = 20;
 const INVALID_URL = "That doesn't look like a video link.";
@@ -26,61 +26,6 @@ const SEARCH_MESSAGES = {
   BAD_PAGE: 'Invalid page.',
   SEARCH_TIMEOUT: 'Search took too long. Try again.',
 };
-
-// Resolve's clip colours and marker colours.
-const CLIP_COLORS = [
-  'Orange', 'Apricot', 'Yellow', 'Lime', 'Olive', 'Green', 'Teal', 'Navy',
-  'Blue', 'Purple', 'Violet', 'Pink', 'Tan', 'Beige', 'Brown', 'Chocolate',
-];
-const MARKER_COLORS = [
-  'Blue', 'Cyan', 'Green', 'Yellow', 'Red', 'Pink', 'Purple', 'Fuchsia',
-  'Rose', 'Lavender', 'Sky', 'Mint', 'Lemon', 'Sand', 'Cocoa', 'Cream',
-];
-const SCALING = ['fill', 'fit', 'off'];
-const SENSITIVITIES = ['low', 'medium', 'high'];
-
-// The renderer may only change these, each with a validator that returns the
-// cleaned value or undefined when invalid. The library is owned by the service and
-// projectFolders goes through the folder picker, so neither is updatable here.
-const BIN_NAME_ILLEGAL = /[\\/:*?"<>|]/;
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const bool = (v) => (typeof v === 'boolean' ? v : undefined);
-const toggleWithColor = (colors) => (v) =>
-  (isObject(v) && typeof v.enabled === 'boolean' && colors.includes(v.color) ? { enabled: v.enabled, color: v.color } : undefined);
-const SETTINGS_VALIDATORS = {
-  quality(v) {
-    const q = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
-    return QUALITIES.includes(q) ? q : undefined;
-  },
-  globalRoot: (v) => (typeof v === 'string' && v.trim() && path.isAbsolute(v) ? v : undefined),
-  binName: (v) => (typeof v === 'string' && v.trim() && v.length <= 60 && !BIN_NAME_ILLEGAL.test(v) ? v : undefined),
-  importAudio: bool,
-  watchClipboard: bool,
-  scaling: (v) => (SCALING.includes(v) ? v : undefined),
-  clipColor: toggleWithColor(CLIP_COLORS),
-  creditMarker: toggleWithColor(MARKER_COLORS),
-  sceneDetection: (v) => (isObject(v) && typeof v.enabled === 'boolean' && SENSITIVITIES.includes(v.sensitivity)
-    ? { enabled: v.enabled, sensitivity: v.sensitivity } : undefined),
-  // The same rules as library tags.
-  defaultTags: (v) => {
-    try {
-      return normalizeTags(v);
-    } catch {
-      return undefined;
-    }
-  },
-};
-
-function validateSettingsPatch(patch) {
-  const out = {};
-  for (const key of Object.keys(SETTINGS_VALIDATORS)) {
-    if (!patch || !Object.prototype.hasOwnProperty.call(patch, key)) continue;
-    const value = SETTINGS_VALIDATORS[key](patch[key]);
-    if (value === undefined) throw new Error(`Invalid setting: ${key}`);
-    out[key] = value;
-  }
-  return out;
-}
 
 // Only the fields the UI meta and formats.js read are kept (fps and the sizes feed availableQualities).
 const INFO_FIELDS = ['id', 'title', 'channel', 'uploader', 'thumbnail', 'duration', 'webpage_url'];
@@ -100,6 +45,7 @@ function stripInfo(info) {
   return out;
 }
 
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isUnc = (p) => p.startsWith('\\\\') || p.startsWith('//');
 
 const frameIndex = (n) => Number.isInteger(n) && n >= 0;
@@ -212,7 +158,6 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
       projectMediaLocation: ctx.projectMediaLocation,
       override: overrideFor(ctx, state),
       globalRoot: state.globalRoot,
-      binName: state.binName,
     });
   }
 
