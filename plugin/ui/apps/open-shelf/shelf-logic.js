@@ -291,8 +291,69 @@
     return folder + " in this project's folder — this project only";
   }
 
+  // ---- Browse sites, paste a link, the capture dialog -------------------------------------
+
+  // [id, title]: the sites the browser panel opens (apps/open-shelf/browse.js BROWSE_SITES).
+  var BROWSE_SITES = [
+    ['pixabay-music', 'Pixabay Music'],
+    ['pixabay-sfx', 'Pixabay Sound effects'],
+    ['pixabay-gifs', 'Pixabay GIFs'],
+    ['tenor', 'Tenor'],
+    ['lottiefiles', 'LottieFiles'],
+  ];
+  // A pasted file's category, by extension (capture.js MEDIA_EXTS).
+  var EXT_CATEGORY = {
+    mp3: 'music', wav: 'music', ogg: 'music', flac: 'music', m4a: 'music',
+    mp4: 'video', mov: 'video', webm: 'video',
+    gif: 'gif', webp: 'gif', png: 'image', jpg: 'image', jpeg: 'image', json: 'sticker', lottie: 'sticker',
+  };
+
+  // What a pasted link suggests: {https, ext, category, title, fileName}, or null when it
+  // isn't a link. Main checks it again (and refuses anything but https media).
+  function linkGuess(text) {
+    var u;
+    try { u = new URL(String(text == null ? '' : text).trim()); } catch (err) { return null; }
+    var base = u.pathname.split('/').pop() || '';
+    try { base = decodeURIComponent(base); } catch (err) { /* keep it encoded */ }
+    var m = /\.([A-Za-z0-9]{1,8})$/.exec(base);
+    var ext = m ? m[1].toLowerCase() : '';
+    if (!EXT_CATEGORY[ext]) ext = '';
+    return {
+      https: u.protocol === 'https:', ext: ext, category: ext ? EXT_CATEGORY[ext] : null,
+      title: base.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 200),
+      fileName: base,
+    };
+  }
+
+  // A capture's licence code as service.js licenceFor reads it: a named licence, else a
+  // Creative Commons code. Unknown codes are 'unknown'.
+  function licenceFor(code) {
+    var l = Lic.named(code);
+    return l.code === code ? l : Lic.fromCc(code);
+  }
+  var LICENCE_VALUES = ['pixabay', 'cc0', 'by', 'by-sa', 'by-nc', 'tenor'];
+  var BADGE_WORDS = { free: 'no credit needed', credit: 'credit required', nc: 'non-commercial' };
+
+  // The capture dialog's licence list: [{value (what openshelf:ingest takes), code, label}],
+  // the usual ones, then the site's own (when it isn't one of them), then Other / unclear.
+  function licenceChoices(suggested) {
+    var values = LICENCE_VALUES.slice();
+    if (typeof suggested === 'string' && values.indexOf(suggested) === -1 && suggested !== 'unknown'
+      && licenceFor(suggested).code !== 'unknown') values.push(suggested);
+    var out = values.map(function (v) {
+      var l = licenceFor(v);
+      var name = l.name;
+      return { value: v, code: l.code, label: /non-commercial/i.test(name) ? name : name + ' — ' + BADGE_WORDS[Lic.classify(l).badge] };
+    });
+    out.push({ value: 'unknown', code: 'unknown', label: 'Other / unclear' });
+    return out;
+  }
+
   var api = {
     CATEGORIES: CATEGORIES,
+    BROWSE_SITES: BROWSE_SITES,
+    linkGuess: linkGuess,
+    licenceChoices: licenceChoices,
     BADGE_SHORT: BADGE_SHORT,
     LOAD_MORE_PX: LOAD_MORE_PX,
     isAudio: isAudio,

@@ -134,6 +134,8 @@
   var analysisMode = q.get('analysis');
   var pendingAnalysis = new Set(); // fresh downloads: queued until __mock.emitAnalysisReady
   function analysisFor(entryId) {
+    var shelf = findEntry(entryId);
+    if (shelf && shelf.app === 'open-shelf') return shelfAnalysisFor(shelf);
     if (analysisMode === 'queued' || pendingAnalysis.has(entryId)) return { status: 'queued', filmstripId: null, frames: null, scenes: null, video: null };
     if (analysisMode === 'failed') return { status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'ANALYSIS_FAILED: filmstrip' };
     // video: the sample's own stream (12 s at 30 fps), as the analyzer reads it from ffmpeg.
@@ -539,7 +541,7 @@
       title: title, creator: 'Creator ' + (n + 1),
       thumbnail: audio ? null : thumbFor(n, category === 'sticker'),
       preview: null, waveform: null, duration: null, width: null, height: null, licence: licence,
-      links: { source: true, creator: n % 3 !== 2 },
+      links: { source: true, creator: n % 3 !== 2, licence: lic !== 'unknown' },
     };
     if (audio) {
       item.duration = category === 'sfx' ? 1 + (n % 6) : 60 + n * 13;
@@ -585,7 +587,7 @@
   var shelfResults = {};
   var shelfJobs = [];
   var shelfListeners = [];
-  var shelfLog = { searches: [], links: [], downloads: [], waveformActive: 0, waveformMax: 0 };
+  var shelfLog = { searches: [], links: [], downloads: [], places: [], ingests: [], pastes: [], browsed: [], waveformActive: 0, waveformMax: 0 };
   var emitShelf = function () { var j = clone(shelfJobs); shelfListeners.forEach(function (fn) { fn(j); }); };
   var shelfError = function (channel, msg) { return wait(300).then(function () { throw remoteError(channel, msg); }); };
 
@@ -629,6 +631,120 @@
     return wait(500, { items: clone(items), cursor: more ? next : null, status: status });
   }
 
+  // ---- Open Shelf library entries, players, captures, credits --------------------------
+  // A finished shelf job becomes a library entry (app 'open-shelf') the players open.
+  // Audio entries draw their waveform 1.5 s after the player first asks (a placeholder
+  // until then); images show a drawn still; video, GIFs and stickers play the sample.
+  // ?shelfplace=<reason> makes openshelf:place answer {ok: false, reason}; ?credits=1 starts
+  // with one credit line.
+  var LICENCE_URLS = {
+    pexels: 'https://www.pexels.com/license/', giphy: 'https://support.giphy.com/hc/en-us/articles/360020027752',
+    cc0: 'https://creativecommons.org/publicdomain/zero/1.0/', 'cc-by': 'https://creativecommons.org/licenses/by/4.0/',
+    'cc-by-nc': 'https://creativecommons.org/licenses/by-nc/4.0/', pixabay: 'https://pixabay.com/service/license-summary/',
+    tenor: 'https://tenor.com/legal-terms', 'lottie-simple': 'https://lottiefiles.com/page/license',
+  };
+  var CAPTURE_LICENCES = {
+    pixabay: { code: 'pixabay', name: 'Pixabay Content License', creditRequired: false, commercialOk: true, derivativesOk: true },
+    tenor: { code: 'tenor', name: 'Tenor (non-commercial only)', creditRequired: false, commercialOk: false, derivativesOk: false },
+    by: LICENCES.by, cc0: LICENCES.cc0, 'by-nc': LICENCES.nc, unknown: LICENCES.unknown,
+  };
+  var jobItems = {}; // shelf job id -> what its entry will be
+  var shelfEntryCount = 0;
+  var shelfCredits = q.get('credits') ? ['"Morning Light" by Lena Orsa (Jamendo) — CC BY 4.0 https://creativecommons.org/licenses/by/4.0/'] : [];
+  var waveDrawn = {};
+  function shelfEntryFor(job) {
+    var it = jobItems[job.id] || {};
+    var n = ++shelfEntryCount;
+    var kind = it.category || 'video';
+    var audio = kind === 'music' || kind === 'sfx';
+    var licence = Object.assign({}, it.licence || LICENCES.unknown);
+    licence.url = LICENCE_URLS[licence.code] || '';
+    var entry = {
+      id: 'mock-shelf-entry-' + job.id, app: 'open-shelf', kind: kind, title: it.title || job.title, creator: it.creator || '',
+      source: it.source || 'link', sourceId: String(n), licence: licence,
+      duration: audio ? it.duration || 9 : kind === 'image' ? null : 12, width: audio ? null : it.width || 1920, height: audio ? null : it.height || 1080,
+      fps: audio || kind === 'image' ? null : 30, project: projectName, location: it.location || 'project', tags: [],
+      addedAt: new Date().toISOString(), lastUsedAt: null, missing: false,
+      mediaId: 'shelf-media-' + kind + '-' + n, cache: { filmstrip: null, waveform: null },
+    };
+    library.unshift(entry);
+    return entry.id;
+  }
+  function shelfAnalysisFor(e) {
+    var none = { filmstripId: null, waveformId: null, frames: null, scenes: null, video: null };
+    if (e.kind === 'music' || e.kind === 'sfx') {
+      var n = e.mediaId.split('-').pop();
+      if (!waveDrawn[e.id]) {
+        waveDrawn[e.id] = true;
+        setTimeout(function () { window.__mock.emitAnalysisReady(e.id); }, 1500);
+        return Object.assign({ status: 'queued' }, none);
+      }
+      return Object.assign({}, none, { status: 'ready', waveformId: 'shelf-wave-' + n, frames: 0, scenes: [] });
+    }
+    if (e.kind === 'image') return Object.assign({}, none, { status: 'ready', frames: 0, scenes: [] });
+    return { status: 'ready', filmstripId: FILMSTRIP_ID, waveformId: null, frames: FRAMES, scenes: SCENES.slice(), video: { fps: 30, frames: 360 } };
+  }
+  function shelfMediaUrl(id) {
+    var m = /^shelf-(media|wave)-(?:([a-z]+)-)?(\d+)$/.exec(String(id));
+    if (!m) return null;
+    if (m[1] === 'wave') return wavePng(Number(m[3]));
+    if (m[2] === 'image') return thumbFor(Number(m[3]) + 2, false);
+    return brokenMedia ? 'dev/missing.mp4' : 'dev/sample.mp4';
+  }
+  var captureListeners = [];
+  var toastListeners = [];
+  var captureSeq = 0;
+  // A capture as the browser panel reports it (openshelf:captured).
+  function emitCapture(siteId) {
+    var site = { 'pixabay-music': ['music', 'pixabay'], 'pixabay-sfx': ['sfx', 'pixabay'], 'pixabay-gifs': ['gif', 'pixabay'], tenor: ['gif', 'tenor'],
+      lottiefiles: ['sticker', 'lottie-simple'] }[siteId] || ['music', 'pixabay'];
+    var id = '0b5d1b6e-7c3e-4c0a-9a43-' + ('000000000000' + (++captureSeq)).slice(-12);
+    var payload = { captureId: id, suggested: { category: site[0], title: 'Summer Vibes', creator: 'Coma-Media', licenceCode: site[1],
+      pageUrl: 'https://pixabay.com/music/search/upbeat/', siteId: siteId || 'pixabay-music' } };
+    captureListeners.forEach(function (fn) { fn(clone(payload)); });
+    return id;
+  }
+  // A capture or pasted link joins the queue like a download.
+  function addShelfJob(title, item) {
+    var job = { id: 'shelf-job-' + Date.now() + '-' + shelfJobs.length, title: title, thumbnail: null,
+      status: 'queued', percent: null, speedBps: null, etaSec: null, message: null, code: null, entryId: null, url: null, videoId: null, height: null };
+    jobItems[job.id] = item;
+    shelfJobs.push(job);
+    emitShelf();
+    setTimeout(function () { runShelfJob(job, null); }, 300);
+    return job.id;
+  }
+  function shelfPlace(req) {
+    var r = req || {};
+    var e = findEntry(r.entryId);
+    var c = context();
+    console.log('[mock] shelf place', JSON.stringify(r));
+    shelfLog.places.push(clone(r));
+    var fail = function (reason) { return wait(300, { ok: false, reason: reason, mode: r.mode, warnings: [], entryId: r.entryId }); };
+    if (q.get('shelfplace')) return fail(q.get('shelfplace'));
+    if (!e) return fail('FILE_MISSING');
+    if (r.mode !== 'pool' && !c.timeline) return fail('NO_TIMELINE');
+    if (r.mode === 'slot' && !c.timeline.marks) return fail('NO_MARKS');
+    if (r.mode !== 'pool' && r.expect && r.expect.mode !== (c.timeline.marks ? 'slot' : 'free')) return fail('MODE_CHANGED');
+    var audio = e.kind === 'music' || e.kind === 'sfx';
+    var out = { ok: true, mode: r.mode, warnings: [], entryId: e.id, pieces: 1, shortByFrames: 0 };
+    if (r.mode !== 'pool') {
+      var tl = c.timeline;
+      out.trackIndex = audio ? 3 : e.kind === 'gif' || e.kind === 'sticker' ? 4 : 2;
+      var slotSec = tl.marks ? tl.marks.durationFrames / tl.fps : 0;
+      var left = (e.duration || 0) - (r.startSec || 0);
+      if (r.mode === 'slot' && e.duration && left < slotSec) {
+        if (!audio || r.loop) { out.pieces = 1 + Math.ceil((slotSec - left) / e.duration - 1e-9); out.warnings.push('Repeated ' + out.pieces + '× to fill the slot'); }
+        else out.warnings.push('Sound ends ' + (slotSec - left).toFixed(1) + 's before Out');
+      }
+    }
+    if (e.licence && e.licence.creditRequired) {
+      var line = ('"' + e.title + '" by ' + (e.creator || 'Unknown') + ' — ' + e.licence.name + ' ' + (e.licence.url || '')).trim();
+      if (shelfCredits.indexOf(line) === -1) shelfCredits.push(line);
+    }
+    return wait(300, out);
+  }
+
   function runShelfJob(job, failMessage) {
     var steps = [];
     for (var p = 0; p <= 100; p += 10) steps.push({ status: 'downloading', percent: p, speedBps: 6.2 * 1048576, etaSec: Math.round((100 - p) / 10) });
@@ -642,7 +758,7 @@
         clearInterval(timer);
         Object.assign(job, { percent: null, speedBps: null, etaSec: null });
         if (failMessage) Object.assign(job, { status: 'error', message: failMessage, code: 'WEBP_CONVERT_FAILED' });
-        else Object.assign(job, { status: 'done', entryId: 'mock-shelf-entry-' + job.id });
+        else Object.assign(job, { status: 'done', entryId: shelfEntryFor(job) });
       }
       emitShelf();
     }, 250);
@@ -670,6 +786,7 @@
       if (!it) return shelfError('openshelf:download', 'That result has expired — search again.');
       var job = { id: 'shelf-job-' + Date.now() + '-' + shelfJobs.length, title: it.title, thumbnail: it.thumbnail,
         status: 'queued', percent: null, speedBps: null, etaSec: null, message: null, code: null, entryId: null, url: null, videoId: null, height: null };
+      jobItems[job.id] = Object.assign(clone(it), { location: r.location });
       shelfJobs.push(job);
       emitShelf();
       setTimeout(function () { runShelfJob(job, r.renditionId === 'webp' ? "This WebP couldn't be converted. Try the GIF version." : null); }, 300);
@@ -681,15 +798,41 @@
       return wait(10);
     },
     list: function () { return wait(10, clone(shelfJobs)); },
-    browse: function (siteId) { console.log('[mock] browse', siteId); return wait(10); },
-    ingest: function (req) { console.log('[mock] ingest', req); return wait(50, 'shelf-job-ingest'); },
-    pasteLink: function (req) { console.log('[mock] pasteLink', req); return wait(50, 'shelf-job-paste'); },
-    place: function (req) { console.log('[mock] shelf place', req); return wait(300, { ok: true, mode: req && req.mode, warnings: [] }); },
-    credits: function () { return wait(20, { baseDir: null, lines: [] }); },
+    // The browser panel isn't there: a toast, then (as if a download finished in it) a capture.
+    browse: function (siteId) {
+      console.log('[mock] browse', siteId);
+      shelfLog.browsed.push(siteId);
+      setTimeout(function () { toastListeners.forEach(function (fn) { fn({ message: 'Mock: the browser panel would open here' }); }); }, 200);
+      setTimeout(function () { emitCapture(siteId); }, 1200);
+      return wait(10);
+    },
+    ingest: function (req) {
+      console.log('[mock] ingest', JSON.stringify(req));
+      shelfLog.ingests.push(clone(req));
+      if (!req || !/^[0-9a-f-]{36}$/.test(req.captureId)) return shelfError('openshelf:ingest', 'Invalid capture request');
+      var lic = CAPTURE_LICENCES[req.licenceCode] || LICENCES.unknown;
+      return wait(50, addShelfJob(req.title || 'Captured file', { category: req.category, title: req.title, creator: req.creator, source: 'pixabay-music',
+        licence: Object.assign({ creditLine: '' }, lic), duration: 31, location: req.location }));
+    },
+    pasteLink: function (req) {
+      console.log('[mock] pasteLink', JSON.stringify(req));
+      shelfLog.pastes.push(clone(req));
+      if (!req || !/^https:\/\//.test(req.url)) return shelfError('openshelf:pasteLink', 'Only https links can be added.');
+      if (!/\.(mp3|wav|ogg|flac|m4a|mp4|mov|webm|gif|webp|png|jpe?g|json|lottie)$/i.test(req.url.split('?')[0])) {
+        return shelfError('openshelf:pasteLink', "That link isn't a media file Open Shelf can add.");
+      }
+      var lic = CAPTURE_LICENCES[req.licenceCode] || LICENCES.unknown;
+      return wait(50, addShelfJob(req.title || 'Pasted file', { category: req.category, title: req.title, creator: req.creator, source: 'link',
+        licence: Object.assign({ creditLine: '' }, lic), duration: 31, location: req.location }));
+    },
+    place: shelfPlace,
+    credits: function () {
+      return wait(20, ctxMode === 'off' ? { baseDir: null, lines: [] } : { baseDir: media + '\\' + projectName, lines: shelfCredits.slice() });
+    },
     openLink: function (req) { shelfLog.links.push(clone(req)); console.log('[mock] openLink', JSON.stringify(req)); return wait(10); },
     onJobs: function (cb) { shelfListeners.push(cb); return function () { shelfListeners = shelfListeners.filter(function (f) { return f !== cb; }); }; },
-    onCaptured: function () { return function () {}; },
-    onToast: function () { return function () {}; },
+    onCaptured: function (cb) { captureListeners.push(cb); return function () { captureListeners = captureListeners.filter(function (f) { return f !== cb; }); }; },
+    onToast: function (cb) { toastListeners.push(cb); return function () { toastListeners = toastListeners.filter(function (f) { return f !== cb; }); }; },
   };
   window.suite.secrets = {
     set: function () { return wait(20, { hasKey: true }); },
@@ -711,6 +854,8 @@
   function mediaUrl(id) {
     if (id === FILMSTRIP_ID) return q.get('filmstrip') === 'canvas' ? filmstrip() : 'dev/filmstrip.jpg';
     if (id === PROXY_ID) return 'dev/sample.mp4';
+    var shelf = shelfMediaUrl(id);
+    if (shelf) return shelf;
     if (library.some(function (e) { return e.mediaId === id; })) return brokenMedia ? 'dev/missing.mp4' : 'dev/sample.mp4';
     return null;
   }
@@ -727,7 +872,9 @@
     probes: probes,
     places: places,
     searches: searches,
-    shelf: { log: shelfLog, waveformMax: function () { return shelfLog.waveformMax; } },
+    // Open Shelf: the log, a capture from the browser panel (__mock.shelf.capture('tenor')).
+    shelf: { log: shelfLog, waveformMax: function () { return shelfLog.waveformMax; }, capture: function (siteId) { return emitCapture(siteId); },
+      credits: shelfCredits },
     proxyCalls: function () { return proxyCalls; },
     mediaUrl: mediaUrl,
     // Fires analysis:ready as main would once an entry's analysis finishes.

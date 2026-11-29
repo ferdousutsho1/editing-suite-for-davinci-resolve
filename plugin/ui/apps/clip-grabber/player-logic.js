@@ -230,13 +230,15 @@
   }
 
   // The "Timeline slot" box: range, detail line and the one-line readout.
-  function slotReadout(tl) {
+  // opts.track === false leaves out the planned track: it is the lowest free video
+  // track, which is not where audio or Open Shelf's GIFs and stickers go.
+  function slotReadout(tl, opts) {
     var start = tl && finite(tl.startFrame) ? tl.startFrame : 0;
     var marks = tl && tl.marks;
     if (!marks || !validFps(tl.fps)) return { range: '', detail: '', text: '' };
     var range = tlTimecode(start + marks.in, tl.fps, tl.dropFrame) + ' → ' + tlTimecode(start + marks.out, tl.fps, tl.dropFrame);
     var secs = (marks.durationFrames / tl.fps).toFixed(1) + 's';
-    var track = F.trackLabel(tl.plannedTrack);
+    var track = opts && opts.track === false ? null : F.trackLabel(tl.plannedTrack);
     return {
       range: range,
       detail: secs + (track ? ' · will place on ' + track : ''),
@@ -261,13 +263,41 @@
     return String(codec).toUpperCase();
   }
 
-  // "Urban Frames · 1:00 · 1080p60 H.264" for a library entry.
+  // "Urban Frames · 1:00 · 1080p60 H.264" for a library entry (an Open Shelf entry
+  // has a creator instead of a channel).
   function metaLine(entry) {
     var e = entry || {};
     var q = e.height ? e.height + 'p' + (validFps(e.fps) ? Math.round(e.fps) : '') : '';
     var codec = codecLabel(e.codec);
     if (codec) q = q ? q + ' ' + codec : codec;
-    return [e.channel, F.clock(e.duration), q].filter(Boolean).join(' · ');
+    return [e.channel || e.creator, F.clock(e.duration), q].filter(Boolean).join(' · ');
+  }
+
+  // ---- Open Shelf: stills and looping video -------------------------------------------
+
+  // An image's length on the timeline: exactly the slot when the timeline has In/Out
+  // marks, else the imageDurationSec setting (default 5 s).
+  function stillDurationSec(settings, marks, tlFps) {
+    if (marks && finite(marks.durationFrames) && marks.durationFrames > 0 && validFps(tlFps)) return marks.durationFrames / tlFps;
+    var s = settings && settings.imageDurationSec;
+    return finite(s) && s > 0 ? s : 5;
+  }
+
+  // How many pieces fill slotSec from startSec when the clip repeats from its start
+  // (the first piece runs from startSec to the end of the clip). 1 when it fits.
+  function loopPieces(clipSec, startSec, slotSec) {
+    if (!(finite(clipSec) && clipSec > 0) || !finite(slotSec)) return 1;
+    var first = clipSec - Math.max(0, finite(startSec) ? startSec : 0);
+    var rest = slotSec - first;
+    return rest > 1e-6 ? 1 + Math.ceil(rest / clipSec - 1e-9) : 1;
+  }
+
+  // The slot note for a clip that repeats to fill the slot (Open Shelf video, GIFs,
+  // stickers, and audio with Loop on), or null when it fits.
+  function videoLoopNote(o) {
+    var a = o || {};
+    var pieces = loopPieces(a.clipSec, a.startSec, a.slotSec);
+    return pieces > 1 ? 'Repeats ' + pieces + '× to fill' : null;
   }
 
   // ---- Placing ------------------------------------------------------------------
@@ -398,6 +428,8 @@
     downloadHeight: downloadHeight,
     shouldAutoOpen: shouldAutoOpen,
     readyText: readyText,
+    stillDurationSec: stillDurationSec,
+    videoLoopNote: videoLoopNote,
   };
   if (isNode) module.exports = api;
   else globalThis.ClipGrabberPlayerLogic = api;

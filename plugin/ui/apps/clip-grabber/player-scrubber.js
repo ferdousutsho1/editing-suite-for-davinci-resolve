@@ -2,7 +2,7 @@
 
 // The player's scrubber: filmstrip sprite, scene-cut ticks, the slot window
 // (slot mode) or the In/Out handles (free mode), and the playhead.
-// CG.createScrubber(opts) -> {el, set(state), slider(), focus(which), dispose()}
+// CG.createScrubber(opts) -> {el, strip, set(state), slider(), focus(which), dispose()}
 //   opts.onWindow(startSec, {final})        the window was dragged (snapped, clamped)
 //   opts.onHandles({inSec, outSec}, which, {final})  a handle was dragged
 //   opts.onSeek(sec, {final})                the bare strip was clicked / scrubbed (free mode)
@@ -182,6 +182,8 @@
 
     return {
       el: el,
+      // The strip itself, for overlays (Open Shelf's audio fades).
+      strip: strip,
       set: function (patch) {
         Object.keys(patch || {}).forEach(function (k) { st[k] = patch[k]; });
         if (!Array.isArray(st.cuts)) st.cuts = [];

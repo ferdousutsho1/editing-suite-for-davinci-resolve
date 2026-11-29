@@ -41,7 +41,7 @@ function item(n, extra = {}) {
   };
 }
 
-function setup({ items, ctx, state = {}, waveform, creditsLines = [], fakeSources, http = { getJson: async () => ({}) } } = {}) {
+function setup({ items, ctx, state = {}, waveform, creditsLines = [], fakeSources, http = { getJson: async () => ({}) }, entries = {} } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'os-ipc-'));
@@ -86,8 +86,9 @@ function setup({ items, ctx, state = {}, waveform, creditsLines = [], fakeSource
   const sent = [];
   const win = { isDestroyed: () => false, webContents: { send: (...a) => sent.push(a) } };
   const auth = { logins: 0, loggedIn: () => false, login: async () => { auth.logins += 1; }, logout: async () => {} };
+  const library = { get: (id) => (Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null) };
   registerOpenShelfIpc(ipcMain, {
-    bridge, settings, sources, aggregator, secrets, freesoundAuth: auth, queue, placer, credits, captures,
+    bridge, settings, library, sources, aggregator, secrets, freesoundAuth: auth, queue, placer, credits, captures,
     capturesDir: path.join(dir, 'captures'), http, openBrowse,
     browseWindow: { createWindow: () => {} }, shell: { openExternal: async (u) => { opened.push(u); } },
     getWindow: () => win, allowedSenderUrl: UI_URL,
@@ -193,7 +194,7 @@ test('search items carry only what the cards need: no rendition URLs, links as f
     'category', 'creator', 'duration', 'height', 'licence', 'links', 'preview', 'resultId', 'source', 'sourceId',
     'thumbnail', 'title', 'waveform', 'width',
   ]);
-  assert.deepEqual(card.links, { source: true, creator: true });
+  assert.deepEqual(card.links, { source: true, creator: true, licence: true });
   assert.deepEqual(card.licence, {
     code: 'cc-by', name: 'CC BY 4.0', creditRequired: true, commercialOk: true, derivativesOk: true, creditLine: LICENCE.creditLine,
   });
@@ -472,6 +473,31 @@ test('openshelf:openLink opens a result\'s https source or creator page and a so
   await assert.rejects(call('openshelf:openLink', { url: 'https://evil.example', link: 'url' }), { message: 'Invalid link request' });
   await assert.rejects(call('openshelf:openLink', { sourceId: 'archive', link: 'key' }), { message: 'No link to open.' });
   assert.equal(opened.length, 3);
+});
+
+test('openshelf:openLink licence: the https licence page of a result or of a library entry (R24)', async () => {
+  const entries = {
+    e1: { id: 'e1', licence: { code: 'pexels', name: 'Pexels License', url: 'https://www.pexels.com/license/' } },
+    e2: { id: 'e2', licence: { code: 'unknown', name: 'Licence unclear', url: '' } },
+    e3: { id: 'e3', licence: { code: 'x', name: 'X', url: 'http://plain.example/licence' } },
+    e4: { id: 'e4', licence: { code: 'x', name: 'X', url: 'javascript:alert(1)' } },
+    e5: { id: 'e5', licence: { code: 'x', name: 'X', url: 'https://' } },
+    e6: { id: 'e6' },
+  };
+  const { call, opened } = setup({ items: [item(1), item(2, { licence: { ...LICENCE, url: 'ftp://x.example/l' } })], entries });
+  await search(call);
+  await call('openshelf:openLink', { link: 'licence', resultId: 'fake:1' });
+  await call('openshelf:openLink', { link: 'licence', entryId: 'e1' });
+  assert.deepEqual(opened, ['https://creativecommons.org/licenses/by/4.0/', 'https://www.pexels.com/license/']);
+  for (const entryId of ['e2', 'e3', 'e4', 'e5', 'e6']) {
+    await assert.rejects(call('openshelf:openLink', { link: 'licence', entryId }), { message: 'No link to open.' }, entryId);
+  }
+  await assert.rejects(call('openshelf:openLink', { link: 'licence', resultId: 'fake:2' }), { message: 'No link to open.' });
+  await assert.rejects(call('openshelf:openLink', { link: 'licence', entryId: 'gone' }), { message: 'No link to open.' });
+  await assert.rejects(call('openshelf:openLink', { link: 'licence', resultId: 'fake:9' }), { message: EXPIRED });
+  await assert.rejects(call('openshelf:openLink', { link: 'licence' }), { message: 'Invalid link request' });
+  await assert.rejects(call('openshelf:openLink', { link: 'licence', entryId: 42 }), { message: 'Invalid link request' });
+  assert.equal(opened.length, 2);
 });
 
 // ---- sources, keys, Freesound

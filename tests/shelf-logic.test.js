@@ -243,3 +243,41 @@ test('bars: peaks down-sampled to n bars between 0 and 1', () => {
   assert.deepEqual(L.bars([0, 0, 0], 3), [0, 0, 0]);
 });
 
+
+// ---- Browse sites, paste a link, the capture dialog (Task 18) ---------------------------
+
+test('BROWSE_SITES lists exactly the sites browse.js opens, by id', () => {
+  const { BROWSE_SITES } = require('../plugin/apps/open-shelf/browse');
+  assert.deepEqual(L.BROWSE_SITES.map((s) => s[0]).sort(), Object.keys(BROWSE_SITES).sort());
+  L.BROWSE_SITES.forEach((s) => assert.equal(s[1], BROWSE_SITES[s[0]].title));
+});
+
+test('linkGuess: an https media link gives a category and a title from its file name', () => {
+  assert.deepEqual(L.linkGuess('https://cdn.example.com/a/summer-vibes.mp3'), { https: true, ext: 'mp3', category: 'music', title: 'summer-vibes', fileName: 'summer-vibes.mp3' });
+  assert.equal(L.linkGuess(' https://x.example/clip.MP4?x=1 ').category, 'video');
+  assert.equal(L.linkGuess('https://x.example/funny.gif').category, 'gif');
+  assert.equal(L.linkGuess('https://x.example/photo.jpeg').category, 'image');
+  assert.equal(L.linkGuess('https://x.example/anim.lottie').category, 'sticker');
+  assert.equal(L.linkGuess('https://x.example/My%20Song.wav').title, 'My Song');
+  assert.deepEqual(L.linkGuess('https://x.example/page'), { https: true, ext: '', category: null, title: 'page', fileName: 'page' });
+  assert.equal(L.linkGuess('http://x.example/a.mp3').https, false);
+  assert.equal(L.linkGuess('not a link'), null);
+  assert.equal(L.linkGuess(''), null);
+});
+
+test('licenceChoices: the usual licences, the suggested one added, Other / unclear last', () => {
+  const codes = L.licenceChoices('pixabay').map((c) => c.code);
+  assert.deepEqual(codes, ['pixabay', 'cc0', 'cc-by', 'cc-by-sa', 'cc-by-nc', 'tenor', 'unknown']);
+  const withLottie = L.licenceChoices('lottie-simple').map((c) => c.code);
+  assert.deepEqual(withLottie.slice(-2), ['lottie-simple', 'unknown']);
+  assert.equal(L.licenceChoices('nonsense').length, 7);
+  const byCode = Object.fromEntries(L.licenceChoices().map((c) => [c.code, c]));
+  assert.equal(byCode.pixabay.label, 'Pixabay Content License — no credit needed');
+  assert.equal(byCode['cc-by'].label, 'CC BY 4.0 — credit required');
+  assert.equal(byCode['cc-by-nc'].label, 'CC BY-NC 4.0 — non-commercial');
+  assert.equal(byCode.tenor.label, 'Tenor (non-commercial only)');
+  assert.equal(byCode.unknown.label, 'Other / unclear');
+  // The value sent to openshelf:ingest is a code ipc.js accepts (by, cc0, pixabay...).
+  assert.equal(byCode['cc-by'].value, 'by');
+  assert.equal(byCode.pixabay.value, 'pixabay');
+});

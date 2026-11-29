@@ -411,3 +411,35 @@ test('placeMessages: with shortByFrames (the placer warns in frames) there is no
     { kind: 'warn', text: 'Clip ran out 3 frames early' },
   ]);
 });
+
+// ---- Open Shelf: stills and looping video (Task 18) ------------------------------------
+
+test('stillDurationSec: the slot length when the timeline has marks, else imageDurationSec', () => {
+  assert.equal(P.stillDurationSec({ imageDurationSec: 3 }, { in: 0, out: 119, durationFrames: 120 }, 24), 5);
+  assert.equal(P.stillDurationSec({ imageDurationSec: 3 }, null, 24), 3);
+  assert.equal(P.stillDurationSec({}, null, 24), 5);
+  assert.equal(P.stillDurationSec({ imageDurationSec: 0 }, null, 24), 5);
+  // Marks without a usable rate fall back to the setting.
+  assert.equal(P.stillDurationSec({ imageDurationSec: 7 }, { durationFrames: 120 }, 0), 7);
+});
+
+test('videoLoopNote: a clip shorter than the slot repeats to fill it; null when it fits', () => {
+  assert.equal(P.videoLoopNote({ clipSec: 2, startSec: 0, slotSec: 5 }), 'Repeats 3× to fill');
+  assert.equal(P.videoLoopNote({ clipSec: 2, startSec: 1, slotSec: 5 }), 'Repeats 3× to fill');
+  assert.equal(P.videoLoopNote({ clipSec: 10, startSec: 0, slotSec: 5 }), null);
+  assert.equal(P.videoLoopNote({ clipSec: 5, startSec: 0, slotSec: 5 }), null);
+  assert.equal(P.videoLoopNote({ clipSec: 0, startSec: 0, slotSec: 5 }), null);
+});
+
+test('slotReadout: {track: false} leaves the planned video track out (audio, GIFs on top)', () => {
+  const tl = { fps: 24, startFrame: 86400, marks: { in: 0, out: 119, durationFrames: 120 }, plannedTrack: { trackIndex: 2 } };
+  assert.equal(P.slotReadout(tl).detail, '5.0s · will place on V2');
+  const r = P.slotReadout(tl, { track: false });
+  assert.equal(r.detail, '5.0s');
+  assert.equal(r.text, 'Slot 01:00:00:00 → 01:00:04:23 · 5.0s');
+});
+
+test('metaLine: a shelf entry shows its creator where a YouTube one shows its channel', () => {
+  assert.equal(P.metaLine({ creator: 'Ann', duration: 12, height: 1080, fps: 25 }), 'Ann · 0:12 · 1080p25');
+  assert.equal(P.metaLine({ channel: 'Blender', creator: 'Ann', duration: 12 }), 'Blender · 0:12');
+});

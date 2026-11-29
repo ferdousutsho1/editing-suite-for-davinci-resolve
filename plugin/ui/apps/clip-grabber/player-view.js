@@ -10,6 +10,14 @@
 //   entry: a library:get view ({id, mediaId, title, channel, duration, fps, ...})
 //   opts: {onClose(), focusSearch(), pasteLink(), onDownloadAgain(entry), refreshContext(),
 //          focus (default true)}
+//   Open Shelf reuses the player for video, GIFs and stickers with:
+//     place(req) -> Promise<outcome>  instead of grabber:place (openshelf:place)
+//     kind: the entry's category ('video' | 'gif' | 'sticker'); GIFs and stickers go on
+//           top of the busy tracks, so the slot box doesn't name the lowest free track
+//     showAudioToggle: false hides Video / Video + Audio and sends no withAudio
+//     loopNote: true says "Repeats 3× to fill" when the clip is shorter than the slot
+//     sideEl: an element shown under the slot box (the licence)
+//     onPlaced(outcome): after a placement that worked
 // CG.mediaUrl(id): the URL for a media id (es-media://file/<id>); the dev mock
 // pre-seeds ClipGrabber.mediaUrl so the browser preview can play a local file.
 (function () {
@@ -73,6 +81,9 @@
     var triedProxy = false;
     var pendingSeek = null;
     var analysis = { state: 'analysing', cuts: [], filmstripUrl: null };
+    var showAudio = o.showAudioToggle !== false;
+    var placeFn = typeof o.place === 'function' ? o.place : function (req) { return suite.grabber.place(req); };
+    var onTop = o.kind === 'gif' || o.kind === 'sticker';
 
     // ---- DOM --------------------------------------------------------------
     var video = h('video', { class: 'pl-video', preload: 'metadata', playsinline: true, 'aria-label': 'Clip preview' });
@@ -100,10 +111,10 @@
 
     var segVideo = h('button', { class: 'seg-btn', type: 'button', role: 'radio', text: 'Video' });
     var segAudio = h('button', { class: 'seg-btn', type: 'button', role: 'radio', text: 'Video + Audio' });
-    var seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Import' }, segVideo, segAudio);
+    var seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Import', hidden: !showAudio }, segVideo, segAudio);
 
     var actions = h('div', { class: 'pl-actions' });
-    var side = h('div', { class: 'pl-side' }, titles, readout, seg, h('div', { class: 'grow' }), actions);
+    var side = h('div', { class: 'pl-side' }, titles, readout, o.sideEl || null, seg, h('div', { class: 'grow' }), actions);
 
     var scrub = CG.createScrubber({ onWindow: onWindow, onHandles: onHandles, onSeek: onScrubSeek });
     disposers.push(scrub.dispose);
@@ -119,7 +130,7 @@
 
     // ---- Rendering ----------------------------------------------------------
     function ctx() { return store.state.ctx; }
-    function withAudio() { var s = store.state.settings; return !!(s && s.importAudio); }
+    function withAudio() { var s = store.state.settings; return showAudio && !!(s && s.importAudio); }
 
     function renderTime(t) {
       timeLabel.textContent = P.fmtSec(t) + ' / ' + (F.clock(dur) || '0:00');
@@ -149,7 +160,7 @@
       var c = ctx();
       readout.classList.toggle('pl-readout--slot', mode === 'slot');
       if (mode === 'slot') {
-        var r = P.slotReadout(c.timeline);
+        var r = P.slotReadout(c.timeline, { track: !onTop });
         roLabel.textContent = 'Timeline slot';
         roRange.textContent = r.range;
         roDetail.textContent = r.detail;
@@ -222,6 +233,10 @@
         var w = P.slotWindow({ slotTlFrames: tl.marks.durationFrames, tlFps: tl.fps, clipFps: fps, clipDurationSec: dur, clipFrames: timing.frames });
         len = w ? w.lengthSec : Math.min(dur, tl.marks.durationFrames / tl.fps);
         note = P.slotNote(w, tl.marks.durationFrames, tl.fps);
+        // Open Shelf repeats a short clip to fill the slot (placer.js).
+        if (o.loopNote && w && w.shortByFrames > 0) {
+          note = P.videoLoopNote({ clipSec: dur, startSec: 0, slotSec: tl.marks.durationFrames / tl.fps }) || note;
+        }
       }
       if (next !== mode) {
         var was = mode;
@@ -450,6 +465,7 @@
       var audio = withAudio();
       // What the player shows: the placer refuses if Resolve has moved on since.
       var req = { entryId: entryId, mode: kind, withAudio: audio, expect: P.placeExpect(ctx()) };
+      if (!showAudio) delete req.withAudio;
       if (kind === 'slot') {
         // Slot: only the start; the length comes from the marks at the click.
         req.startSec = P.snapFrame(win.start, fps);
@@ -458,7 +474,7 @@
         req.endSec = P.snapFrame(handles.outSec, fps);
         if (!(req.endSec > req.startSec)) { Shell.toast(P.REASON_MESSAGES.EMPTY_RANGE, { kind: 'warn' }); return; }
       }
-      var p = inflight.run('place', function () { return suite.grabber.place(req); });
+      var p = inflight.run('place', function () { return placeFn(req); });
       if (!p) { Shell.toast(P.REASON_MESSAGES.BUSY, { kind: 'warn' }); return; }
       renderButtons();
       p.then(function (outcome) {
@@ -469,6 +485,7 @@
         if (outcome && outcome.copied) Shell.emit('library:changed', { reason: 'copy', entryId: outcome.entryId });
         if (outcome && outcome.reason === 'FILE_MISSING' && !disposed) showMissing('File missing', 'The file was moved or deleted.', true);
         if (outcome && outcome.ok && outcome.entryId === entryId) refreshTiming();
+        if (outcome && outcome.ok && o.onPlaced) o.onPlaced(outcome);
       }, function (err) {
         Shell.toast(Shell.errorText(err), { kind: 'error' });
       }).then(function () {

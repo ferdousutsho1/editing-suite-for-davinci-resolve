@@ -167,7 +167,7 @@ function cardView(item, okUrl) {
       code: String(l.code), name: text(l.name), creditRequired: !!l.creditRequired, commercialOk: !!l.commercialOk,
       derivativesOk: !!l.derivativesOk, creditLine: text(l.creditLine, MAX_CREDIT_LINE),
     } : null,
-    links: { source: !!https(item.sourceUrl), creator: !!https(item.creatorUrl) },
+    links: { source: !!https(item.sourceUrl), creator: !!https(item.creatorUrl), licence: !!(isObject(l) && https(l.url)) },
   };
 }
 
@@ -412,18 +412,34 @@ function registerOpenShelfIpc(rawIpcMain, deps) {
     return { baseDir, lines: await credits.list(baseDir) };
   });
 
+  // A licence's page: from the cached search result, or from the library entry (R24).
+  function licenceUrl(resultId, entryId) {
+    let holder;
+    if (resultId !== undefined) holder = resultOrThrow(resultId);
+    else if (isId(entryId)) holder = library.get(entryId);
+    else fail(MSG.BAD_LINK);
+    return holder && isObject(holder.licence) ? holder.licence.url : null;
+  }
+  // https only, and a real URL (not just the prefix).
+  const openable = (url) => {
+    if (!https(url) || url.length > MAX_URL) return false;
+    try { return new URL(url).protocol === 'https:'; } catch { return false; }
+  };
+
   // Pages the user may open in their own browser: a result's source or creator page, a
-  // source's "get a key" page. Named by id; only https.
+  // source's "get a key" page, the licence of a result or library entry. Named by id; only https.
   ipcMain.handle('openshelf:openLink', (_e, req) => {
-    const { link, resultId, sourceId } = isObject(req) ? req : {};
+    const { link, resultId, sourceId, entryId } = isObject(req) ? req : {};
     let url;
     if (link === 'source' || link === 'creator') {
       const r = resultOrThrow(resultId);
       url = link === 'source' ? r.sourceUrl : r.creatorUrl;
     } else if (link === 'key' && adapterById(sourceId)) {
       url = adapterById(sourceId).keyUrl;
+    } else if (link === 'licence') {
+      url = licenceUrl(resultId, entryId);
     } else fail(MSG.BAD_LINK);
-    if (!https(url)) fail(MSG.NO_LINK);
+    if (!openable(url)) fail(MSG.NO_LINK);
     return shell.openExternal(url).then(() => undefined);
   });
 

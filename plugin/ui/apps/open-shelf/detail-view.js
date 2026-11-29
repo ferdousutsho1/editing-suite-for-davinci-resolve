@@ -101,7 +101,8 @@
         h('span', { class: 'os-licence-badge', text: badge.label }),
         h('span', { class: 'os-licence-name', text: lic.name || 'Licence unclear' })),
       h('span', { class: 'os-licence-text', text: L.licenceText(item.licence) }),
-      lic.creditRequired && lic.creditLine ? h('span', { class: 'os-licence-credit' }, h('span', { class: 'os-licence-credit-label', text: 'Credit line ' }), lic.creditLine) : null);
+      lic.creditRequired && lic.creditLine ? h('span', { class: 'os-licence-credit' }, h('span', { class: 'os-licence-credit-label', text: 'Credit line ' }), lic.creditLine) : null,
+      item.links && item.links.licence ? OS.licenceLink(suite, { resultId: item.resultId }) : null);
 
     // ---- Right: versions
     var rendList = h('div', { class: 'os-rends', role: 'radiogroup', 'aria-labelledby': 'os-rends-h', 'aria-busy': 'true' },

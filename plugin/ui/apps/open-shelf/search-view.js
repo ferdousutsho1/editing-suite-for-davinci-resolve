@@ -10,6 +10,9 @@
 //   hooks.sources     openshelf:sources (browse-only ones are left out here)
 //   hooks.onOpen(item) a card was opened
 //   hooks.scroller()  the element that scrolls the app
+//   hooks.fieldAside  an element beside the search field (optional)
+//   hooks.footLead    an element beside the footer line (optional)
+//   hooks.beforeResults an element between the filters and the results (optional)
 (function () {
   var Shell = globalThis.Shell;
   var L = globalThis.OpenShelfLogic;
@@ -149,8 +152,12 @@
     var btnMore = h('button', { class: 'btn btn--md os-more', type: 'button', text: 'Load more', hidden: true });
     var foot = h('div', { class: 'os-foot', 'aria-live': 'polite' }, footText, btnMore);
     var panel = h('section', { class: 'os-results', 'aria-label': 'Search results', 'aria-busy': 'false' },
-      message, grid, attribution, foot);
-    var el = h('div', { class: 'os-search-view' }, field, tablist, filterRow, panel);
+      message, grid, attribution, hk.footLead ? h('div', { class: 'os-foot-row' }, hk.footLead, foot) : foot);
+    // hk.fieldAside sits beside the search field (the paste-a-link field), hk.footLead
+    // beside the footer (the timeline slot readout), hk.beforeResults above the grid (the queue).
+    var el = h('div', { class: 'os-search-view' },
+      hk.fieldAside ? h('div', { class: 'os-field-row' }, field, hk.fieldAside) : field,
+      tablist, filterRow, hk.beforeResults || null, panel);
 
     function request() {
       var query = input.value.trim();
