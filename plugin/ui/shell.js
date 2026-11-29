@@ -64,6 +64,13 @@
     search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'M20 20l-4-4' }]],
     library: [['rect', { x: 3, y: 3, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 14, y: 3, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 3, y: 14, width: 7, height: 7, rx: 1.5 }], ['rect', { x: 14, y: 14, width: 7, height: 7, rx: 1.5 }]],
     more: [['circle', { cx: 5, cy: 12, r: 1 }], ['circle', { cx: 12, cy: 12, r: 1 }], ['circle', { cx: 19, cy: 12, r: 1 }]],
+    shelf: [['path', { d: 'M3 20h18' }], ['path', { d: 'M3 12h18' }], ['rect', { x: 5, y: 4, width: 3, height: 8, rx: 0.5 }],
+      ['rect', { x: 9.5, y: 5, width: 3, height: 7, rx: 0.5 }], ['path', { d: 'M15 12l2.5-7 2.6 1-2.4 6' }],
+      ['rect', { x: 5, y: 14, width: 4, height: 6, rx: 0.5 }], ['rect', { x: 11, y: 15, width: 3, height: 5, rx: 0.5 }]],
+    image: [['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ['circle', { cx: 9, cy: 10, r: 1.8 }], ['path', { d: 'M21 16l-5-5-9 9' }]],
+    wave: [['path', { d: 'M3 12h2' }], ['path', { d: 'M7 8v8' }], ['path', { d: 'M11 5v14' }], ['path', { d: 'M15 9v6' }], ['path', { d: 'M19 11v2' }]],
+    play: [['path', { d: 'M8 5v14l11-7z', fill: 'currentColor' }]],
+    pause: [['rect', { x: 7, y: 5, width: 3.5, height: 14, rx: 1, fill: 'currentColor' }], ['rect', { x: 13.5, y: 5, width: 3.5, height: 14, rx: 1, fill: 'currentColor' }]],
   };
 
   function icon(name, size, strokeWidth) {

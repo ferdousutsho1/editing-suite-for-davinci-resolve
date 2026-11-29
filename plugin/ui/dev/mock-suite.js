@@ -471,6 +471,241 @@
     } },
   };
 
+  // ---- Open Shelf ----------------------------------------------------------------------
+  // Sources as openshelf:sources answers. Searches: Pixabay has no key (NO_KEY), Openverse
+  // is rate limited for SFX, NASA finds no SFX ("No results" while others have some), each
+  // other source has 20 results over pages. A query containing "fail" fails, "nothing"
+  // finds nothing, "stuck" brings the same results again from page 2 on (Load more, R11).
+  // Downloads run through the queue; renditionId 'webp' fails as ffmpeg would (R18).
+  // __mock.shelf: {searches, links, downloads, waveformMax()}.
+  settings.saveTo = settings.saveTo || 'project';
+  settings.sharedRoot = settings.sharedRoot || 'C:\\Users\\USER\\Documents\\Editing Suite\\Shared';
+  var SHELF_SOURCES = [
+    ['pexels', 'Pexels', ['video', 'image'], ['apiKey'], { apiKey: true }, null],
+    ['pixabay', 'Pixabay', ['image', 'video'], ['apiKey'], { apiKey: false }, null],
+    ['openverse', 'Openverse', ['image', 'gif', 'music', 'sfx'], ['clientId', 'clientSecret'], { clientId: false, clientSecret: false }, null],
+    ['wikimedia', 'Wikimedia Commons', ['video', 'image', 'gif', 'music', 'sfx'], [], {}, null],
+    ['freesound', 'Freesound', ['sfx', 'music'], ['clientId', 'clientSecret'], { clientId: true, clientSecret: true }, null],
+    ['nasa', 'NASA Images', ['video', 'image', 'sfx'], [], {}, null],
+    ['archive', 'Internet Archive', ['video', 'music'], [], {}, null],
+    ['ccmixter', 'ccMixter', ['music'], [], {}, null],
+    ['jamendo', 'Jamendo', ['music'], ['clientId'], { clientId: true }, 'Music provided by Jamendo'],
+    ['giphy', 'GIPHY', ['gif', 'sticker'], ['apiKey'], { apiKey: true }, 'Powered by GIPHY'],
+  ].map(function (s) {
+    return { id: s[0], name: s[1], categories: s[2], keyFields: s[3], hasKey: s[4], enabled: true, keyUrl: '', browseOnly: false, attribution: s[5] };
+  });
+  SHELF_SOURCES[4].loggedIn = false;
+  SHELF_SOURCES.push({ id: 'lottiefiles', name: 'LottieFiles', categories: ['sticker'], keyFields: [], hasKey: {}, enabled: true, keyUrl: '', browseOnly: true, attribution: null });
+
+  var LICENCES = {
+    pexels: { code: 'pexels', name: 'Pexels License', creditRequired: false, commercialOk: true, derivativesOk: true, creditLine: '' },
+    giphy: { code: 'giphy', name: 'GIPHY (non-commercial only)', creditRequired: false, commercialOk: false, derivativesOk: false, creditLine: '' },
+    cc0: { code: 'cc0', name: 'CC0 1.0 Universal', creditRequired: false, commercialOk: true, derivativesOk: true, creditLine: '' },
+    by: { code: 'cc-by', name: 'CC BY 4.0', creditRequired: true, commercialOk: true, derivativesOk: true, creditLine: '' },
+    nc: { code: 'cc-by-nc', name: 'CC BY-NC 4.0', creditRequired: true, commercialOk: false, derivativesOk: true, creditLine: '' },
+    unknown: { code: 'unknown', name: 'Licence unclear', creditRequired: false, commercialOk: false, derivativesOk: false, creditLine: '' },
+  };
+  var CYCLE = ['cc0', 'by', 'cc0', 'nc', 'by', 'unknown'];
+  var COLORS = ['#1b2b33', '#202833', '#2b2420', '#22282e', '#2f2533', '#2c2a24', '#2a2a2e', '#1d2a2a'];
+  var WORDS = ['wide shot', 'close-up', 'slow motion', 'loop', 'at dusk', 'from above', 'take 2', 'soft', 'hard hit', 'long'];
+  var svgUrl = function (svg) { return 'data:image/svg+xml,' + encodeURIComponent(svg); };
+  function thumbFor(n, sticker) {
+    var c = COLORS[n % COLORS.length];
+    if (sticker) return svgUrl('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="70" fill="#f0a24a"/><circle cx="75" cy="85" r="10" fill="#1a1206"/><circle cx="125" cy="85" r="10" fill="#1a1206"/></svg>');
+    return svgUrl('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="' + c + '"/><rect y="' + (90 + (n % 5) * 12) + '" width="320" height="90" fill="#12303a" opacity="0.7"/></svg>');
+  }
+  function wavePng(n) {
+    var bars = '';
+    for (var i = 0; i < 60; i++) {
+      var hgt = Math.max(4, Math.round(Math.abs(Math.sin((i + n) / 4)) * 50 * Math.sin(Math.PI * (i + 1) / 61)));
+      bars += '<rect x="' + i * 5 + '" y="' + (30 - hgt / 2) + '" width="3" height="' + hgt + '" fill="#f0a24a"/>';
+    }
+    return svgUrl('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60">' + bars + '</svg>');
+  }
+  function peaksFor(n, count) {
+    var out = [];
+    for (var i = 0; i < count; i++) out.push(Math.sin(Math.PI * (i + 1) / (count + 1)) * (0.3 + 0.7 * Math.abs(Math.sin((i * 7 + n) / 5))));
+    return out;
+  }
+  var PER_SOURCE = 20;
+  function shelfItem(source, category, query, n) {
+    var audio = category === 'music' || category === 'sfx';
+    var lic = source.id === 'pexels' ? 'pexels' : source.id === 'giphy' ? 'giphy' : CYCLE[n % CYCLE.length];
+    var licence = Object.assign({}, LICENCES[lic]);
+    var title = query.charAt(0).toUpperCase() + query.slice(1) + ', ' + WORDS[n % WORDS.length] + (n > 9 ? ' ' + n : '');
+    if (licence.creditRequired) licence.creditLine = '"' + title + '" by Creator ' + (n + 1) + ' (' + source.name + ') — ' + licence.name;
+    var item = {
+      resultId: source.id + ':' + category + '-' + n, source: source.id, sourceId: category + '-' + n, category: category,
+      title: title, creator: 'Creator ' + (n + 1),
+      thumbnail: audio ? null : thumbFor(n, category === 'sticker'),
+      preview: null, waveform: null, duration: null, width: null, height: null, licence: licence,
+      links: { source: true, creator: n % 3 !== 2 },
+    };
+    if (audio) {
+      item.duration = category === 'sfx' ? 1 + (n % 6) : 60 + n * 13;
+      item.preview = { kind: 'audio', url: 'dev/sample.mp4' };
+      item.waveform = source.id === 'freesound' ? { kind: 'image', url: wavePng(n) }
+        : source.id === 'wikimedia' ? { kind: 'peaks', peaks: peaksFor(n, 400) } : { kind: 'lazy' };
+    } else if (category === 'video') {
+      item.duration = 5 + n * 4;
+      item.width = n % 4 === 3 ? 1080 : 1920;
+      item.height = n % 4 === 3 ? 1920 : 1080;
+      item.preview = { kind: 'video', url: 'dev/sample.mp4' };
+    } else {
+      item.width = 1600;
+      item.height = n % 3 === 0 ? 1600 : 900;
+      if (category !== 'image') item.preview = { kind: 'image', url: thumbFor(n + 3, category === 'sticker') };
+    }
+    return item;
+  }
+  function renditionsFor(item) {
+    if (item.category === 'video') {
+      return [[3840, 2160, 142e6], [1920, 1080, 38e6], [1280, 720, 17e6], [640, 360, 5e6]].map(function (r, i) {
+        return { id: 'v' + i, label: r[0] + '×' + r[1], ext: 'mp4', width: r[0], height: r[1], fps: 25, sizeBytes: r[2], auth: null };
+      });
+    }
+    if (item.category === 'image') {
+      return [['original', 4000, 3000, 6.1e6], ['large', 1880, 1410, 0.9e6], ['medium', 940, 705, 0.2e6]].map(function (r) {
+        return { id: r[0], label: r[0], ext: 'jpg', width: r[1], height: r[2], fps: null, sizeBytes: r[3], auth: null };
+      });
+    }
+    if (item.category === 'gif' || item.category === 'sticker') {
+      var list = [{ id: 'webp', label: 'WebP', ext: 'webp', width: 480, height: 270, fps: null, sizeBytes: 0.8e6, auth: null }];
+      if (item.category === 'gif') list.push({ id: 'mp4', label: 'MP4', ext: 'mp4', width: 480, height: 270, fps: null, sizeBytes: 0.3e6, auth: null });
+      list.push({ id: 'gif', label: 'GIF', ext: 'gif', width: 480, height: 270, fps: null, sizeBytes: 2.4e6, auth: null });
+      return list;
+    }
+    if (item.source === 'freesound') {
+      return [{ id: 'preview-hq', label: 'Preview quality (MP3)', ext: 'mp3', width: null, height: null, fps: null, sizeBytes: 0.4e6, auth: null },
+        { id: 'original', label: 'Original file', ext: 'wav', width: null, height: null, fps: null, sizeBytes: 2.2e6, auth: 'freesound' }];
+    }
+    return [{ id: 'mp3', label: 'MP3', ext: 'mp3', width: null, height: null, fps: null, sizeBytes: 4.2e6, auth: null }];
+  }
+
+  var shelfResults = {};
+  var shelfJobs = [];
+  var shelfListeners = [];
+  var shelfLog = { searches: [], links: [], downloads: [], waveformActive: 0, waveformMax: 0 };
+  var emitShelf = function () { var j = clone(shelfJobs); shelfListeners.forEach(function (fn) { fn(j); }); };
+  var shelfError = function (channel, msg) { return wait(300).then(function () { throw remoteError(channel, msg); }); };
+
+  function shelfSearch(req) {
+    var r = req || {};
+    var query = typeof r.query === 'string' ? r.query.trim() : '';
+    shelfLog.searches.push(clone(r));
+    if (!query) return shelfError('openshelf:search', 'Type something to search.');
+    if (/fail/i.test(query)) return shelfError('openshelf:search', 'Took too long');
+    var cursor = r.cursor || {};
+    var candidates = SHELF_SOURCES.filter(function (s) {
+      return !s.browseOnly && s.categories.indexOf(r.category) !== -1 && (!r.sourceIds || r.sourceIds.indexOf(s.id) !== -1);
+    });
+    var status = {};
+    var next = {};
+    var items = [];
+    var more = false;
+    var take = Math.max(1, Math.ceil(30 / Math.max(1, candidates.length)));
+    candidates.forEach(function (s) {
+      var at = cursor[s.id] || { page: 1, skip: 0 };
+      if (at.done) { status[s.id] = 'exhausted'; next[s.id] = { done: true }; return; }
+      if (s.id === 'pixabay') { status[s.id] = { error: 'NO_KEY', message: 'Add a key in Settings' }; next[s.id] = at; return; }
+      if (s.id === 'openverse' && r.category === 'sfx') {
+        status[s.id] = { error: 'RATE_LIMITED', message: 'Rate limited — try again in a minute', retryAfterSec: 60 };
+        next[s.id] = at;
+        more = true;
+        return;
+      }
+      var total = /nothing/i.test(query) || (s.id === 'nasa' && r.category === 'sfx') ? 0 : PER_SOURCE;
+      // "stuck": page 2 on gives page 1 again, and the cursor never ends.
+      var from = /stuck/i.test(query) ? 0 : (at.page - 1) * take;
+      for (var n = from; n < Math.min(total, from + take); n++) {
+        var it = shelfItem(s, r.category, query, n);
+        if (r.filters && r.filters.badge && [].concat(r.filters.badge).indexOf(window.OpenShelfLogic.badgeFor(it.licence).badge) === -1) continue;
+        shelfResults[it.resultId] = it;
+        items.push(it);
+      }
+      status[s.id] = 'ok';
+      if (/stuck/i.test(query) || from + take < total) { next[s.id] = { page: at.page + 1, skip: 0 }; more = true; } else next[s.id] = { done: true };
+    });
+    return wait(500, { items: clone(items), cursor: more ? next : null, status: status });
+  }
+
+  function runShelfJob(job, failMessage) {
+    var steps = [];
+    for (var p = 0; p <= 100; p += 10) steps.push({ status: 'downloading', percent: p, speedBps: 6.2 * 1048576, etaSec: Math.round((100 - p) / 10) });
+    if (failMessage) steps.push({ status: 'converting', percent: null, speedBps: null, etaSec: null });
+    var i = 0;
+    var timer = setInterval(function () {
+      if (job.status === 'cancelled') { clearInterval(timer); return; }
+      var s = steps[i++];
+      if (s) Object.assign(job, s);
+      else {
+        clearInterval(timer);
+        Object.assign(job, { percent: null, speedBps: null, etaSec: null });
+        if (failMessage) Object.assign(job, { status: 'error', message: failMessage, code: 'WEBP_CONVERT_FAILED' });
+        else Object.assign(job, { status: 'done', entryId: 'mock-shelf-entry-' + job.id });
+      }
+      emitShelf();
+    }, 250);
+  }
+
+  window.suite.shelf = {
+    sources: function () { return wait(20, clone(SHELF_SOURCES)); },
+    search: shelfSearch,
+    detail: function (resultId) {
+      var it = shelfResults[resultId];
+      if (!it) return shelfError('openshelf:detail', 'That result has expired — search again.');
+      return wait(250, { result: clone(it), renditions: renditionsFor(it) });
+    },
+    waveform: function (resultId) {
+      var it = shelfResults[resultId];
+      if (!it || !it.waveform || it.waveform.kind !== 'lazy') return shelfError('openshelf:waveform', 'No waveform for this result.');
+      shelfLog.waveformActive++;
+      shelfLog.waveformMax = Math.max(shelfLog.waveformMax, shelfLog.waveformActive);
+      return wait(400, { peaks: peaksFor(resultId.length * 3, 300) }).then(function (v) { shelfLog.waveformActive--; return v; });
+    },
+    download: function (req) {
+      var r = req || {};
+      var it = shelfResults[r.resultId];
+      shelfLog.downloads.push(clone(r));
+      if (!it) return shelfError('openshelf:download', 'That result has expired — search again.');
+      var job = { id: 'shelf-job-' + Date.now() + '-' + shelfJobs.length, title: it.title, thumbnail: it.thumbnail,
+        status: 'queued', percent: null, speedBps: null, etaSec: null, message: null, code: null, entryId: null, url: null, videoId: null, height: null };
+      shelfJobs.push(job);
+      emitShelf();
+      setTimeout(function () { runShelfJob(job, r.renditionId === 'webp' ? "This WebP couldn't be converted. Try the GIF version." : null); }, 300);
+      return wait(60, job.id);
+    },
+    cancel: function (id) {
+      shelfJobs.forEach(function (j) { if (j.id === id && j.status !== 'done' && j.status !== 'error') { j.status = 'cancelled'; j.percent = null; } });
+      emitShelf();
+      return wait(10);
+    },
+    list: function () { return wait(10, clone(shelfJobs)); },
+    browse: function (siteId) { console.log('[mock] browse', siteId); return wait(10); },
+    ingest: function (req) { console.log('[mock] ingest', req); return wait(50, 'shelf-job-ingest'); },
+    pasteLink: function (req) { console.log('[mock] pasteLink', req); return wait(50, 'shelf-job-paste'); },
+    place: function (req) { console.log('[mock] shelf place', req); return wait(300, { ok: true, mode: req && req.mode, warnings: [] }); },
+    credits: function () { return wait(20, { baseDir: null, lines: [] }); },
+    openLink: function (req) { shelfLog.links.push(clone(req)); console.log('[mock] openLink', JSON.stringify(req)); return wait(10); },
+    onJobs: function (cb) { shelfListeners.push(cb); return function () { shelfListeners = shelfListeners.filter(function (f) { return f !== cb; }); }; },
+    onCaptured: function () { return function () {}; },
+    onToast: function () { return function () {}; },
+  };
+  window.suite.secrets = {
+    set: function () { return wait(20, { hasKey: true }); },
+    clear: function () { return wait(20); },
+    test: function () { return wait(400, { ok: true, message: 'Works.' }); },
+  };
+  window.suite.freesound = {
+    login: function () { SHELF_SOURCES[4].loggedIn = true; return wait(600, { loggedIn: true }); },
+    logout: function () { SHELF_SOURCES[4].loggedIn = false; return wait(100, { loggedIn: false }); },
+  };
+  // The renderer only puts https preview-host URLs in src; the mock's are local or data: URLs.
+  window.OpenShelf = window.OpenShelf || {};
+  window.OpenShelf.previewUrl = function (u) {
+    return typeof u === 'string' && (/^https:\/\//.test(u) || /^data:image\/svg\+xml,/.test(u) || /^dev\/[\w.-]+$/.test(u)) ? u : null;
+  };
+
   // The URL behind a mock media id (es-media:// does not exist in a browser).
   var brokenMedia = q.get('media') === 'broken';
   function mediaUrl(id) {
@@ -492,6 +727,7 @@
     probes: probes,
     places: places,
     searches: searches,
+    shelf: { log: shelfLog, waveformMax: function () { return shelfLog.waveformMax; } },
     proxyCalls: function () { return proxyCalls; },
     mediaUrl: mediaUrl,
     // Fires analysis:ready as main would once an entry's analysis finishes.

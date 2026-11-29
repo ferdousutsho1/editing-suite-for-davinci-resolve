@@ -1,0 +1,245 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const L = require('../plugin/ui/apps/open-shelf/shelf-logic');
+const { classify } = require('../plugin/apps/open-shelf/licence');
+
+const card = (source, id, extra) => ({ resultId: `${source}:${id}`, source, sourceId: String(id), ...extra });
+
+// ---- mergePage ----------------------------------------------------------------------
+
+test('mergePage appends items and drops a resultId it already has', () => {
+  let s = L.mergePage(L.emptyState(), {
+    items: [card('pexels', 1), card('nasa', 2)],
+    cursor: { pexels: { page: 2, skip: 0 }, nasa: { page: 2, skip: 0 } },
+    status: { pexels: 'ok', nasa: 'ok' },
+  });
+  s = L.mergePage(s, {
+    items: [card('pexels', 1), card('pexels', 3)],
+    cursor: { pexels: { page: 3, skip: 0 }, nasa: { page: 2, skip: 0 } },
+    status: { pexels: 'ok', nasa: 'ok' },
+  });
+  assert.deepEqual(s.items.map((i) => i.resultId), ['pexels:1', 'nasa:2', 'pexels:3']);
+  assert.equal(s.added, 1);
+  assert.deepEqual(s.counts, { pexels: 2, nasa: 1 });
+  assert.equal(s.done, false);
+});
+
+test('mergePage does not change the state it was given', () => {
+  const before = L.emptyState();
+  L.mergePage(before, { items: [card('pexels', 1)], cursor: null, status: { pexels: 'ok' } });
+  assert.equal(before.items.length, 0);
+  assert.deepEqual(before.counts, {});
+});
+
+test('mergePage sets done only when every source is exhausted or errored', () => {
+  // One source has more, one is finished: not done.
+  let s = L.mergePage(L.emptyState(), {
+    items: [card('pexels', 1)],
+    cursor: { pexels: { page: 2, skip: 0 }, nasa: { done: true } },
+    status: { pexels: 'ok', nasa: 'ok' },
+  });
+  assert.equal(s.done, false);
+  // A rate-limited source keeps the cursor alive, but every source is now finished or failing.
+  s = L.mergePage(s, {
+    items: [],
+    cursor: { pexels: { page: 2, skip: 0 }, nasa: { done: true } },
+    status: { pexels: { error: 'RATE_LIMITED', message: 'Rate limited — try again in a minute' }, nasa: 'exhausted' },
+  });
+  assert.equal(s.done, true);
+  assert.ok(s.cursor, 'the cursor is kept, so Load more can try again');
+  // A source switched off or without a key counts as finished too.
+  s = L.mergePage(L.emptyState(), {
+    items: [card('pexels', 1)],
+    cursor: { pexels: { page: 2, skip: 0 }, pixabay: { page: 1, skip: 0 }, nasa: { page: 1, skip: 0 } },
+    status: { pexels: 'ok', pixabay: { error: 'NO_KEY', message: 'Add a key in Settings' }, nasa: 'off' },
+  });
+  assert.equal(s.done, false);
+  // No cursor at all: the aggregator has nothing more.
+  s = L.mergePage(L.emptyState(), { items: [card('pexels', 1)], cursor: null, status: { pexels: 'ok' } });
+  assert.equal(s.done, true);
+});
+
+test('loadMode: auto-loads only while pages bring new items (R11), else a button, else nothing', () => {
+  const more = { pexels: { page: 2, skip: 0 } };
+  let s = L.mergePage(L.emptyState(), { items: [card('pexels', 1)], cursor: more, status: { pexels: 'ok' } });
+  assert.equal(L.loadMode(s), 'auto');
+  // A page with nothing new (a source keeps failing, so the cursor stays alive): stop auto-loading.
+  s = L.mergePage(s, { items: [card('pexels', 1)], cursor: more, status: { pexels: 'ok' } });
+  assert.equal(s.added, 0);
+  assert.equal(L.loadMode(s), 'button');
+  // Every source failed: done, but the cursor is still there to try again.
+  s = L.mergePage(s, { items: [], cursor: more, status: { pexels: { error: 'TIMEOUT', message: 'Took too long' } } });
+  assert.equal(L.loadMode(s), 'button');
+  s = L.mergePage(s, { items: [card('pexels', 2)], cursor: null, status: { pexels: 'ok' } });
+  assert.equal(L.loadMode(s), 'none');
+  assert.equal(L.loadMode(L.emptyState()), 'none');
+});
+
+// ---- chipFor -------------------------------------------------------------------------
+
+const openverse = { id: 'openverse', name: 'Openverse', enabled: true };
+
+test('chipFor: rate limited is a warning with the aggregator wording', () => {
+  const c = L.chipFor(openverse, { error: 'RATE_LIMITED' });
+  assert.equal(c.tone, 'warn');
+  assert.equal(c.label, 'Rate limited — try again in a minute');
+  assert.match(c.title, /Openverse/);
+});
+
+test('chipFor: ok, a missing key, off in Settings, other errors', () => {
+  assert.deepEqual(L.chipFor(openverse, 'ok'), { label: '', tone: 'ok', title: 'Openverse', inactive: false });
+  assert.deepEqual(L.chipFor(openverse, undefined), { label: '', tone: 'ok', title: 'Openverse', inactive: false });
+  const key = L.chipFor({ id: 'pixabay', name: 'Pixabay' }, { error: 'NO_KEY', message: 'Add a key in Settings' });
+  assert.equal(key.label, 'Add a key in Settings');
+  assert.equal(key.tone, 'off');
+  assert.equal(key.inactive, true);
+  const off = L.chipFor({ id: 'nasa', name: 'NASA Images', enabled: false }, undefined);
+  assert.equal(off.tone, 'off');
+  assert.equal(off.inactive, true);
+  assert.equal(L.chipFor(openverse, 'off').inactive, true);
+  const bad = L.chipFor(openverse, { error: 'KEY_REJECTED', message: 'Key rejected' });
+  assert.equal(bad.tone, 'error');
+  assert.equal(bad.label, 'Key rejected');
+  assert.equal(L.chipFor(openverse, { error: 'ERROR' }).label, "Couldn't reach Openverse");
+  assert.equal(L.chipFor(openverse, { error: 'TIMEOUT', message: 'Took too long' }).tone, 'warn');
+});
+
+test('chipFor: "No results" for a source with nothing while others had items (R12)', () => {
+  const none = L.chipFor(openverse, 'ok', { count: 0, total: 12 });
+  assert.equal(none.label, 'No results');
+  assert.equal(none.tone, 'off');
+  assert.equal(none.inactive, false);
+  assert.equal(L.chipFor(openverse, 'exhausted', { count: 0, total: 3 }).label, 'No results');
+  assert.equal(L.chipFor(openverse, 'ok', { count: 0, total: 0 }).label, '');
+  assert.equal(L.chipFor(openverse, 'ok', { count: 4, total: 12 }).label, '');
+});
+
+// ---- badges and licences -------------------------------------------------------------
+
+test('badgeFor is licence.js classify; no licence at all is "Licence unclear"', () => {
+  const cc0 = { code: 'cc0', commercialOk: true, derivativesOk: true, creditRequired: false };
+  const by = { code: 'cc-by', commercialOk: true, derivativesOk: true, creditRequired: true };
+  const nc = { code: 'giphy', commercialOk: false, derivativesOk: false, creditRequired: false };
+  for (const l of [cc0, by, nc]) assert.deepEqual(L.badgeFor(l), classify(l));
+  assert.deepEqual(L.badgeFor(null), { badge: 'nc', label: 'Licence unclear' });
+  assert.equal(L.BADGE_SHORT.free, 'No credit');
+  assert.equal(L.BADGE_SHORT.credit, 'Credit');
+  assert.equal(L.BADGE_SHORT.nc, 'Non-commercial');
+});
+
+test('licenceText says what the badge allows', () => {
+  assert.match(L.licenceText({ code: 'cc0', commercialOk: true, derivativesOk: true }), /No credit needed/);
+  assert.match(L.licenceText({ code: 'cc-by', commercialOk: true, derivativesOk: true, creditRequired: true }), /credit/i);
+  assert.match(L.licenceText({ code: 'giphy', commercialOk: false }), /non-commercial/i);
+  assert.match(L.licenceText({ code: 'cc-by-nd', commercialOk: true, derivativesOk: false, creditRequired: true }), /unchanged/i);
+  assert.match(L.licenceText(null), /couldn't be confirmed/);
+});
+
+// ---- shouldLoadMore ------------------------------------------------------------------
+
+test('shouldLoadMore: within 600 px of the bottom, not while loading or done', () => {
+  assert.equal(L.shouldLoadMore(500, 400, false, false), true);
+  assert.equal(L.shouldLoadMore(500, 400, true, false), false);
+  assert.equal(L.shouldLoadMore(500, 400, false, true), false);
+  assert.equal(L.shouldLoadMore(1000, 400, false, false), true);
+  assert.equal(L.shouldLoadMore(1001, 400, false, false), false);
+  assert.equal(L.shouldLoadMore(NaN, 400, false, false), false);
+});
+
+// ---- renditions ----------------------------------------------------------------------
+
+test('renditionLabel: size, rate and file size, parts dropped when unknown', () => {
+  assert.equal(L.renditionLabel({ width: 3840, height: 2160, fps: 25, sizeBytes: 120e6 }), '3840×2160 · 25 fps · ~120 MB');
+  assert.equal(L.renditionLabel({ width: 1920, height: 1080, fps: 30 }), '1920×1080 · 30 fps');
+  assert.equal(L.renditionLabel({ width: 1920, height: 1080, fps: 29.97, sizeBytes: null }), '1920×1080 · 29.97 fps');
+  assert.equal(L.renditionLabel({ label: 'MP3', sizeBytes: 4.2e6 }), 'MP3 · ~4.2 MB');
+  assert.equal(L.renditionLabel({ label: 'Original file' }), 'Original file');
+  assert.equal(L.renditionLabel({}), '');
+});
+
+test('orderRenditions: GIPHY gif first and webp last (R18); others keep their order', () => {
+  const giphy = [{ id: 'webp', ext: 'webp' }, { id: 'mp4', ext: 'mp4' }, { id: 'gif', ext: 'gif' }];
+  assert.deepEqual(L.orderRenditions('gif', giphy).map((r) => r.id), ['gif', 'mp4', 'webp']);
+  assert.deepEqual(L.orderRenditions('sticker', [{ id: 'webp', ext: 'webp' }, { id: 'gif', ext: 'gif' }]).map((r) => r.id), ['gif', 'webp']);
+  const pexels = [{ id: 'a', ext: 'mp4' }, { id: 'b', ext: 'mp4' }];
+  assert.deepEqual(L.orderRenditions('video', pexels).map((r) => r.id), ['a', 'b']);
+  assert.deepEqual(L.orderRenditions('image', [{ id: 'w', ext: 'webp' }, { id: 'j', ext: 'jpg' }]).map((r) => r.id), ['w', 'j']);
+});
+
+test('defaultRendition: gif for GIPHY, the biggest up to 1080p for video, else the first usable', () => {
+  const giphy = L.orderRenditions('gif', [{ id: 'webp', ext: 'webp' }, { id: 'gif', ext: 'gif' }, { id: 'mp4', ext: 'mp4' }]);
+  assert.equal(L.defaultRendition('gif', giphy), 'gif');
+  const video = [
+    { id: '4k', width: 3840, height: 2160 }, { id: 'hd', width: 1920, height: 1080 }, { id: 'sd', width: 1280, height: 720 },
+  ];
+  assert.equal(L.defaultRendition('video', video), 'hd');
+  assert.equal(L.defaultRendition('video', [{ id: 'p', width: 1080, height: 1920 }, { id: 'q', width: 720, height: 1280 }]), 'p');
+  assert.equal(L.defaultRendition('video', [{ id: 'only4k', width: 3840, height: 2160 }]), 'only4k');
+  const sounds = [{ id: 'original', auth: 'freesound' }, { id: 'preview-hq' }];
+  assert.equal(L.defaultRendition('sfx', sounds, { loggedIn: false }), 'preview-hq');
+  assert.equal(L.defaultRendition('sfx', sounds, { loggedIn: true }), 'original');
+  assert.equal(L.defaultRendition('sfx', []), null);
+});
+
+test('downloadLabel names what is downloaded', () => {
+  assert.equal(L.downloadLabel('video', { width: 3840, height: 2160 }), 'Download 2160p');
+  assert.equal(L.downloadLabel('video', { width: 1080, height: 1920 }), 'Download 1080p');
+  assert.equal(L.downloadLabel('image', { width: 4000, height: 3000, ext: 'jpg' }), 'Download 4000×3000');
+  assert.equal(L.downloadLabel('gif', { ext: 'gif', width: 480, height: 270 }), 'Download GIF');
+  assert.equal(L.downloadLabel('music', { ext: 'mp3' }), 'Download MP3');
+  assert.equal(L.downloadLabel('music', null), 'Download');
+});
+
+// ---- filters, tabs, folders ----------------------------------------------------------
+
+test('the tabs are the six Open Shelf categories, in order', () => {
+  assert.deepEqual(L.CATEGORIES.map((c) => c[0]), ['music', 'sfx', 'video', 'image', 'gif', 'sticker']);
+  assert.equal(L.isAudio('music'), true);
+  assert.equal(L.isAudio('sfx'), true);
+  assert.equal(L.isAudio('gif'), false);
+});
+
+test('buildFilters turns the selects into the search request filters', () => {
+  assert.deepEqual(L.buildFilters('sfx', { licence: 'any', length: 'any' }), {});
+  assert.deepEqual(L.buildFilters('sfx', { licence: 'free', length: 'short' }), { badge: 'free', maxSec: 3 });
+  assert.deepEqual(L.buildFilters('sfx', { length: 'mid' }), { minSec: 3, maxSec: 30 });
+  assert.deepEqual(L.buildFilters('music', { length: 'long' }), { minSec: 180 });
+  assert.deepEqual(L.buildFilters('image', { length: 'short', orientation: 'portrait' }), { orientation: 'portrait' });
+  assert.deepEqual(L.buildFilters('music', { orientation: 'portrait' }), {});
+  assert.equal(L.filterOptions('image').lengths, null);
+  assert.equal(L.filterOptions('music').orientation, false);
+  assert.equal(L.filterOptions('video').orientation, true);
+});
+
+test('searchKey ignores source order', () => {
+  const a = L.searchKey({ query: 'rain', category: 'sfx', sourceIds: ['a', 'b'], filters: { badge: 'free' } });
+  const b = L.searchKey({ query: 'rain', category: 'sfx', sourceIds: ['b', 'a'], filters: { badge: 'free' } });
+  assert.equal(a, b);
+  assert.notEqual(a, L.searchKey({ query: 'rain', category: 'music', sourceIds: ['a', 'b'], filters: { badge: 'free' } }));
+});
+
+test('whereText says where the file goes', () => {
+  assert.equal(L.whereText('global', 'video', 'C:\\Users\\me\\Documents\\Editing Suite\\Shared'),
+    'C:\\Users\\me\\Documents\\Editing Suite\\Shared\\Open Shelf\\Videos — reusable in every project');
+  assert.equal(L.whereText('project', 'sfx', 'X'), "Open Shelf\\SFX in this project's folder — this project only");
+});
+
+// ---- cards ---------------------------------------------------------------------------
+
+test('durationBadge: the length, else GIF / Sticker, else nothing', () => {
+  assert.equal(L.durationBadge({ duration: 18, category: 'video' }), '0:18');
+  assert.equal(L.durationBadge({ duration: null, category: 'gif' }), 'GIF');
+  assert.equal(L.durationBadge({ category: 'sticker' }), 'Sticker');
+  assert.equal(L.durationBadge({ category: 'image' }), '');
+});
+
+test('bars: peaks down-sampled to n bars between 0 and 1', () => {
+  const b = L.bars([0, 0.5, -1, 0.25], 2);
+  assert.deepEqual(b, [0.5, 1]);
+  assert.equal(L.bars([], 10).length, 0);
+  assert.equal(L.bars([0.1, 0.2], 10).length, 2);
+  assert.deepEqual(L.bars([0, 0, 0], 3), [0, 0, 0]);
+});
+
