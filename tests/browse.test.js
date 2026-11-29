@@ -313,3 +313,55 @@ test('openBrowse: the context menu offers Add to Open Shelf on site media only, 
   h.win.emit('closed');
   fs.rmSync(h.capturesDir, { recursive: true, force: true });
 });
+
+// ---- fix round 1
+
+test('openBrowse: a subframe redirect off the site is cancelled silently; a main-frame one still opens externally', () => {
+  const h = harness();
+  openBrowse('tenor', h.deps);
+  const redirect = (url, isMainFrame, positional) => {
+    const e = { url, preventDefault() { this.prevented = true; } };
+    if (isMainFrame !== undefined && !positional) e.isMainFrame = isMainFrame;
+    if (positional) h.wc.emit('will-redirect', e, url, false, isMainFrame);
+    else h.wc.emit('will-redirect', e);
+    return e;
+  };
+  const sub = redirect('https://ads.example/x', false);
+  assert.equal(sub.prevented, true);
+  const subOld = redirect('https://ads.example/y', false, true);
+  assert.equal(subOld.prevented, true, 'the deprecated positional isMainFrame is read too');
+  assert.deepEqual(h.toasts, []);
+  assert.deepEqual(h.external, []);
+  assert.equal(redirect('https://media.tenor.com/ok', false).prevented, undefined, 'an allowed subframe redirect is left alone');
+  assert.equal(redirect('https://example.com/main', true).prevented, true);
+  assert.deepEqual(h.toasts, ['Opened outside Open Shelf']);
+  assert.deepEqual(h.external, ['https://example.com/main']);
+  h.win.emit('closed');
+  fs.rmSync(h.capturesDir, { recursive: true, force: true });
+});
+
+test('openBrowse: if the captures folder cannot be made, the download is cancelled, not left to a Save As dialog', () => {
+  const h = harness();
+  const fsFail = { ...fs, mkdirSync: () => { throw new Error('EACCES'); } };
+  openBrowse('tenor', { ...h.deps, fs: fsFail });
+  const item = fakeItem({ url: 'https://media.tenor.com/a.gif', filename: 'a.gif' });
+  h.sess.emit('will-download', {}, item, h.wc);
+  assert.equal(item.cancelled, true);
+  assert.equal(item.savePath, undefined);
+  assert.deepEqual(h.toasts, ["Couldn't save the download."]);
+  assert.equal(h.captures.size, 0);
+  h.win.emit('closed');
+  fs.rmSync(h.capturesDir, { recursive: true, force: true });
+});
+
+test('openBrowse: a download from another webContents on the same partition is cancelled, not left to a Save As dialog', () => {
+  const h = harness();
+  openBrowse('tenor', h.deps);
+  const item = fakeItem({ url: 'https://media.tenor.com/a.gif', filename: 'a.gif' });
+  h.sess.emit('will-download', {}, item, new EventEmitter());
+  assert.equal(item.cancelled, true);
+  assert.equal(item.savePath, undefined);
+  assert.deepEqual(h.captured, []);
+  h.win.emit('closed');
+  fs.rmSync(h.capturesDir, { recursive: true, force: true });
+});

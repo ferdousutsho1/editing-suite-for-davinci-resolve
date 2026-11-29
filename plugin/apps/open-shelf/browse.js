@@ -137,6 +137,10 @@ function openBrowse(siteId, {
     const target = typeof first === 'string' ? first : (event && event.url) || '';
     if (allowedHost(siteId, target)) return;
     event.preventDefault();
+    // will-redirect also fires for iframes (ads, embeds): those are only stopped, never
+    // sent to the user's browser. isMainFrame is on the event; older Electron passes it 3rd.
+    const isMainFrame = event && typeof event.isMainFrame === 'boolean' ? event.isMainFrame : args[2] !== false;
+    if (!isMainFrame) return;
     tell(TOAST_OUTSIDE);
     safeOpenExternal(openExternal, target);
   };
@@ -149,7 +153,8 @@ function openBrowse(siteId, {
 
   // Downloads: kept only when acceptDownload says so; metadata is read from the page at that moment.
   const onWillDownload = (event, item, sourceWc) => {
-    if (sourceWc && sourceWc !== wc) return; // another window on the same partition
+    // Not ours (another window on the same partition): cancel, or Electron asks where to save it.
+    if (sourceWc && sourceWc !== wc) { item.cancel(); return; }
     const url = item.getURL();
     const verdict = acceptDownload({ siteId, url, filename: item.getFilename(), totalBytes: item.getTotalBytes() });
     if (!verdict.ok) {
@@ -159,7 +164,13 @@ function openBrowse(siteId, {
     }
     const captureId = randomUUID();
     const file = path.join(capturesDir, captureFileName(captureId, verdict.ext));
-    fs.mkdirSync(capturesDir, { recursive: true });
+    try {
+      fs.mkdirSync(capturesDir, { recursive: true });
+    } catch {
+      item.cancel(); // without a save path Electron would show Save As and keep the file anywhere
+      tell("Couldn't save the download.");
+      return;
+    }
     item.setSavePath(file); // must happen now, or Electron asks where to save
     const pageUrl = (() => { try { return wc.getURL(); } catch { return ''; } })();
     const metaP = readMeta(wc);
