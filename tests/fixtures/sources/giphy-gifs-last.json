@@ -1,0 +1,47 @@
+{
+  "data": [
+    {
+      "type": "gif",
+      "id": "lastone",
+      "url": "https://giphy.com/gifs/end-lastone",
+      "title": "end GIF by Some Studio",
+      "username": "somestudio",
+      "user": {
+        "display_name": "Some Studio",
+        "profile_url": "https://giphy.com/somestudio/"
+      },
+      "rating": "g",
+      "images": {
+        "original": {
+          "height": "270",
+          "width": "480",
+          "size": "1234567",
+          "url": "https://media2.giphy.com/media/lastone/giphy.gif?cid=abc&ep=v1",
+          "webp": "https://media2.giphy.com/media/lastone/giphy.webp?cid=abc",
+          "webp_size": "456789",
+          "mp4": "https://media2.giphy.com/media/lastone/giphy.mp4?cid=abc",
+          "mp4_size": "98765"
+        },
+        "fixed_width": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/lastone/200w.gif?cid=abc"
+        },
+        "fixed_width_still": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/lastone/200w_s.gif?cid=abc"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "total_count": 61,
+    "count": 1,
+    "offset": 60
+  },
+  "meta": {
+    "status": 200,
+    "msg": "OK"
+  }
+}

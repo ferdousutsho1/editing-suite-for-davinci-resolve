@@ -1,0 +1,83 @@
+{
+  "data": [
+    {
+      "type": "gif",
+      "id": "xT9IgG50Fb7Mi0prBC",
+      "url": "https://giphy.com/gifs/happy-dance-xT9IgG50Fb7Mi0prBC",
+      "title": "happy dance GIF by Some Studio",
+      "username": "somestudio",
+      "user": {
+        "display_name": "Some Studio",
+        "profile_url": "https://giphy.com/somestudio/"
+      },
+      "rating": "g",
+      "images": {
+        "original": {
+          "height": "270",
+          "width": "480",
+          "size": "1234567",
+          "url": "https://media2.giphy.com/media/xT9IgG50Fb7Mi0prBC/giphy.gif?cid=abc&ep=v1",
+          "webp": "https://media2.giphy.com/media/xT9IgG50Fb7Mi0prBC/giphy.webp?cid=abc",
+          "webp_size": "456789",
+          "mp4": "https://media2.giphy.com/media/xT9IgG50Fb7Mi0prBC/giphy.mp4?cid=abc",
+          "mp4_size": "98765"
+        },
+        "fixed_width": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/xT9IgG50Fb7Mi0prBC/200w.gif?cid=abc"
+        },
+        "fixed_width_still": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/xT9IgG50Fb7Mi0prBC/200w_s.gif?cid=abc"
+        }
+      }
+    },
+    {
+      "type": "gif",
+      "id": "l0MYt5jPR6QX5pnqM",
+      "url": "https://giphy.com/gifs/cat-typing-l0MYt5jPR6QX5pnqM",
+      "title": "",
+      "username": "",
+      "rating": "g",
+      "images": {
+        "original": {
+          "height": "270",
+          "width": "480",
+          "size": "1234567",
+          "url": "https://media2.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.gif?cid=abc&ep=v1",
+          "webp": "https://media2.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.webp?cid=abc",
+          "webp_size": "456789",
+          "mp4": "https://media2.giphy.com/media/l0MYt5jPR6QX5pnqM/giphy.mp4?cid=abc",
+          "mp4_size": "98765"
+        },
+        "fixed_width": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/l0MYt5jPR6QX5pnqM/200w.gif?cid=abc"
+        },
+        "fixed_width_still": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/l0MYt5jPR6QX5pnqM/200w_s.gif?cid=abc"
+        }
+      }
+    },
+    {
+      "id": "nourl",
+      "images": {
+        "original": {}
+      }
+    }
+  ],
+  "pagination": {
+    "total_count": 95,
+    "count": 3,
+    "offset": 0
+  },
+  "meta": {
+    "status": 200,
+    "msg": "OK"
+  }
+}

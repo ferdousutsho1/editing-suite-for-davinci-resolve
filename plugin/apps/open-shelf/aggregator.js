@@ -64,8 +64,10 @@ function createAggregator({ sources = [], http, secrets, settings } = {}) {
     const enabled = config.sources || {};
     const prior = cursor && typeof cursor === 'object' ? cursor : {};
 
+    // A browseOnly source has no search (it is only a link in Browse sites).
     const candidates = sources.filter((s) => (
-      (!category || (s.categories || []).includes(category))
+      !s.browseOnly
+      && (!category || (s.categories || []).includes(category))
       && (!Array.isArray(sourceIds) || sourceIds.includes(s.id))
     ));
 

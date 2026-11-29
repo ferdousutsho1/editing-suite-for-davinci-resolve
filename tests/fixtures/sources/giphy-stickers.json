@@ -1,0 +1,45 @@
+{
+  "data": [
+    {
+      "type": "sticker",
+      "id": "3o7TKSjRrfIPjeiVyM",
+      "url": "https://giphy.com/gifs/sticker-wave-3o7TKSjRrfIPjeiVyM",
+      "title": "sticker wave GIF by Some Studio",
+      "username": "somestudio",
+      "user": {
+        "display_name": "Some Studio",
+        "profile_url": "https://giphy.com/somestudio/"
+      },
+      "rating": "g",
+      "images": {
+        "original": {
+          "height": "270",
+          "width": "480",
+          "size": "1234567",
+          "url": "https://media2.giphy.com/media/3o7TKSjRrfIPjeiVyM/giphy.gif?cid=abc&ep=v1",
+          "webp": "https://media2.giphy.com/media/3o7TKSjRrfIPjeiVyM/giphy.webp?cid=abc",
+          "webp_size": "456789"
+        },
+        "fixed_width": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/3o7TKSjRrfIPjeiVyM/200w.gif?cid=abc"
+        },
+        "fixed_width_still": {
+          "height": "113",
+          "width": "200",
+          "url": "https://media2.giphy.com/media/3o7TKSjRrfIPjeiVyM/200w_s.gif?cid=abc"
+        }
+      }
+    }
+  ],
+  "pagination": {
+    "total_count": 1,
+    "count": 1,
+    "offset": 0
+  },
+  "meta": {
+    "status": 200,
+    "msg": "OK"
+  }
+}

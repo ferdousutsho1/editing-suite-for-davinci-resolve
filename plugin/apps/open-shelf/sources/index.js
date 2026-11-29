@@ -11,4 +11,6 @@ module.exports = [
   require('./archive'),
   require('./ccmixter'),
   require('./jamendo'),
+  require('./giphy'),
+  require('./lottiefiles'),
 ];
