@@ -1,0 +1,86 @@
+{
+  "collection": {
+    "version": "1.0",
+    "href": "http://images-api.nasa.gov/search?q=apollo&page=1&page_size=30&media_type=video",
+    "items": [
+      {
+        "href": "https://images-assets.nasa.gov/video/NDTV000908_Apollo Digest/collection.json",
+        "data": [
+          {
+            "center": "AFRC",
+            "date_created": "2021-01-30T00:00:00Z",
+            "description": "Apollo Digest Series: Spacecraft for Apollo description",
+            "keywords": [
+              "NASA"
+            ],
+            "media_type": "video",
+            "nasa_id": "NDTV000908_Apollo Digest",
+            "title": "Apollo Digest Series: Spacecraft for Apollo"
+          }
+        ],
+        "links": [
+          {
+            "href": "https://images-assets.nasa.gov/video/NDTV000908_Apollo Digest/NDTV000908_Apollo Digest~large.jpg",
+            "rel": "alternate",
+            "render": "image",
+            "width": 800,
+            "size": 25000,
+            "height": 450
+          },
+          {
+            "href": "https://images-assets.nasa.gov/video/NDTV000908_Apollo Digest/NDTV000908_Apollo Digest~thumb.jpg",
+            "rel": "preview",
+            "render": "image",
+            "width": 300,
+            "size": 9000,
+            "height": 168
+          }
+        ]
+      },
+      {
+        "href": "https://images-assets.nasa.gov/video/GSFC_Broken/collection.json",
+        "data": [
+          {
+            "center": "GSFC",
+            "date_created": "2021-01-30T00:00:00Z",
+            "description": "A clip whose manifest fails description",
+            "keywords": [
+              "NASA"
+            ],
+            "media_type": "video",
+            "nasa_id": "GSFC_Broken",
+            "title": "A clip whose manifest fails"
+          }
+        ],
+        "links": [
+          {
+            "href": "https://images-assets.nasa.gov/video/GSFC_Broken/GSFC_Broken~large.jpg",
+            "rel": "alternate",
+            "render": "image",
+            "width": 800,
+            "size": 25000,
+            "height": 450
+          },
+          {
+            "href": "https://images-assets.nasa.gov/video/GSFC_Broken/GSFC_Broken~thumb.jpg",
+            "rel": "preview",
+            "render": "image",
+            "width": 300,
+            "size": 9000,
+            "height": 168
+          }
+        ]
+      }
+    ],
+    "metadata": {
+      "total_hits": 56
+    },
+    "links": [
+      {
+        "rel": "next",
+        "prompt": "Next",
+        "href": "http://images-api.nasa.gov/search?q=apollo&page=2&page_size=30&media_type=video"
+      }
+    ]
+  }
+}

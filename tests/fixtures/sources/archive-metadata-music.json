@@ -1,0 +1,42 @@
+{
+  "d1": "ia800002.us.archive.org",
+  "dir": "/2/items/musopen-bach",
+  "server": "ia800002.us.archive.org",
+  "files": [
+    {
+      "name": "bach.flac",
+      "source": "derivative",
+      "format": "Flac",
+      "size": "60000000",
+      "mtime": "1747328684",
+      "length": "240.5"
+    },
+    {
+      "name": "bach.mp3",
+      "source": "derivative",
+      "format": "VBR MP3",
+      "size": "6000000",
+      "mtime": "1747328684",
+      "length": "240.5"
+    },
+    {
+      "name": "bach.ogg",
+      "source": "derivative",
+      "format": "Ogg Vorbis",
+      "size": "4000000",
+      "mtime": "1747328684",
+      "length": "240.5"
+    },
+    {
+      "name": "bach_spectrogram.png",
+      "source": "derivative",
+      "format": "Spectrogram",
+      "size": "5000",
+      "mtime": "1747328684"
+    }
+  ],
+  "metadata": {
+    "identifier": "musopen-bach",
+    "mediatype": "audio"
+  }
+}

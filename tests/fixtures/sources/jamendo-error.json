@@ -1,0 +1,10 @@
+{
+  "headers": {
+    "status": "failed",
+    "code": 5,
+    "error_message": "Jamendo API error: client_id is invalid",
+    "warnings": "",
+    "results_count": 0
+  },
+  "results": []
+}

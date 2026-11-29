@@ -1,0 +1,45 @@
+{
+  "collection": {
+    "version": "1.0",
+    "href": "http://images-api.nasa.gov/search?q=earth&page=1&page_size=30&media_type=image",
+    "items": [
+      {
+        "href": "https://images-assets.nasa.gov/image/PIA18033/collection.json",
+        "data": [
+          {
+            "center": "JPL",
+            "date_created": "2021-01-30T00:00:00Z",
+            "description": "Earth at night description",
+            "keywords": [
+              "NASA"
+            ],
+            "media_type": "image",
+            "nasa_id": "PIA18033",
+            "title": "Earth at night"
+          }
+        ],
+        "links": [
+          {
+            "href": "https://images-assets.nasa.gov/image/PIA18033/PIA18033~large.jpg",
+            "rel": "alternate",
+            "render": "image",
+            "width": 800,
+            "size": 25000,
+            "height": 450
+          },
+          {
+            "href": "https://images-assets.nasa.gov/image/PIA18033/PIA18033~thumb.jpg",
+            "rel": "preview",
+            "render": "image",
+            "width": 300,
+            "size": 9000,
+            "height": 168
+          }
+        ]
+      }
+    ],
+    "metadata": {
+      "total_hits": 56
+    }
+  }
+}

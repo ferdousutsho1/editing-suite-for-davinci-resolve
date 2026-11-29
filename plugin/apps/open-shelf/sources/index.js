@@ -6,4 +6,9 @@ module.exports = [
   require('./pixabay'),
   require('./openverse'),
   require('./wikimedia'),
+  require('./freesound'),
+  require('./nasa'),
+  require('./archive'),
+  require('./ccmixter'),
+  require('./jamendo'),
 ];

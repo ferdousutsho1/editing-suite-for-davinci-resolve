@@ -1,0 +1,63 @@
+{
+  "created": 1747328700,
+  "d1": "ia800000.us.archive.org",
+  "dir": "/0/items/PrelingerHomeMovie1",
+  "server": "ia800000.us.archive.org",
+  "files": [
+    {
+      "name": "PrelingerHomeMovie1.thumbs/PrelingerHomeMovie1_000001.jpg",
+      "source": "derivative",
+      "format": "Thumbnail",
+      "size": "11087",
+      "mtime": "1747328684"
+    },
+    {
+      "name": "PrelingerHomeMovie1_master.mov",
+      "source": "original",
+      "format": "QuickTime",
+      "size": "900000000",
+      "mtime": "1747328684"
+    },
+    {
+      "name": "PrelingerHomeMovie1.mp4",
+      "source": "derivative",
+      "format": "h.264",
+      "size": "25000000",
+      "mtime": "1747328684",
+      "length": "181.33",
+      "width": "640",
+      "height": "480"
+    },
+    {
+      "name": "PrelingerHomeMovie1_512kb.mp4",
+      "source": "derivative",
+      "format": "512Kb MPEG4",
+      "size": "9000000",
+      "mtime": "1747328684",
+      "length": "181.33",
+      "width": "320",
+      "height": "240"
+    },
+    {
+      "name": "PrelingerHomeMovie1_meta.xml",
+      "source": "derivative",
+      "format": "Metadata",
+      "size": "1200",
+      "mtime": "1747328684"
+    },
+    {
+      "name": "PrelingerHomeMovie1.mpg",
+      "source": "derivative",
+      "format": "MPEG2",
+      "size": "40000000",
+      "mtime": "1747328684"
+    }
+  ],
+  "metadata": {
+    "identifier": "PrelingerHomeMovie1",
+    "mediatype": "movies",
+    "collection": [
+      "prelinger"
+    ]
+  }
+}

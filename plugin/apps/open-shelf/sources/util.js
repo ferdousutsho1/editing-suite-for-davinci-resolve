@@ -75,10 +75,42 @@ function result(fields) {
   };
 }
 
+// Some APIs give a field as a string and others as a list of strings: the first one.
+function first(value) {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+// "1:05" or "01:02:03" or "65.5" (or a number) as seconds; null when it is none of those.
+function seconds(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value !== 'string' || !/^\d+(?::\d+){0,2}(?:\.\d+)?$/.test(value.trim())) return null;
+  return value.trim().split(':').reduce((total, part) => total * 60 + Number(part), 0);
+}
+
+// fn over items, at most `limit` at a time, results in order. A rejection becomes
+// {error} in that slot so one bad item never loses the rest.
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const at = next++;
+      try {
+        out[at] = { value: await fn(items[at], at) };
+      } catch (error) {
+        out[at] = { error };
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 function missingKey(source) {
   return Object.assign(new Error(`No key for ${source}`), { code: 'NO_KEY' });
 }
 
 module.exports = {
   PAGE_SIZE, TEXT_LIMIT, text, num, qs, hostOf, onHosts, extOf, rendition, withCredit, result, missingKey,
+  first, seconds, mapLimit,
 };

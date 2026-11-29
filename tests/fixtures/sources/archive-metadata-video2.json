@@ -1,0 +1,19 @@
+{
+  "d1": "ia800001.us.archive.org",
+  "dir": "/1/items/PrelingerHomeMovie2",
+  "server": "ia800001.us.archive.org",
+  "files": [
+    {
+      "name": "Some Movie (1950).mp4",
+      "source": "derivative",
+      "format": "MPEG4",
+      "size": "5000000",
+      "mtime": "1747328684",
+      "length": "1:05"
+    }
+  ],
+  "metadata": {
+    "identifier": "PrelingerHomeMovie2",
+    "mediatype": "movies"
+  }
+}

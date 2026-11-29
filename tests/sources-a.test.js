@@ -46,16 +46,17 @@ const httpError = (code, status) => Object.assign(new Error(`HTTP ${status}`), {
 
 // ---------------------------------------------------------------- registry
 
-test('the registry lists the four adapters, each with the full adapter interface', () => {
-  assert.deepEqual(registry.map((a) => a.id), ['pexels', 'pixabay', 'openverse', 'wikimedia']);
-  for (const a of registry) {
+test('the registry starts with these four adapters, each with the full adapter interface', () => {
+  const four = registry.slice(0, 4);
+  assert.deepEqual(four.map((a) => a.id), ['pexels', 'pixabay', 'openverse', 'wikimedia']);
+  for (const a of four) {
     assert.equal(typeof a.name, 'string');
     assert.ok(Array.isArray(a.categories) && a.categories.length);
     assert.ok(Array.isArray(a.keyFields));
     assert.ok(Array.isArray(a.previewHosts) && a.previewHosts.length);
     assert.equal(typeof a.search, 'function');
   }
-  assert.deepEqual(registry.map((a) => a.keyFields), [['apiKey'], ['apiKey'], ['clientId', 'clientSecret'], []]);
+  assert.deepEqual(four.map((a) => a.keyFields), [['apiKey'], ['apiKey'], ['clientId', 'clientSecret'], []]);
   assert.deepEqual(pexels.requiredKeys, ['apiKey']);
   assert.deepEqual(pixabay.requiredKeys, ['apiKey']);
   assert.deepEqual(openverse.requiredKeys, []);
@@ -323,8 +324,8 @@ test('openverse audio: music and sfx use the audio endpoint, a lazy waveform and
       creator: 'InspectorJ', creatorUrl: 'https://freesound.org/people/InspectorJ',
       sourceUrl: 'https://freesound.org/people/InspectorJ/sounds/401275',
       thumbnail: 'https://api.openverse.org/v1/audio/6b072076-066b-45b6-9695-367a6260c96d/thumb/',
-      // cdn.freesound.org is not a host any adapter lists, so there is nothing to preview from.
-      preview: null, waveform: { kind: 'lazy' }, duration: 57, width: null, height: null,
+      // cdn.freesound.org is on the Freesound adapter's preview hosts, which Openverse audio may use.
+      preview: { kind: 'audio', url: 'https://cdn.freesound.org/previews/401/401275_5121236-hq.mp3' }, waveform: { kind: 'lazy' }, duration: 57, width: null, height: null,
       licence: undefined, renditions: undefined,
     },
   );
@@ -516,7 +517,9 @@ test('every adapter keeps previews and thumbnails on its own preview hosts', asy
     assert.ok(r.items.length > 0, `${adapter.id} ${category}`);
     for (const item of r.items) {
       for (const url of [item.thumbnail, item.preview && item.preview.url].filter(Boolean)) {
-        assert.ok(adapter.previewHosts.includes(new URL(url).hostname), `${adapter.id}: ${url}`);
+        // Openverse audio plays from any adapter's preview host (the CSP is their union).
+        const hosts = adapter === openverse ? registry.flatMap((a) => a.previewHosts) : adapter.previewHosts;
+        assert.ok(hosts.includes(new URL(url).hostname), `${adapter.id}: ${url}`);
       }
       assert.ok(item.renditions.length > 0);
       assert.equal(item.source, adapter.id);

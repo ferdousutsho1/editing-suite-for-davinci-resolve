@@ -1,0 +1,6 @@
+{
+  "access_token": "ACCESS-1",
+  "scope": "read write",
+  "expires_in": 86400,
+  "refresh_token": "REFRESH-1"
+}

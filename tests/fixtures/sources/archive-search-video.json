@@ -1,0 +1,30 @@
+{
+  "responseHeader": {
+    "status": 0,
+    "QTime": 12,
+    "params": {}
+  },
+  "response": {
+    "numFound": 152,
+    "start": 0,
+    "docs": [
+      {
+        "identifier": "PrelingerHomeMovie1",
+        "title": "Home Movie: 010315",
+        "creator": "Prelinger Archives",
+        "licenseurl": "https://creativecommons.org/publicdomain/mark/1.0/"
+      },
+      {
+        "identifier": "PrelingerHomeMovie2",
+        "title": [
+          "Home Movie: 003429",
+          "alt"
+        ]
+      },
+      {
+        "identifier": "NoFilesItem",
+        "title": "Nothing playable"
+      }
+    ]
+  }
+}

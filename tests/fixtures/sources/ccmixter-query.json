@@ -1,0 +1,97 @@
+[
+  {
+    "upload_id": 25389,
+    "upload_name": "Reverie (small theme)",
+    "upload_extra": {
+      "usertags": "piano,chill",
+      "bpm": 120,
+      "relative_dir": "content/x"
+    },
+    "user_name": "_ghost",
+    "user_real_name": "Ghost Writer",
+    "file_page_url": "https://ccmixter.org/files/_ghost/25389",
+    "artist_page_url": "https://ccmixter.org/people/_ghost",
+    "license_url": "http://creativecommons.org/licenses/by/3.0/",
+    "license_name": "x",
+    "files": [
+      {
+        "file_id": 29798,
+        "file_upload": 1,
+        "file_name": "_ghost_-_Reverie_(small_theme).mp3",
+        "file_nicname": "mp3",
+        "file_format_info": {
+          "media-type": "audio",
+          "default-ext": "mp3",
+          "mime_type": "audio/mpeg",
+          "ps": "0:41",
+          "br": "CBR"
+        },
+        "file_filesize": " (1.57MB)",
+        "file_rawsize": 1647847,
+        "download_url": "https://ccmixter.org/content/_ghost/_ghost_-_Reverie_(small_theme).mp3"
+      }
+    ]
+  },
+  {
+    "upload_id": 30001,
+    "upload_name": "Night Drive",
+    "upload_extra": {
+      "usertags": "piano,chill",
+      "bpm": 120,
+      "relative_dir": "content/x"
+    },
+    "user_name": "duckett",
+    "user_real_name": "",
+    "file_page_url": "https://ccmixter.org/files/duckett/30001",
+    "artist_page_url": "https://ccmixter.org/people/duckett",
+    "license_url": "http://creativecommons.org/licenses/by-nc/3.0/",
+    "license_name": "x",
+    "files": [
+      {
+        "file_id": 40001,
+        "file_name": "night_drive_stems.zip",
+        "file_nicname": "zip",
+        "file_format_info": {
+          "media-type": "archive",
+          "default-ext": "zip",
+          "ps": ""
+        },
+        "file_filesize": " (22.1MB)",
+        "file_rawsize": 23173222,
+        "download_url": "https://ccmixter.org/content/duckett/night_drive_stems.zip"
+      },
+      {
+        "file_id": 40002,
+        "file_upload": 1,
+        "file_name": "night_drive.mp3",
+        "file_nicname": "mp3",
+        "file_format_info": {
+          "media-type": "audio",
+          "default-ext": "mp3",
+          "mime_type": "audio/mpeg",
+          "ps": "0:41",
+          "br": "CBR"
+        },
+        "file_filesize": " (1.57MB)",
+        "file_rawsize": 1647847,
+        "download_url": "https://ccmixter.org/content/_ghost/night_drive.mp3"
+      }
+    ]
+  },
+  {
+    "upload_id": 30002,
+    "upload_name": "No files",
+    "upload_extra": {
+      "usertags": "piano,chill",
+      "bpm": 120,
+      "relative_dir": "content/x"
+    },
+    "user_name": "x",
+    "user_real_name": "X",
+    "file_page_url": "https://ccmixter.org/files/x/30002",
+    "artist_page_url": "https://ccmixter.org/people/x",
+    "license_url": "http://creativecommons.org/licenses/by/3.0/",
+    "license_name": "x",
+    "files": []
+  }
+]

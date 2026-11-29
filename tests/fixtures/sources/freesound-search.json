@@ -1,0 +1,61 @@
+{
+  "count": 3,
+  "next": "https://freesound.org/apiv2/search/text/?query=rain&page=2&page_size=30",
+  "previous": null,
+  "results": [
+    {
+      "id": 361021,
+      "name": "Rain on window.wav",
+      "username": "klankbeeld",
+      "license": "http://creativecommons.org/licenses/by/4.0/",
+      "duration": 62.4,
+      "type": "wav",
+      "url": "https://freesound.org/people/klankbeeld/sounds/361021/",
+      "previews": {
+        "preview-hq-mp3": "https://cdn.freesound.org/previews/361/361021_5121236-hq.mp3",
+        "preview-lq-mp3": "https://cdn.freesound.org/previews/361/361021_5121236-lq.mp3",
+        "preview-hq-ogg": "https://cdn.freesound.org/previews/361/361021_5121236-hq.ogg",
+        "preview-lq-ogg": "https://cdn.freesound.org/previews/361/361021_5121236-lq.ogg"
+      },
+      "images": {
+        "waveform_m": "https://cdn.freesound.org/displays/361/361021_5121236_wave_M.png",
+        "spectral_m": "https://cdn.freesound.org/displays/361/361021_5121236_spec_M.jpg"
+      }
+    },
+    {
+      "id": 412200,
+      "name": "Thunder roll",
+      "username": "inspectorj",
+      "license": "http://creativecommons.org/publicdomain/zero/1.0/",
+      "duration": 3.1,
+      "type": "mp3",
+      "url": "https://freesound.org/people/inspectorj/sounds/412200/",
+      "previews": {
+        "preview-hq-mp3": "https://cdn.freesound.org/previews/412/412200_7311025-hq.mp3",
+        "preview-lq-mp3": "https://cdn.freesound.org/previews/412/412200_7311025-lq.mp3",
+        "preview-hq-ogg": "https://cdn.freesound.org/previews/412/412200_7311025-hq.ogg",
+        "preview-lq-ogg": "https://cdn.freesound.org/previews/412/412200_7311025-lq.ogg"
+      },
+      "images": {}
+    },
+    {
+      "id": 99001,
+      "name": "Old preview over http",
+      "username": "someone",
+      "license": "https://creativecommons.org/licenses/by-nc/3.0/",
+      "duration": 12,
+      "type": "flac",
+      "url": "https://freesound.org/people/someone/sounds/99001/",
+      "previews": {
+        "preview-hq-mp3": "http://cdn.freesound.org/previews/99/99001_1234567-hq.mp3",
+        "preview-lq-mp3": "https://cdn.freesound.org/previews/99/99001_1234567-lq.mp3",
+        "preview-hq-ogg": "https://cdn.freesound.org/previews/99/99001_1234567-hq.ogg",
+        "preview-lq-ogg": "https://cdn.freesound.org/previews/99/99001_1234567-lq.ogg"
+      },
+      "images": {
+        "waveform_m": "https://cdn.freesound.org/displays/99/99001_1234567_wave_M.png",
+        "spectral_m": "https://cdn.freesound.org/displays/99/99001_1234567_spec_M.jpg"
+      }
+    }
+  ]
+}
