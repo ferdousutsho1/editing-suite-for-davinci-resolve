@@ -16,7 +16,14 @@ const MEDIA_PRIVILEGES = { standard: true, secure: true, stream: true, supportFe
 
 const MIME_TYPES = {
   '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
   '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
   '.json': 'application/json',
 };
 const DEFAULT_MIME = 'application/octet-stream';

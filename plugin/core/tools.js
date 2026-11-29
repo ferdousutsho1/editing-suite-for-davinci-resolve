@@ -40,21 +40,35 @@ async function locateTools({ localBinDir, envPath = process.env.PATH, existsSync
   return { ytdlp, ffmpeg: findOnPath('ffmpeg', opts), node: findOnPath('node', opts) };
 }
 
+const coded = (code, message) => Object.assign(new Error(message), { code });
+
 // Downloads url to dest, following redirects. Rejects after timeoutMs overall,
 // or stallMs without a byte. The file stream is closed before rejecting, so
-// the caller can delete dest.
-function fetchToFile(url, dest, { get, timeoutMs, stallMs, maxRedirects }) {
+// the caller can delete dest. `name` words the timeout messages ("Downloading
+// <name> took too long"). Options for Open Shelf's downloads:
+//   headers      sent on the first request, and on redirects to the same origin
+//                (Authorization never follows a redirect to another host);
+//   httpsOnly    every URL, redirects included, must be https: (FILE_URL_NOT_HTTPS);
+//   maxBytes     a larger Content-Length or body fails with FILE_TOO_LARGE;
+//   onProgress   ({received, total}) per chunk; total is null without a Content-Length;
+//   signal       aborting rejects with CANCELLED.
+function fetchToFile(url, dest, {
+  get, timeoutMs, stallMs, maxRedirects, name = 'yt-dlp', headers, httpsOnly = false, maxBytes, onProgress, signal,
+}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let req = null;
     let res = null;
     let out = null;
     let stallTimer = null;
+    let overallTimer = null;
+    const onAbort = () => finish(new Error('CANCELLED'));
     const finish = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(overallTimer);
       clearTimeout(stallTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       if (!err) { resolve(); return; }
       if (res) res.destroy();
       if (req) req.destroy();
@@ -65,19 +79,26 @@ function fetchToFile(url, dest, { get, timeoutMs, stallMs, maxRedirects }) {
         reject(err);
       }
     };
-    const overallTimer = setTimeout(() => {
-      finish(new Error('Downloading yt-dlp took too long. Check your connection and try again.'));
+    if (signal && signal.aborted) { finish(new Error('CANCELLED')); return; }
+    if (signal) signal.addEventListener('abort', onAbort);
+    overallTimer = setTimeout(() => {
+      finish(coded('TIMEOUT', `Downloading ${name} took too long. Check your connection and try again.`));
     }, timeoutMs);
     const armStall = () => {
       clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
-        finish(new Error('The yt-dlp download stalled. Check your connection and try again.'));
+        finish(coded('STALLED', `The ${name} download stalled. Check your connection and try again.`));
       }, stallMs);
     };
+    const tooLarge = () => coded('FILE_TOO_LARGE', 'This file is over the 2 GB limit.');
 
-    const request = (u, redirectsLeft) => {
+    const request = (u, redirectsLeft, sendHeaders) => {
+      if (httpsOnly && !/^https:/i.test(u)) {
+        finish(coded('FILE_URL_NOT_HTTPS', 'This file is not offered over a secure (https) link.'));
+        return;
+      }
       armStall();
-      req = get(u, { headers: { 'User-Agent': 'editing-suite' } }, (r) => {
+      req = get(u, { headers: { 'User-Agent': 'editing-suite', ...sendHeaders } }, (r) => {
         if (settled) { r.resume(); return; }
         res = r;
         armStall();
@@ -85,19 +106,42 @@ function fetchToFile(url, dest, { get, timeoutMs, stallMs, maxRedirects }) {
         if (status >= 300 && status < 400 && r.headers.location) {
           r.resume();
           if (redirectsLeft <= 0) {
-            finish(new Error('Too many redirects while downloading yt-dlp.'));
+            finish(coded('TOO_MANY_REDIRECTS', `Too many redirects while downloading ${name}.`));
             return;
           }
-          request(new URL(r.headers.location, u).toString(), redirectsLeft - 1);
+          let next;
+          try {
+            next = new URL(r.headers.location, u);
+          } catch {
+            finish(coded('BAD_REDIRECT', `Downloading ${name} failed (bad redirect).`));
+            return;
+          }
+          const sameOrigin = next.origin === new URL(u).origin;
+          request(next.toString(), redirectsLeft - 1, sameOrigin ? sendHeaders : {});
           return;
         }
         if (status !== 200) {
           r.resume();
-          finish(new Error(`Downloading yt-dlp failed (HTTP ${status}).`));
+          finish(coded(`HTTP_${status}`, `Downloading ${name} failed (HTTP ${status}).`));
           return;
         }
+        const length = Number(r.headers['content-length']);
+        const total = Number.isFinite(length) && length >= 0 && r.headers['content-length'] !== '' ? length : null;
+        if (maxBytes != null && total != null && total > maxBytes) {
+          r.resume();
+          finish(tooLarge());
+          return;
+        }
+        let received = 0;
         out = fs.createWriteStream(dest);
-        r.on('data', armStall);
+        r.on('data', (chunk) => {
+          armStall();
+          received += chunk.length;
+          if (maxBytes != null && received > maxBytes) { finish(tooLarge()); return; }
+          if (onProgress) {
+            try { onProgress({ received, total }); } catch { /* a listener never stops the download */ }
+          }
+        });
         r.on('error', finish);
         out.on('error', finish);
         out.on('finish', () => out.close((err) => finish(err || null)));
@@ -105,7 +149,7 @@ function fetchToFile(url, dest, { get, timeoutMs, stallMs, maxRedirects }) {
       });
       req.on('error', finish);
     };
-    request(url, maxRedirects);
+    request(url, maxRedirects, headers || {});
   });
 }
 
@@ -179,4 +223,4 @@ function detectEncoder(ffmpegPath, { run: runFn = proc.run, timeoutMs = ENCODER_
   return encoderCache.get(ffmpegPath);
 }
 
-module.exports = { locateTools, findOnPath, installYtDlp, updateYtDlp, detectEncoder };
+module.exports = { locateTools, findOnPath, fetchToFile, installYtDlp, updateYtDlp, detectEncoder };

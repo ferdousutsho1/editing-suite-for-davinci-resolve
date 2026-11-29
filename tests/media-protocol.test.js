@@ -329,3 +329,16 @@ test('registry: unregister makes an id unknown (case-insensitively); unknown pat
   // registering again brings back the same id
   assert.equal(reg.register('D:/Clips/A.mp4'), id);
 });
+
+test('MIME types cover what Open Shelf files: .mov is video/quicktime', () => {
+  const { mimeFor } = require('../plugin/core/media-protocol');
+  assert.equal(mimeFor('C:\a\clip.mov'), 'video/quicktime');
+  assert.equal(mimeFor('C:\a\clip.MOV'), 'video/quicktime');
+  assert.equal(mimeFor('a.wav'), 'audio/wav');
+  assert.equal(mimeFor('a.mp3'), 'audio/mpeg');
+  assert.equal(mimeFor('a.flac'), 'audio/flac');
+  assert.equal(mimeFor('a.png'), 'image/png');
+  assert.equal(mimeFor('a.gif'), 'image/gif');
+  assert.equal(mimeFor('a.webp'), 'image/webp');
+  assert.equal(MIME_TYPES['.mp4'], 'video/mp4');
+});

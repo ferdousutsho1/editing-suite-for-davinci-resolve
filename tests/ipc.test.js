@@ -699,10 +699,16 @@ test('library:delete of an unknown id is false; a bad id is rejected', async () 
 });
 
 test('library:delete never removes anything outside the entry cache folder', async () => {
+  // The entryKey is made safe as a folder name: '../../evil' can only name a folder
+  // directly inside the clip's .editingsuite-cache.
   const odd = { ...LIB_ENTRY, videoId: '../../evil' };
   const { call, rms } = setup({ entries: [odd] });
   assert.equal(await call('library:delete', 'e1'), true);
-  assert.deepEqual(rms, [[LIB_FILE, { force: true }]]);
+  assert.equal(rms.length, 2);
+  assert.deepEqual(rms[0], [LIB_FILE, { force: true }]);
+  const cacheRoot = path.join(path.dirname(LIB_FILE), '.editingsuite-cache');
+  assert.equal(path.dirname(rms[1][0]), cacheRoot);
+  assert.ok(!['.', '..'].includes(path.basename(rms[1][0])));
 });
 
 test('library:status reports an unavailable library', async () => {

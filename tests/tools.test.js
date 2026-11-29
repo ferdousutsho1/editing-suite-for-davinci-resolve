@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { PassThrough } = require('stream');
 const { EventEmitter } = require('events');
-const { detectEncoder, locateTools, findOnPath, installYtDlp, updateYtDlp } = require('../plugin/core/tools');
+const { detectEncoder, locateTools, findOnPath, fetchToFile, installYtDlp, updateYtDlp } = require('../plugin/core/tools');
 
 const listing = { code: 0, stdout: ' V....D hevc_nvenc NVIDIA NVENC hevc\n V....D libx264 x264\n', stderr: '' };
 
@@ -130,4 +130,67 @@ test('updateYtDlp rejects with a friendly message after its timeout and stops yt
 test('updateYtDlp returns stdout, and the last stderr line on failure', async () => {
   assert.equal(await updateYtDlp('Y.exe', { run: async () => ({ code: 0, stdout: 'Updated', stderr: '' }) }), 'Updated');
   await assert.rejects(updateYtDlp('Y.exe', { run: async () => ({ code: 1, stdout: '', stderr: 'a\nERROR: no\n' }) }), /ERROR: no/);
+});
+
+// ---- fetchToFile options for Open Shelf downloads (Task 11)
+
+const recordingGet = (plan) => {
+  const seen = [];
+  const { get } = fakeGet((n, res, req) => plan(n, res, req));
+  return {
+    seen,
+    get: (url, opts, cb) => { seen.push({ url, headers: opts.headers }); return get(url, opts, cb); },
+  };
+};
+const FETCH = { timeoutMs: 5000, stallMs: 5000, maxRedirects: 5, name: 'the file' };
+
+test('fetchToFile reports {received, total} progress', async () => {
+  const dir = tmpBin();
+  const progress = [];
+  const { get } = fakeGet((n, res) => { setImmediate(() => { res.write('abc'); res.end('def'); }); return { headers: { 'content-length': '6' } }; });
+  await fetchToFile('https://a.example/f', path.join(dir, 'f'), { ...FETCH, get, onProgress: (p) => progress.push(p) });
+  assert.deepEqual(progress, [{ received: 3, total: 6 }, { received: 6, total: 6 }]);
+  assert.equal(fs.readFileSync(path.join(dir, 'f'), 'utf8'), 'abcdef');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('fetchToFile: maxBytes refuses a large Content-Length, and a body that grows past it', async () => {
+  const dir = tmpBin();
+  const big = fakeGet((n, res) => { setImmediate(() => res.end()); return { headers: { 'content-length': '100' } }; });
+  await assert.rejects(fetchToFile('https://a.example/f', path.join(dir, 'f'), { ...FETCH, get: big.get, maxBytes: 10 }), { code: 'FILE_TOO_LARGE' });
+  const sneaky = fakeGet((n, res) => { setImmediate(() => { res.write('123456'); res.write('789012'); }); return {}; });
+  await assert.rejects(fetchToFile('https://a.example/f', path.join(dir, 'g'), { ...FETCH, get: sneaky.get, maxBytes: 10 }), { code: 'FILE_TOO_LARGE' });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('fetchToFile httpsOnly refuses an http: URL and an http: redirect; headers stay on their origin', async () => {
+  const dir = tmpBin();
+  await assert.rejects(
+    fetchToFile('http://a.example/f', path.join(dir, 'f'), { ...FETCH, get: () => { throw new Error('requested'); }, httpsOnly: true }),
+    { code: 'FILE_URL_NOT_HTTPS' },
+  );
+  const down = recordingGet((n, res) => { setImmediate(() => res.end()); return { status: 302, headers: { location: 'http://b.example/f' } }; });
+  await assert.rejects(
+    fetchToFile('https://a.example/f', path.join(dir, 'f'), { ...FETCH, get: down.get, httpsOnly: true }),
+    { code: 'FILE_URL_NOT_HTTPS' },
+  );
+  assert.equal(down.seen.length, 1);
+  const hops = recordingGet((n, res) => {
+    if (n === 1) { setImmediate(() => res.end()); return { status: 302, headers: { location: '/same' } }; }
+    if (n === 2) { setImmediate(() => res.end()); return { status: 302, headers: { location: 'https://cdn.example/f' } }; }
+    setImmediate(() => res.end('ok'));
+    return {};
+  });
+  await fetchToFile('https://a.example/f', path.join(dir, 'h'), { ...FETCH, get: hops.get, httpsOnly: true, headers: { Authorization: 'Bearer t' } });
+  assert.deepEqual(hops.seen.map((s) => s.headers.Authorization), ['Bearer t', 'Bearer t', undefined]);
+  assert.equal(hops.seen[1].url, 'https://a.example/same');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('fetchToFile rejects with CANCELLED when its signal aborts', async () => {
+  const dir = tmpBin();
+  const ac = new AbortController();
+  const { get } = fakeGet((n, res) => { setImmediate(() => { res.write('x'); ac.abort(); }); return {}; });
+  await assert.rejects(fetchToFile('https://a.example/f', path.join(dir, 'f'), { ...FETCH, get, signal: ac.signal }), { message: 'CANCELLED' });
+  fs.rmSync(dir, { recursive: true, force: true });
 });

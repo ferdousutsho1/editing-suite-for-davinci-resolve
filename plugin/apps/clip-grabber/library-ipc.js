@@ -9,6 +9,7 @@
 const path = require('path');
 const { cacheDirFor } = require('./analysis');
 const { CATEGORY_IDS } = require('../../core/categories');
+const { entryKey } = require('../../core/library');
 
 const FILMSTRIP_FILE = 'filmstrip.jpg';
 const PROXY_FILE = 'proxy.mp4';
@@ -19,13 +20,15 @@ const BADGES = ['free', 'credit', 'nc', 'unknown'];
 
 const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
 
-// The entry's own analysis folder, or null when its name would point anywhere
-// else (a corrupt videoId such as '../x'): deleting must never reach outside it.
+// The entry's own analysis folder (named after its entryKey, made safe as a folder
+// name), or null when it would be anything but one folder directly inside the
+// clip's cache root: deleting must never reach outside it.
 function safeCacheDir(entry) {
+  if (!entryKey(entry)) return null;
   const dir = cacheDirFor(entry);
   const root = path.join(path.dirname(entry.path), CACHE_ROOT);
   const name = path.basename(dir);
-  if (path.dirname(dir) !== root || name === '.' || name === '..') return null;
+  if (path.dirname(dir) !== root || !name || name === '.' || name === '..') return null;
   return dir;
 }
 

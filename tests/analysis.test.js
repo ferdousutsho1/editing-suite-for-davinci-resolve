@@ -565,3 +565,83 @@ test('scene and filmstrip passes are cheap: 2 decoder threads, the scene pass on
   }
   assert.equal(buildProxyArgs('in.mp4', 'p.mp4').includes('-threads'), false, 'the proxy is waited for: full speed');
 });
+
+// ---- Open Shelf entries (Task 11)
+
+test('cacheDirFor names an Open Shelf entry by its entryKey', () => {
+  const e = { app: 'open-shelf', source: 'freesound', sourceId: '1', rendition: 'original', path: path.join('C:', 'sfx', 'Rain [freesound-1].wav') };
+  assert.equal(cacheDirFor(e), path.join('C:', 'sfx', '.editingsuite-cache', 'freesound-1-original'));
+});
+
+test('cacheDirFor keeps a rendition id with path characters inside the cache root', () => {
+  const e = { app: 'open-shelf', source: 'archive', sourceId: 'x', rendition: 'sub/../clip.mp4', path: path.join('C:', 'v', 'a.mp4') };
+  const dir = cacheDirFor(e);
+  assert.equal(path.dirname(dir), path.join('C:', 'v', '.editingsuite-cache'));
+});
+
+test('buildWaveformArgs draws one mono amber waveform, 1600x120', () => {
+  const a = analysis.buildWaveformArgs('in.wav', 'w.png');
+  const s = a.join(' ');
+  assert.ok(s.includes('-filter_complex aformat=channel_layouts=mono,showwavespic=s=1600x120:colors=#f0a24a -frames:v 1'));
+  assert.equal(a[a.indexOf('-i') + 1], 'in.wav');
+  assert.equal(a[a.length - 1], 'w.png');
+});
+
+test('analyzer: a music or SFX entry gets waveform.png and no filmstrip or scenes', async () => {
+  for (const kind of ['music', 'sfx']) {
+    const root = tmpRoot();
+    const calls = [];
+    const analyzer = make(fakeRun(calls));
+    const entry = {
+      id: 'a-' + kind, app: 'open-shelf', kind, source: 'freesound', sourceId: '1', rendition: 'original',
+      path: path.join(root, 'Rain [freesound-1].wav'), duration: 3,
+    };
+    const ready = waitReady(analyzer, entry.id);
+    analyzer.enqueue(entry);
+    const st = await ready;
+    assert.equal(calls.length, 1, kind);
+    const a = calls[0].args;
+    assert.equal(a[a.indexOf('-filter_complex') + 1], 'aformat=channel_layouts=mono,showwavespic=s=1600x120:colors=#f0a24a');
+    assert.equal(a[a.indexOf('-i') + 1], entry.path);
+    assert.equal(st.status, 'ready');
+    assert.equal(st.filmstrip, null);
+    assert.deepEqual(st.scenes, []);
+    const dir = cacheDirFor(entry);
+    assert.equal(st.waveform, path.join(dir, 'waveform.png'));
+    assert.ok(fs.existsSync(path.join(dir, 'waveform.png')));
+    assert.ok(!fs.existsSync(path.join(dir, 'filmstrip.jpg')));
+    // Read back from disk by a fresh analyzer, with no ffmpeg run.
+    const calls2 = [];
+    const again = make(fakeRun(calls2));
+    assert.equal(again.status(entry).status, 'ready');
+    assert.equal(again.status(entry).waveform, path.join(dir, 'waveform.png'));
+    assert.equal(calls2.length, 0);
+  }
+});
+
+test('analyzer: an image entry is ready at once, with no ffmpeg run and no cache folder', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(fakeRun(calls));
+  const entry = { id: 'img', app: 'open-shelf', kind: 'image', source: 'pexels', sourceId: '9', rendition: 'original', path: path.join(root, 'a.jpg') };
+  const ready = waitReady(analyzer, 'img');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(st.status, 'ready');
+  assert.equal(st.filmstrip, null);
+  assert.equal(calls.length, 0);
+  assert.equal(fs.existsSync(path.join(root, '.editingsuite-cache')), false);
+});
+
+test('analyzer: a GIF or sticker entry still gets its filmstrip and scenes', async () => {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = make(fakeRun(calls));
+  const entry = { id: 'st', app: 'open-shelf', kind: 'sticker', source: 'giphy', sourceId: 'g', rendition: 'gif', path: path.join(root, 'a.mov'), duration: 4 };
+  const ready = waitReady(analyzer, 'st');
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(st.status, 'ready');
+  assert.equal(calls.length, 2);
+  assert.equal(st.filmstrip, path.join(cacheDirFor(entry), 'filmstrip.jpg'));
+});

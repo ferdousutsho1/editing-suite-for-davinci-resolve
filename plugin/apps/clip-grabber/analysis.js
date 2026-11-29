@@ -1,13 +1,16 @@
 'use strict';
 
 // Background analysis of a downloaded clip: a thumbnail filmstrip, shot-change times and an
-// on-demand preview proxy, all built with ffmpeg beside the clip. Main process only.
+// on-demand preview proxy, all built with ffmpeg beside the clip. Music and SFX get a
+// waveform picture instead; images need nothing. Main process only.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const proc = require('../../core/proc');
+const { entryKey } = require('../../core/library');
+const { sanitizeFilename } = require('../../core/paths');
 
 const SENSITIVITY = { low: 0.45, medium: 0.35, high: 0.25 };
 const FRAME_WIDTH = 160;
@@ -16,6 +19,9 @@ const SCENES_FILE = 'scenes.json';
 const PROXY_FILE = 'proxy.mp4';
 const FILMSTRIP_PART = 'filmstrip.part.jpg';
 const PROXY_PART = 'proxy.part.mp4';
+const WAVEFORM_FILE = 'waveform.png';
+const WAVEFORM_PART = 'waveform.part.png';
+const AUDIO_KINDS = new Set(['music', 'sfx']);
 // Background passes stay light: two decoder threads (with below-normal priority),
 // and the scene score is computed on a 320 px wide picture, which finds the same
 // cuts. The proxy is not limited: the user is waiting for it.
@@ -81,8 +87,22 @@ function buildProxyArgs(input, output) {
   ];
 }
 
+// The waveform picture of an audio file: one mono channel, 1600 x 120, in the suite's amber.
+function buildWaveformArgs(input, output) {
+  return [
+    '-hide_banner', '-nostdin', '-nostats',
+    ...BACKGROUND_THREADS,
+    '-i', input,
+    '-filter_complex', 'aformat=channel_layouts=mono,showwavespic=s=1600x120:colors=#f0a24a',
+    '-frames:v', '1', '-y',
+    output,
+  ];
+}
+
+// <clip folder>\.editingsuite-cache\<entryKey>, the key made safe as a folder name (an
+// Open Shelf rendition id may hold characters a folder name can't).
 function cacheDirFor(entry) {
-  return path.join(path.dirname(entry.path), '.editingsuite-cache', `${entry.videoId}-${entry.height}`);
+  return path.join(path.dirname(entry.path), '.editingsuite-cache', sanitizeFilename(entryKey(entry)));
 }
 
 function parseProbeDuration(stderr) {
@@ -196,10 +216,21 @@ function createAnalyzer({
     return p;
   }
 
+  // An image has nothing to analyze; music and SFX have a waveform instead of a filmstrip.
   function readCache(entry) {
+    if (entry.kind === 'image') return { status: 'ready', filmstrip: null, frames: 0, scenes: [], video: null };
     const dir = cacheDirFor(entry);
     const filmstrip = path.join(dir, FILMSTRIP_FILE);
     const scenesFile = path.join(dir, SCENES_FILE);
+    if (AUDIO_KINDS.has(entry.kind)) {
+      const waveform = path.join(dir, WAVEFORM_FILE);
+      try {
+        if (!exists(waveform) || !exists(scenesFile)) return null;
+        return { status: 'ready', filmstrip: null, waveform, frames: 0, scenes: [], video: null };
+      } catch {
+        return null;
+      }
+    }
     try {
       if (!exists(filmstrip) || !exists(scenesFile)) return null;
       const j = JSON.parse(readFile(scenesFile));
@@ -223,11 +254,29 @@ function createAnalyzer({
     return (r && r.stderr) || '';
   }
 
+  // Music and SFX: the waveform picture only (no filmstrip or scene cuts).
+  async function analyzeAudio(ffmpeg, entry, dir, signal) {
+    const waveform = path.join(dir, WAVEFORM_FILE);
+    const part = path.join(dir, WAVEFORM_PART);
+    try {
+      await runFfmpeg(ffmpeg, buildWaveformArgs(entry.path, part), 'waveform', signal);
+      if (!exists(part)) throw new Error('ANALYSIS_FAILED: waveform');
+      rename(part, waveform);
+    } catch (err) {
+      removeQuietly(part);
+      throw err;
+    }
+    const durationSec = Number(entry.duration) > 0 ? Number(entry.duration) : null;
+    writeFile(path.join(dir, SCENES_FILE), JSON.stringify({ scenes: [], frames: 0, durationSec, video: null }));
+    return { status: 'ready', filmstrip: null, waveform, frames: 0, scenes: [], video: null };
+  }
+
   async function analyze(entry, signal) {
     const ffmpeg = await ffmpegPath();
     throwIfAborted(signal);
     const dir = cacheDirFor(entry);
     mkdir(dir);
+    if (AUDIO_KINDS.has(entry.kind)) return analyzeAudio(ffmpeg, entry, dir, signal);
 
     let durationSec = Number(entry.duration);
     let probed = null;
@@ -412,5 +461,5 @@ function createAnalyzer({
 
 module.exports = {
   SENSITIVITY, filmstripCount, buildFilmstripArgs, buildSceneArgs, parseSceneTimes,
-  buildProxyArgs, cacheDirFor, parseProbeDuration, parseVideoStream, createAnalyzer,
+  buildProxyArgs, buildWaveformArgs, cacheDirFor, parseProbeDuration, parseVideoStream, videoInfo, createAnalyzer,
 };
