@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, markRange, sourceRange, pickTrack, timecodeToFrames, freeRange,
-  placedLength, exclusiveToInclusiveOut,
+  placedLength, maxSrcFrames, exclusiveToInclusiveOut, loopPieces, stillPieces, secondsToTlFrames, pickTopTrack,
 } = require('../plugin/core/timeline-math');
 
 test('markRange: duration follows the measured out-mark convention', () => {
@@ -421,4 +421,84 @@ test('freeRange: shortByFrames counts the requested frames past the clip end, in
   // At 24 on 60: 2 source frames past the end are 5 timeline frames.
   const mixed = freeRange({ startSec: 0, endSec: 102 / 24, tlFps: 60, clipFps: 24, clipFrames: 100 });
   assert.equal(mixed.shortByFrames, 5);
+});
+
+test('loopPieces: a looped clip fills the slot exactly across rates', () => {
+  const tlFps = 24000 / 1001;
+  const r = loopPieces({ startSec: 0, durationTlFrames: 150, tlFps, clipFps: 30, clipFrames: 60, loop: true });
+  const sum = r.pieces.reduce((n, p) => n + p.placedTlFrames, 0);
+  assert.equal(sum, r.placedTlFrames);
+  // Best achievable: whole 60-frame passes plus a final piece of maxSrcFrames of the remainder.
+  const whole = placedLength(60, 30, tlFps);
+  let expected = 0;
+  while (expected + whole <= 150) expected += whole;
+  const last = maxSrcFrames(150 - expected, 30, tlFps);
+  if (last) expected += placedLength(last, 30, tlFps);
+  assert.equal(r.placedTlFrames, expected);
+  assert.equal(r.shortByFrames, 0);
+  // Same-rate slot is filled exactly: 60 + 60 + 30.
+  const same = loopPieces({ startSec: 0, durationTlFrames: 150, tlFps: 30, clipFps: 30, clipFrames: 60, loop: true });
+  assert.equal(same.placedTlFrames, 150);
+  assert.deepEqual(same.pieces.map((p) => p.endFrame - p.startFrame), [60, 60, 30]);
+});
+
+test('loopPieces: pieces are contiguous and later ones restart at frame 0', () => {
+  const r = loopPieces({ startSec: 0.5, durationTlFrames: 150, tlFps: 30, clipFps: 30, clipFrames: 60, loop: true });
+  assert.equal(r.pieces[0].startFrame, 15);
+  assert.equal(r.pieces[0].recordOffset, 0);
+  for (let i = 1; i < r.pieces.length; i++) {
+    assert.equal(r.pieces[i].recordOffset, r.pieces[i - 1].recordOffset + r.pieces[i - 1].placedTlFrames);
+    assert.equal(r.pieces[i].startFrame, 0);
+  }
+  assert.equal(r.placedTlFrames, 150);
+});
+
+test('loopPieces: without loop it is one piece equal to sourceRange', () => {
+  const r = loopPieces({ startSec: 0, durationTlFrames: 150, tlFps: 30, clipFps: 30, clipFrames: 60, loop: false });
+  assert.equal(r.pieces.length, 1);
+  assert.equal(r.shortByFrames, 90);
+  const s = sourceRange({ offsetSec: 0, durationTlFrames: 150, tlFps: 30, clipFps: 30, clipFrames: 60 });
+  assert.deepEqual(r.pieces[0], { startFrame: s.startFrame, endFrame: s.endFrame, recordOffset: 0, placedTlFrames: s.placedTlFrames });
+  assert.equal(r.shortByFrames, s.shortByFrames);
+});
+
+test('loopPieces: a 1-frame clip in a huge slot throws TOO_MANY_PIECES', () => {
+  assert.throws(
+    () => loopPieces({ startSec: 0, durationTlFrames: 100000, tlFps: 30, clipFps: 30, clipFrames: 1, loop: true }),
+    /TOO_MANY_PIECES/,
+  );
+});
+
+test('stillPieces: srcFrames come from the still fps through the floor rule (R7)', () => {
+  const r = stillPieces({ durationTlFrames: 150, stillFps: 24, tlFps: 30 });
+  assert.equal(r.srcFrames, 120);
+  assert.equal(r.placedTlFrames, 150);
+  assert.equal(r.shortByFrames, 0);
+  assert.deepEqual(r.pieces, [{ startFrame: 0, endFrame: 120, recordOffset: 0, placedTlFrames: 150 }]);
+  // Facts: a 75-frame mark at 24 fps places 93 frames on a 30 fps timeline.
+  assert.equal(placedLength(75, 24, 30), 93);
+});
+
+test('stillPieces: rates that cannot hit the slot report the under-fill', () => {
+  const r = stillPieces({ durationTlFrames: 150, stillFps: 24, tlFps: 60 });
+  assert.equal(r.srcFrames, 60);
+  assert.equal(r.shortByFrames, 150 - r.placedTlFrames);
+  assert.ok(r.shortByFrames >= 0);
+});
+
+test('secondsToTlFrames: rounds, minimum one frame', () => {
+  assert.equal(secondsToTlFrames(5, 30), 150);
+  assert.equal(secondsToTlFrames(0.001, 30), 1);
+  assert.equal(secondsToTlFrames(1.01, 24000 / 1001), 24);
+});
+
+test('pickTopTrack: lands above the highest busy track in range', () => {
+  const busy = [{ start: 0, end: 100 }];
+  assert.deepEqual(pickTopTrack([busy, [], busy], 10, 50), { trackIndex: 4, needsNewTrack: true });
+  assert.deepEqual(pickTopTrack([busy, [], busy, []], 10, 50), { trackIndex: 4, needsNewTrack: false });
+  assert.deepEqual(pickTopTrack([busy], 10, 50), { trackIndex: 2, needsNewTrack: true });
+  assert.deepEqual(pickTopTrack([[], []], 10, 50), { trackIndex: 2, needsNewTrack: false });
+  assert.deepEqual(pickTopTrack([[]], 10, 50), { trackIndex: 2, needsNewTrack: true });
+  // A busy track outside the range does not count.
+  assert.deepEqual(pickTopTrack([busy, [], [{ start: 500, end: 600 }]], 10, 50), { trackIndex: 2, needsNewTrack: false });
 });

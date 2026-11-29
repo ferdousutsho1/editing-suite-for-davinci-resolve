@@ -166,10 +166,90 @@
     return { trackIndex: Math.max(tracks.length, 1) + 1, needsNewTrack: true };
   }
 
+  // Seconds as timeline frames, never fewer than one.
+  function secondsToTlFrames(sec, tlFps) {
+    if (!validFps(tlFps)) throw new Error('BAD_FPS');
+    if (!Number.isFinite(sec) || sec < 0) throw new Error('BAD_INPUT');
+    return Math.max(1, Math.round(sec * tlFps));
+  }
+
+  const MAX_LOOP_PIECES = 500;
+
+  // The source ranges that fill a slot of `durationTlFrames`, played back to back
+  // in one AppendToTimeline call (facts: Back-to-back appends, gap-free). Without
+  // `loop` this is one piece equal to sourceRange's. With `loop` the clip restarts
+  // at frame 0 until the slot is full, or until the rates cannot fit one more
+  // source frame (reported as an under-fill, shortByFrames 0, as R8 does).
+  function loopPieces({ startSec, durationTlFrames, tlFps, clipFps, clipFrames, loop }) {
+    if (!loop) {
+      const r = sourceRange({ offsetSec: startSec, durationTlFrames, tlFps, clipFps, clipFrames });
+      const piece = { startFrame: r.startFrame, endFrame: r.endFrame, recordOffset: 0, placedTlFrames: r.placedTlFrames };
+      return { pieces: [piece], placedTlFrames: r.placedTlFrames, shortByFrames: r.shortByFrames };
+    }
+    if (!validFps(tlFps) || !validFps(clipFps)) throw new Error('BAD_FPS');
+    if (!Number.isFinite(startSec) || startSec < 0) throw new Error('BAD_INPUT');
+    if (!Number.isFinite(durationTlFrames) || durationTlFrames < 1) throw new Error('BAD_INPUT');
+    if (!Number.isFinite(clipFrames) || clipFrames < 1) throw new Error('BAD_INPUT');
+    const firstStart = Math.round(startSec * clipFps);
+    if (firstStart >= clipFrames) throw new Error('OFFSET_PAST_END');
+    const pieces = [];
+    let placed = 0;
+    while (placed < durationTlFrames) {
+      const remainder = durationTlFrames - placed;
+      const startFrame = pieces.length === 0 ? firstStart : 0;
+      const srcFrames = Math.min(maxSrcFrames(remainder, clipFps, tlFps), clipFrames - startFrame);
+      if (srcFrames < 1) break;
+      if (pieces.length >= MAX_LOOP_PIECES) throw new Error('TOO_MANY_PIECES');
+      const placedTlFrames = placedLength(srcFrames, clipFps, tlFps);
+      pieces.push({
+        startFrame,
+        endFrame: startFrame + srcFrames - (APPEND_END_INCLUSIVE ? 1 : 0),
+        recordOffset: placed,
+        placedTlFrames,
+      });
+      placed += placedTlFrames;
+    }
+    if (pieces.length === 0) throw new Error('EMPTY_RANGE');
+    return { pieces, placedTlFrames: placed, shortByFrames: 0 };
+  }
+
+  // A still has no source frames in AppendToTimeline (facts: Still append): its
+  // length is set through Media Pool In/Out marks counted at the still's reported
+  // fps, with the same floor rule. The placer marks 0..srcFrames-1, appends with
+  // no range, then clears the marks. shortByFrames is the rate under-fill (R8).
+  function stillPieces({ durationTlFrames, stillFps, tlFps }) {
+    if (!validFps(tlFps) || !validFps(stillFps)) throw new Error('BAD_FPS');
+    if (!Number.isFinite(durationTlFrames) || durationTlFrames < 1) throw new Error('BAD_INPUT');
+    const srcFrames = maxSrcFrames(durationTlFrames, stillFps, tlFps);
+    if (srcFrames < 1) throw new Error('EMPTY_RANGE');
+    const placedTlFrames = placedLength(srcFrames, stillFps, tlFps);
+    return {
+      pieces: [{ startFrame: 0, endFrame: srcFrames, recordOffset: 0, placedTlFrames }],
+      placedTlFrames,
+      srcFrames,
+      shortByFrames: durationTlFrames - placedTlFrames,
+    };
+  }
+
+  // The track just above everything overlapping [recStart, recEnd): the lowest free
+  // track >= max(top + 1, 2), where top is the highest busy 1-based index (V1 included).
+  // tracks[0] is track 1. A track past the existing ones needs creating.
+  function pickTopTrack(tracks, recStart, recEnd) {
+    const overlaps = (item) => {
+      const itemEnd = ITEM_END_EXCLUSIVE ? item.end : item.end + 1;
+      return item.start < recEnd && itemEnd > recStart;
+    };
+    let top = 0;
+    for (let i = 0; i < tracks.length; i++) if (tracks[i].some(overlaps)) top = i + 1;
+    const trackIndex = Math.max(top + 1, 2);
+    return { trackIndex, needsNewTrack: trackIndex > tracks.length };
+  }
+
   var api = {
     MARK_OUT_INCLUSIVE, APPEND_END_INCLUSIVE, ITEM_END_EXCLUSIVE,
     markRange, sourceRange, pickTrack, timecodeToFrames, freeRange,
-    placedLength, exclusiveToInclusiveOut,
+    placedLength, maxSrcFrames, exclusiveToInclusiveOut,
+    loopPieces, stillPieces, secondsToTlFrames, pickTopTrack,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.ClipGrabberTimelineMath = api;
