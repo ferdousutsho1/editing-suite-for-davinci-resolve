@@ -6,7 +6,7 @@
 
 const path = require('path');
 const { copyNoOverwrite } = require('../../core/safe-copy');
-const { ensureDir } = require('../../core/paths');
+const { ensureDir, binPath } = require('../../core/paths');
 const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
 
 const MODES = new Set(['slot', 'playhead', 'pool']);
@@ -129,8 +129,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     // 3. A copy can take a while: the clip must still go into the project it was meant for.
     if ((await bridge.getProjectName()) !== ctx.projectName) return done(fail('PROJECT_CHANGED'));
 
-    const s = settings.get() || {};
-    const item = await bridge.importFile(entry.path, { binName: s.binName || (s.legacyBin && s.legacyBin.name), comment: entry.url });
+    const item = await bridge.importFile(entry.path, { binPath: binPath('broll'), comment: entry.url });
     // Resolve's own rate and length, so the player's window is what gets placed next time.
     const info = await rememberClipInfo(entry, item);
 

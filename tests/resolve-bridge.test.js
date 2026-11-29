@@ -10,7 +10,15 @@ function fakeItem(start, end) {
 }
 
 function fakeFolder(name, clips = []) {
-  return { GetName: async () => name, GetClipList: async () => clips, _name: name };
+  const children = [];
+  return {
+    GetName: async () => name,
+    GetClipList: async () => clips,
+    GetSubFolderList: async () => children,
+    _name: name,
+    _clips: clips,
+    _children: children,
+  };
 }
 
 // Builds a fake Resolve. video/audio are arrays of tracks, each an array of [start, end] items.
@@ -32,7 +40,7 @@ function makeEnv({
   height = '1080',
   timecode = '01:00:04:04',
 } = {}) {
-  const calls = { append: [], addTrack: [], setFolder: [], importMedia: [], addSubFolder: [] };
+  const calls = { append: [], addTrack: [], setFolder: [], importMedia: [], addSubFolder: [], moveClips: [] };
   const videoTracks = video.map((t) => t.map(([s, e]) => fakeItem(s, e)));
   const audioTracks = audio.map((t) => t.map(([s, e]) => fakeItem(s, e)));
 
@@ -68,8 +76,13 @@ function makeEnv({
     AddSubFolder: async (parent, name) => {
       calls.addSubFolder.push(name);
       const f = fakeFolder(name);
-      folders.push(f);
+      (parent === root ? folders : parent._children).push(f);
       return f;
+    },
+    MoveClips: async (items, target) => {
+      calls.moveClips.push([items, target]);
+      target._clips.push(...items);
+      return env.moveResult === undefined ? true : env.moveResult;
     },
     ImportMedia: async (paths) => {
       calls.importMedia.push(paths);
@@ -405,7 +418,7 @@ test('importFile creates the bin when missing, imports, sets the comment and res
   const envItem = imported;
   env.mp.ImportMedia = async (p) => { env.calls.importMedia.push(p); return [envItem]; };
   const item = await createBridge(async () => env.resolve)
-    .importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'https://youtu.be/abc' });
+    .importFile('C:/x/clip.mp4', { binPath: ['YouTube B-Roll'], comment: 'https://youtu.be/abc' });
   assert.equal(item, imported);
   assert.deepEqual(env.calls.addSubFolder, ['YouTube B-Roll']);
   assert.deepEqual(env.calls.importMedia, [['C:/x/clip.mp4']]);
@@ -418,7 +431,7 @@ test('importFile reuses an existing bin', async () => {
   const env = makeEnv({ bins: ['Other', 'YouTube B-Roll'] });
   const imported = fakeClip();
   env.mp.ImportMedia = async () => [imported];
-  await createBridge(async () => env.resolve).importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'u' });
+  await createBridge(async () => env.resolve).importFile('C:/x/clip.mp4', { binPath: ['YouTube B-Roll'], comment: 'u' });
   assert.deepEqual(env.calls.addSubFolder, []);
   assert.deepEqual(env.calls.setFolder, ['YouTube B-Roll', 'Master']);
 });
@@ -426,7 +439,7 @@ test('importFile reuses an existing bin', async () => {
 test('importFile restores the folder and throws when the import returns nothing', async () => {
   const env = makeEnv({ bins: ['YouTube B-Roll'], importResult: [] });
   await assert.rejects(
-    createBridge(async () => env.resolve).importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'u' }),
+    createBridge(async () => env.resolve).importFile('C:/x/clip.mp4', { binPath: ['YouTube B-Roll'], comment: 'u' }),
     /import/i,
   );
   assert.deepEqual(env.calls.setFolder, ['YouTube B-Roll', 'Master']);
@@ -436,16 +449,159 @@ test('importFile falls back to the existing pool item for a duplicate path', asy
   const existing = fakeClip();
   const env = makeEnv({ bins: ['YouTube B-Roll'], importResult: [], clips: [existing] });
   const item = await createBridge(async () => env.resolve)
-    .importFile('C:/x/clip.mp4', { binName: 'YouTube B-Roll', comment: 'u' });
+    .importFile('C:/x/clip.mp4', { binPath: ['YouTube B-Roll'], comment: 'u' });
   assert.equal(item, existing);
   assert.equal(existing.meta.Comments, 'u');
 });
 
 test('importFile throws when Resolve is not connected', async () => {
   await assert.rejects(
-    createBridge(async () => null).importFile('C:/x/clip.mp4', { binName: 'b', comment: 'c' }),
+    createBridge(async () => null).importFile('C:/x/clip.mp4', { binPath: ['b'], comment: 'c' }),
     /not connected/i,
   );
+});
+
+// ---------------------------------------------------------------- bin tree
+
+const SHELF_SFX = ['Editing Suite', 'Open Shelf', 'SFX'];
+
+test('importFile creates each missing level of binPath in order, then reuses all three', async () => {
+  const env = makeEnv();
+  env.mp.ImportMedia = async () => [fakeClip()];
+  const bridge = createBridge(async () => env.resolve);
+  await bridge.importFile('C:/x/a.wav', { binPath: SHELF_SFX });
+  assert.deepEqual(env.calls.addSubFolder, ['Editing Suite', 'Open Shelf', 'SFX']);
+  assert.deepEqual(env.calls.setFolder, ['SFX', 'Master']);
+  await bridge.importFile('C:/x/b.wav', { binPath: SHELF_SFX });
+  assert.deepEqual(env.calls.addSubFolder, ['Editing Suite', 'Open Shelf', 'SFX'], 'nothing is created again');
+});
+
+test('importFile creates only the levels that are missing', async () => {
+  const env = makeEnv({ bins: ['Editing Suite'] });
+  env.mp.ImportMedia = async () => [fakeClip()];
+  await createBridge(async () => env.resolve).importFile('C:/x/a.wav', { binPath: SHELF_SFX });
+  assert.deepEqual(env.calls.addSubFolder, ['Open Shelf', 'SFX']);
+});
+
+test('importFile syncs the Keywords of the imported item when keywords are given', async () => {
+  const env = makeEnv();
+  const store = {};
+  const imported = metaClip(store);
+  env.mp.ImportMedia = async () => [imported];
+  await createBridge(async () => env.resolve).importFile('C:/x/a.wav', {
+    binPath: ['Editing Suite'], comment: 'c', keywords: { add: ['SFX'], owned: ['SFX'] },
+  });
+  assert.equal(store.Keywords, 'SFX');
+  assert.equal(store.Comments, 'c');
+});
+
+// A clip whose metadata lives in `store`; setFails makes SetMetadata reject.
+function metaClip(store, { setFails = false, filePath = 'C:/x/clip.mp4' } = {}) {
+  return {
+    GetMetadata: async (k) => store[k],
+    SetMetadata: async (k, v) => {
+      if (setFails) throw new Error('SetMetadata failed');
+      store[k] = v;
+      return true;
+    },
+    GetClipProperty: async (k) => (k === 'File Path' ? filePath : undefined),
+  };
+}
+
+test("syncKeywords keeps the user's own keywords, drops owned ones and appends the missing tags with a comma and space", async () => {
+  const store = { Keywords: 'client, SFX, old' };
+  const bridge = createBridge(async () => makeEnv().resolve);
+  const ok = await bridge.syncKeywords(metaClip(store), { add: ['SFX', 'whoosh'], owned: ['SFX', 'old'] });
+  assert.equal(ok, true);
+  assert.equal(store.Keywords, 'client, SFX, whoosh');
+});
+
+test("syncKeywords compares case-insensitively, keeps the user's spelling and order, and never duplicates", async () => {
+  const store = { Keywords: 'sfx,Client Tag, OLD ,,whoosh' };
+  const bridge = createBridge(async () => makeEnv().resolve);
+  await bridge.syncKeywords(metaClip(store), { add: ['SFX', 'Whoosh', 'new'], owned: ['old'] });
+  assert.equal(store.Keywords, 'sfx, Client Tag, whoosh, new');
+});
+
+test('syncKeywords handles an empty or missing Keywords field and duplicate tags in add', async () => {
+  const store = {};
+  const bridge = createBridge(async () => makeEnv().resolve);
+  await bridge.syncKeywords(metaClip(store), { add: ['BGM', 'bgm'], owned: ['BGM'] });
+  assert.equal(store.Keywords, 'BGM');
+});
+
+test('syncKeywords resolves false, without throwing, when SetMetadata rejects', async () => {
+  const bridge = createBridge(async () => makeEnv().resolve);
+  const ok = await bridge.syncKeywords(metaClip({ Keywords: 'a' }, { setFails: true }), { add: ['x'], owned: [] });
+  assert.equal(ok, false);
+});
+
+test('syncKeywords resolves false when SetMetadata answers false', async () => {
+  const item = { GetMetadata: async () => '', SetMetadata: async () => false };
+  assert.equal(await createBridge(async () => makeEnv().resolve).syncKeywords(item, { add: ['x'], owned: [] }), false);
+});
+
+// ---------------------------------------------------------------- findClipsUnder
+
+function seedTree(env, names, clipsByLevel) {
+  let parent = env.root;
+  for (const [i, n] of names.entries()) {
+    const f = fakeFolder(n, clipsByLevel[i] || []);
+    (parent === env.root ? env.folders : parent._children).push(f);
+    parent = f;
+  }
+}
+
+test('findClipsUnder walks the bin and its sub-bins, and does not create bins', async () => {
+  const env = makeEnv();
+  seedTree(env, SHELF_SFX, [[], [metaClip({}, { filePath: 'C:/a.wav' })], [metaClip({}, { filePath: 'C:/b.wav' })]]);
+  const found = await createBridge(async () => env.resolve).findClipsUnder(['Editing Suite', 'Open Shelf']);
+  assert.deepEqual(found.map((c) => c.filePath).sort(), ['C:/a.wav', 'C:/b.wav']);
+  assert.ok(found.every((c) => c.item && typeof c.item.GetMetadata === 'function'));
+  assert.deepEqual(env.calls.addSubFolder, []);
+});
+
+test('findClipsUnder answers [] without creating bins when a level is missing', async () => {
+  const env = makeEnv({ bins: ['Editing Suite'] });
+  assert.deepEqual(await createBridge(async () => env.resolve).findClipsUnder(SHELF_SFX), []);
+  assert.deepEqual(env.calls.addSubFolder, []);
+});
+
+// ---------------------------------------------------------------- legacy bin
+
+test('legacyBinState reports whether the top-level bin exists and how many clips it holds', async () => {
+  const env = makeEnv({ bins: ['YouTube B-Roll'], clips: [fakeClip(), fakeClip()] });
+  const bridge = createBridge(async () => env.resolve);
+  assert.deepEqual(await bridge.legacyBinState('YouTube B-Roll'), { exists: true, clipCount: 2 });
+  assert.deepEqual(await bridge.legacyBinState('Nope'), { exists: false, clipCount: 0 });
+});
+
+test('moveLegacyBin moves the top-level clips into Editing Suite/Clip Grabber and leaves the old bin', async () => {
+  const clips = [fakeClip(), fakeClip()];
+  const env = makeEnv({ bins: ['YouTube B-Roll'], clips });
+  const r = await createBridge(async () => env.resolve).moveLegacyBin('YouTube B-Roll');
+  assert.deepEqual(r, { moved: 2 });
+  assert.equal(env.calls.moveClips.length, 1);
+  const [items, target] = env.calls.moveClips[0];
+  assert.deepEqual(items, clips);
+  assert.equal(target._name, 'Clip Grabber');
+  assert.deepEqual(env.calls.addSubFolder, ['Editing Suite', 'Clip Grabber']);
+  assert.ok(env.folders.some((f) => f._name === 'YouTube B-Roll'), 'the old bin stays');
+});
+
+test('moveLegacyBin answers {moved: 0} for a missing or empty bin and moves nothing', async () => {
+  const env = makeEnv({ bins: ['YouTube B-Roll'] });
+  const bridge = createBridge(async () => env.resolve);
+  assert.deepEqual(await bridge.moveLegacyBin('YouTube B-Roll'), { moved: 0 });
+  assert.deepEqual(await bridge.moveLegacyBin('Nope'), { moved: 0 });
+  assert.deepEqual(env.calls.moveClips, []);
+  assert.deepEqual(env.calls.addSubFolder, []);
+});
+
+test('moveLegacyBin throws when Resolve refuses the move', async () => {
+  const env = makeEnv({ bins: ['YouTube B-Roll'], clips: [fakeClip()] });
+  env.moveResult = false;
+  await assert.rejects(createBridge(async () => env.resolve).moveLegacyBin('YouTube B-Roll'), /move/i);
 });
 
 // ---------------------------------------------------------------- getProjectName

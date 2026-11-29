@@ -13,6 +13,9 @@ const CONTEXT_TIMEOUT_MS = 4000;
 const PLANNED_TRACK_TTL_MS = 3000;
 const ABANDON_READ_MS = 30000;
 
+// Where moveLegacyBin sends the old bin's clips (same as paths.binPath('broll')).
+const LEGACY_TARGET = ['Editing Suite', 'Clip Grabber'];
+
 const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
 
 // TimelineItem 'Scaling' property values. Measured in Resolve Studio 21.1 (Python API):
@@ -217,11 +220,35 @@ function createBridge(getResolve, {
     return project ? (await project.GetName()) ?? null : null;
   }
 
-  async function findBin(mediaPool, root, binName) {
-    for (const folder of (await root.GetSubFolderList()) || []) {
-      if ((await folder.GetName()) === binName) return folder;
+  // The direct sub-bin of `parent` named `name`, or null.
+  async function childBin(parent, name) {
+    for (const folder of (await parent.GetSubFolderList()) || []) {
+      if ((await folder.GetName()) === name) return folder;
     }
-    return mediaPool.AddSubFolder(root, binName);
+    return null;
+  }
+
+  // The folder at `binPath` (names below the root). An existing bin is matched by exact
+  // name at each level; only the missing levels are created (measured: AddSubFolder nests).
+  // Null when a level could not be created.
+  async function findBinPath(mediaPool, root, binPath) {
+    let folder = root;
+    for (const name of binPath) {
+      const next = (await childBin(folder, name)) || (await mediaPool.AddSubFolder(folder, name));
+      if (!next) return null;
+      folder = next;
+    }
+    return folder;
+  }
+
+  // The folder at `binPath` if every level exists, else null. Creates nothing.
+  async function lookupBinPath(root, binPath) {
+    let folder = root;
+    for (const name of binPath) {
+      folder = await childBin(folder, name);
+      if (!folder) return null;
+    }
+    return folder;
   }
 
   // The pool item for `filePath` in `folder`, for when Resolve returns nothing
@@ -235,13 +262,54 @@ function createBridge(getResolve, {
     return null;
   }
 
-  async function importFile(filePath, { binName, comment } = {}) {
+  // Keywords is one comma-separated field (measured: written with ', ', read back verbatim).
+  const splitKeywords = (text) => String(text ?? '').split(/\s*,\s*/).map((k) => k.trim()).filter(Boolean);
+
+  /**
+   * Makes the Keywords of `item` carry the suite's tags: every keyword that is not in `owned`
+   * stays, in the user's spelling and order; then each tag of `add` that is missing is appended.
+   * Comparisons are case-insensitive. Returns false when Resolve refuses the write.
+   * @param {object} item MediaPoolItem
+   * @param {{add: string[], owned: string[]}} tags
+   * @returns {Promise<boolean>}
+   */
+  async function syncKeywords(item, { add = [], owned = [] } = {}) {
+    try {
+      const ownedSet = new Set(owned.map((k) => String(k).toLowerCase()));
+      const result = [];
+      const seen = new Set();
+      const push = (k) => {
+        const key = k.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        result.push(k);
+      };
+      for (const k of splitKeywords(await item.GetMetadata('Keywords'))) {
+        if (!ownedSet.has(k.toLowerCase())) push(k);
+      }
+      for (const tag of add) {
+        const k = String(tag).trim();
+        if (k) push(k);
+      }
+      return (await item.SetMetadata('Keywords', result.join(', '))) !== false;
+    } catch (err) {
+      console.error('Editing Suite: syncing the Keywords failed', err);
+      return false;
+    }
+  }
+
+  /**
+   * Imports `filePath` into the bin at `binPath` (created level by level when missing).
+   * @param {string} filePath
+   * @param {{binPath: string[], comment?: string, keywords?: {add: string[], owned: string[]}}} options
+   */
+  async function importFile(filePath, { binPath, comment, keywords } = {}) {
     const project = await getProject();
     if (!project) throw new Error('DaVinci Resolve is not connected.');
     const mediaPool = await project.GetMediaPool();
     const root = await mediaPool.GetRootFolder();
-    const bin = await findBin(mediaPool, root, binName);
-    if (!bin) throw new Error(`Could not create the "${binName}" bin in Resolve.`);
+    const bin = await findBinPath(mediaPool, root, binPath);
+    if (!bin) throw new Error(`Could not create the "${binPath.join(' / ')}" bin in Resolve.`);
 
     const previous = await mediaPool.GetCurrentFolder();
     let item;
@@ -254,7 +322,62 @@ function createBridge(getResolve, {
     }
     if (!item) throw new Error('Resolve could not import this file.');
     if (comment != null) await item.SetMetadata('Comments', comment);
+    if (keywords) await syncKeywords(item, keywords);
     return item;
+  }
+
+  // Every clip in `folder` and its sub-bins, as {item, filePath}.
+  async function collectClips(folder, out) {
+    for (const item of (await folder.GetClipList()) || []) {
+      out.push({ item, filePath: (await item.GetClipProperty('File Path')) || null });
+    }
+    for (const sub of (await folder.GetSubFolderList()) || []) await collectClips(sub, out);
+    return out;
+  }
+
+  /**
+   * Every clip at or below the bin at `binPath`, recursively. [] when a level is missing
+   * (nothing is created).
+   * @param {string[]} binPath
+   * @returns {Promise<Array<{item: object, filePath: string|null}>>}
+   */
+  async function findClipsUnder(binPath) {
+    const project = await getProject();
+    if (!project) throw new Error('DaVinci Resolve is not connected.');
+    const root = await (await project.GetMediaPool()).GetRootFolder();
+    const folder = await lookupBinPath(root, binPath);
+    return folder ? collectClips(folder, []) : [];
+  }
+
+  // The root-level bin `name` and its top-level clips (clips of its sub-bins are not counted).
+  async function legacyBin(name) {
+    const project = await getProject();
+    if (!project) throw new Error('DaVinci Resolve is not connected.');
+    const mediaPool = await project.GetMediaPool();
+    const root = await mediaPool.GetRootFolder();
+    const folder = await childBin(root, name);
+    const clips = folder ? (await folder.GetClipList()) || [] : [];
+    return { mediaPool, root, folder, clips };
+  }
+
+  /** @returns {Promise<{exists: boolean, clipCount: number}>} */
+  async function legacyBinState(name) {
+    const { folder, clips } = await legacyBin(name);
+    return { exists: !!folder, clipCount: clips.length };
+  }
+
+  /**
+   * Moves the top-level clips of the root-level bin `name` into Editing Suite / Clip Grabber
+   * (created when missing). The old bin and its sub-bins stay.
+   * @returns {Promise<{moved: number}>}
+   */
+  async function moveLegacyBin(name) {
+    const { mediaPool, root, folder, clips } = await legacyBin(name);
+    if (!folder || clips.length === 0) return { moved: 0 };
+    const target = await findBinPath(mediaPool, root, LEGACY_TARGET);
+    if (!target) throw new Error('Could not create the Clip Grabber bin in Resolve.');
+    if ((await mediaPool.MoveClips(clips, target)) === false) throw new Error('Resolve could not move the clips.');
+    return { moved: clips.length };
   }
 
   async function appendTrack(timeline, mediaPool, item, type, range, recordFrame, tracks) {
@@ -431,7 +554,10 @@ function createBridge(getResolve, {
     }
   }
 
-  return { getContext, getProjectName, importFile, placeRange, clipInfo, addToMediaPool };
+  return {
+    getContext, getProjectName, importFile, syncKeywords, findClipsUnder, legacyBinState, moveLegacyBin,
+    placeRange, clipInfo, addToMediaPool,
+  };
 }
 
 module.exports = { createBridge, SCALE_FILL_VALUE, SCALE_FIT_VALUE };

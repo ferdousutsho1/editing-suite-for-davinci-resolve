@@ -301,7 +301,7 @@ test('the project changed before the import -> PROJECT_CHANGED and nothing is im
 test('import uses the bin name and the URL as the comment', async () => {
   const { placer, calls } = setup();
   await placer.place(req());
-  assert.deepEqual(calls.importFile, [[FILE, { binName: 'YouTube B-Roll', comment: 'https://youtu.be/abc' }]]);
+  assert.deepEqual(calls.importFile, [[FILE, { binPath: ['Editing Suite', 'Clip Grabber'], comment: 'https://youtu.be/abc' }]]);
 });
 
 test('placement options come from settings', async () => {
