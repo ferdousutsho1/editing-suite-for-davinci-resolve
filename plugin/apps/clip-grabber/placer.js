@@ -116,7 +116,10 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     if (!entry || !entry.path || !fs.existsSync(entry.path)) return fail('FILE_MISSING');
     const dest = destinationFor(ctx);
     let copied = false;
-    if (!sameFolder(path.dirname(entry.path), dest)) {
+    // Only another project's clip is copied in. One of this project's own stays where it is,
+    // whatever folder layout it was downloaded under (files never move).
+    const ownClip = entry.project != null && entry.project === ctx.projectName;
+    if (!ownClip && !sameFolder(path.dirname(entry.path), dest)) {
       entry = await copyInto(entry, dest, ctx.projectName);
       if (!entry) return fail('FILE_MISSING');
       copied = true; // the copy is a library entry of its own: the UI refreshes Recent

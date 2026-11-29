@@ -248,6 +248,20 @@ test('a clip from another project folder is copied into the destination and beco
   assert.deepEqual(calls.touch, ['new-1']);
 });
 
+test("this project's own clip in an old folder layout is imported from where it is, never copied", async () => {
+  const oldFile = path.join('D:', 'proj', 'YouTube B-Roll', 'Clip [abc] 1080p.mp4');
+  const old = { ...ENTRY, path: oldFile, project: 'Proj' };
+  const { placer, calls } = setup({ entries: [old], existing: [oldFile] });
+  const r = await placer.place(req());
+  assert.equal(r.ok, true);
+  assert.equal(calls.copyFile.length, 0);
+  assert.equal(calls.mkdirSync.length, 0);
+  assert.equal(calls.add.filter((f) => 'videoId' in f).length, 0, 'no new library entry');
+  assert.equal(calls.importFile[0][0], oldFile);
+  assert.equal(r.entryId, 'e1');
+  assert.equal('copied' in r, false);
+});
+
 test('an existing destination file is reused, never overwritten', async () => {
   const other = { ...ENTRY, id: 'e9', path: OTHER_FILE, project: 'Old Proj' };
   const { placer, calls } = setup({ entries: [other], existing: [OTHER_FILE, COPY] });

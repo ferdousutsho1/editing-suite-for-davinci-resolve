@@ -352,8 +352,6 @@ test('settings:update rejects bad values with Invalid setting: <key>', async () 
   // retired: ignored, not rejected
   await call('settings:update', { binName: 'a?b', defaultTags: 'nope' });
   assert.deepEqual(updates, [{}]);
-  updates.length = 0;
-  assert.equal(updates.length, 0);
 });
 
 test('clipboard:read returns {url, startSec} only when watchClipboard is on', async () => {
