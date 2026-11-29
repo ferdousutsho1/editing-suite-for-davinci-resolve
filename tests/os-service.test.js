@@ -50,6 +50,17 @@ const RESULTS = {
     source: 'plain', sourceId: '1', category: 'video', title: 'Plain', licence: null,
     renditions: [rendition('a', 'http://cdn.example/a.mp4', 'mp4'), rendition('r', 'https://cdn.example/redirect.mp4', 'mp4')],
   },
+  'evil:1': {
+    source: 'evil', sourceId: '1', category: 'video', title: 'Evil', licence: null,
+    renditions: [
+      rendition('climb', 'https://cdn.example/a.mp4', '/../x'),
+      rendition('ads', 'https://cdn.example/download', 'mp4:evil'),
+    ],
+  },
+  'evil:../../x': {
+    source: 'evil', sourceId: '../../x', category: 'video', title: 'Climb', licence: null,
+    renditions: [rendition('a', 'https://cdn.example/a.mp4', 'mp4')],
+  },
   'jam:1': {
     source: 'jam', sourceId: '1', category: 'music', title: 'Song', licence: null,
     renditions: [rendition('ogg', 'https://cdn.example/song.ogg', 'ogg')],
@@ -367,4 +378,23 @@ test('a Lottie capture fails with LOTTIE_RENDERER_MISSING until the renderer is 
     { code: 'LOTTIE_RENDERER_MISSING', message: "The Lottie renderer isn't installed yet." },
   );
   assert.deepEqual(fs.readdirSync(dest), []);
+});
+
+test('remote ext and ids never steer a file out of destDir', async () => {
+  const climb = setup();
+  const a = await climb.run({ resultId: 'evil:1', renditionId: 'climb' });
+  assert.equal(path.dirname(a.path), climb.dest);
+  assert.equal(path.basename(a.path), 'Evil [evil-1].mp4', 'the ext comes from the URL instead');
+
+  const ads = setup();
+  const b = await ads.run({ resultId: 'evil:1', renditionId: 'ads' });
+  assert.equal(path.dirname(b.path), ads.dest);
+  assert.equal(path.basename(b.path), 'Evil [evil-1].bin', 'no NTFS alternate data stream');
+
+  const id = setup();
+  const c = await id.run({ resultId: 'evil:../../x', renditionId: 'a' });
+  assert.equal(path.dirname(c.path), id.dest);
+  assert.match(path.basename(c.path), /^Climb \[evil-[^\\/:]+\]\.mp4$/);
+  assert.deepEqual(fs.readdirSync(id.dest), [path.basename(c.path)]);
+  for (const s of [climb, ads, id]) assert.ok(tmpGone(s.dest));
 });

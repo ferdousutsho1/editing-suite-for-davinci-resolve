@@ -13,7 +13,7 @@ const path = require('path');
 const proc = require('../../core/proc');
 const { fetchToFile } = require('../../core/tools');
 const { copyNoOverwrite } = require('../../core/safe-copy');
-const { buildShelfFilename, ensureDir } = require('../../core/paths');
+const { buildShelfFilename, ensureDir, sanitizeFilename } = require('../../core/paths');
 const { OPEN_SHELF_IDS } = require('../../core/categories');
 const { videoInfo, parseProbeDuration } = require('../clip-grabber/analysis');
 const { named, creditLine } = require('./licence');
@@ -41,6 +41,7 @@ const MESSAGES = {
   FFMPEG_MISSING: "ffmpeg wasn't found, and this file needs converting for Resolve.",
   CONVERT_FAILED: "This file couldn't be converted for Resolve.",
   WEBP_CONVERT_FAILED: "This animated WebP couldn't be converted. Try the GIF version.",
+  BAD_FILE_NAME: "This file's name couldn't be made safe to save.",
 };
 
 function codedError(code, message) {
@@ -48,10 +49,36 @@ function codedError(code, message) {
 }
 
 const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-const extOfFile = (file) => {
-  const e = path.extname(String(file)).slice(1).toLowerCase();
-  return e === 'jpeg' ? 'jpg' : e;
+// Remote APIs name the extension and ids; they reach file names only in these safe forms.
+const SAFE_EXT = /^[a-z0-9]{1,8}$/;
+const SAFE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+const normExt = (e) => {
+  const x = String(e == null ? '' : e).replace(/^\./, '').toLowerCase();
+  return x === 'jpeg' ? 'jpg' : x;
 };
+function urlExt(url) {
+  try {
+    return normExt((/\.([^./]+)$/.exec(new URL(url).pathname) || [])[1]);
+  } catch {
+    return '';
+  }
+}
+// The rendition's ext when it is plain letters and digits, else the URL's, else 'bin'.
+function safeExt(ext, url) {
+  for (const e of [normExt(ext), urlExt(url)]) if (SAFE_EXT.test(e)) return e;
+  return 'bin';
+}
+// A source or source id as it may appear in a file name.
+function safeId(value) {
+  const v = String(value == null ? '' : value);
+  if (SAFE_ID.test(v)) return v;
+  return sanitizeFilename(v).slice(0, 64);
+}
+const extOfFile = (file) => safeExt(path.extname(String(file)));
+// Fails unless `file` sits directly in `dir`.
+function assertDirectlyIn(file, dir) {
+  if (path.dirname(path.resolve(file)) !== path.resolve(dir)) throw codedError('BAD_FILE_NAME');
+}
 const httpsOrNull = (url) => (typeof url === 'string' && url.startsWith('https://') ? url : null);
 const text = (v) => (typeof v === 'string' ? v.trim().slice(0, 200) : '');
 
@@ -89,7 +116,7 @@ function createShelfService({
     return {
       category: job.category || result.category,
       source: result.source, sourceId: String(result.sourceId), rendition: r.id,
-      ext: String(r.ext || '').toLowerCase(), url: r.url, auth: r.auth || null,
+      ext: safeExt(r.ext, r.url), url: r.url, auth: r.auth || null,
       title: result.title, creator: result.creator || '', sourceUrl: httpsOrNull(result.sourceUrl),
       thumbnail: result.thumbnail || null, licence: result.licence || null,
       duration: typeof result.duration === 'number' ? result.duration : null,
@@ -152,6 +179,7 @@ function createShelfService({
     }
     const from = matches[0];
     const target = path.join(job.destDir, path.basename(from.path));
+    assertDirectlyIn(target, job.destDir);
     if (!fs.existsSync(target)) {
       ensureDir(job.destDir, fs);
       await copyNoOverwrite(fs.promises, from.path, target);
@@ -170,7 +198,7 @@ function createShelfService({
     const alphas = item.category === 'gif' && ['gif', 'webp'].includes(item.ext) ? [true, false] : [ANIMATED.has(item.category)];
     for (const hasAlpha of alphas) {
       const plan = planConversion({ category: item.category, ext: item.ext, hasAlpha });
-      const p = path.join(destDir, buildShelfFilename(item.title, item.source, item.sourceId, plan.outExt));
+      const p = path.join(destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), plan.outExt));
       if (fs.existsSync(p)) return { path: p, plan };
     }
     return null;
@@ -288,7 +316,8 @@ function createShelfService({
         fs.mkdirSync(tmpDir, { recursive: true });
         let source = item.file;
         if (!source) {
-          source = path.join(tmpDir, `source.${item.ext || 'bin'}`);
+          source = path.join(tmpDir, `source.${item.ext}`);
+          assertDirectlyIn(source, tmpDir);
           await download(item, source, signal, emit);
         }
         throwIfAborted(signal);
@@ -305,7 +334,8 @@ function createShelfService({
           ready = path.join(tmpDir, `converted.${plan.outExt}`);
           await convert(plan, item, source, ready, tmpDir, signal);
         }
-        const target = path.join(job.destDir, buildShelfFilename(item.title, item.source, item.sourceId, plan.outExt));
+        const target = path.join(job.destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), plan.outExt));
+        assertDirectlyIn(target, job.destDir);
         await copyNoOverwrite(fs.promises, ready, target);
         filed = { path: target, plan };
       }
