@@ -6,6 +6,7 @@
 
 const path = require('path');
 const { copyNoOverwrite } = require('../../core/safe-copy');
+const { ensureDir } = require('../../core/paths');
 const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
 
 const MODES = new Set(['slot', 'playhead', 'pool']);
@@ -53,7 +54,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
   async function copyInto(entry, dest, projectName) {
     const target = path.join(dest, path.basename(entry.path));
     if (!fs.existsSync(target)) {
-      fs.mkdirSync(dest, { recursive: true });
+      ensureDir(dest, fs);
       // Through a .part (an interrupted copy never looks finished), and never over
       // a file that appears meanwhile (core/safe-copy.js).
       await copyNoOverwrite(fs, entry.path, target);

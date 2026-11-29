@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const proc = require('../../core/proc');
+const { ensureDir } = require('../../core/paths');
 
 const PROGRESS_TEMPLATE =
   'download:ES|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s';
@@ -193,7 +194,7 @@ async function download(
   let wroteDest = false; // true while destPath holds this job's unfinished output
   try {
     fs.mkdirSync(tmpDir, { recursive: true });
-    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    ensureDir(path.dirname(destPath), fs);
 
     let printed = null;
     const args = buildDownloadArgs({ url, formatSpec, tmpDir, baseName: BASE_NAME }, tools);

@@ -52,4 +52,16 @@ function resolveDestination({ projectName, projectMediaLocation, override, globa
   return path.join(globalRoot, project);
 }
 
-module.exports = { sanitizeFilename, buildFilename, resolveDestination };
+// Makes sure `dir` exists. Node's recursive mkdir throws EPERM on Windows when
+// `dir` is a drive root (E:\), even one that exists, so existing folders are
+// left alone, and a missing root (a disconnected drive) gets a clear message.
+function ensureDir(dir, fs = require('fs')) {
+  if (fs.existsSync(dir)) return;
+  const parsed = path.win32.parse(dir);
+  if (parsed.root && parsed.root === dir) {
+    throw new Error(`${dir} isn't available. Is the drive connected?`);
+  }
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+module.exports = { sanitizeFilename, buildFilename, resolveDestination, ensureDir };

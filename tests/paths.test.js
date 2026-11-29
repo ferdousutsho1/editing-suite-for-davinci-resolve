@@ -113,3 +113,30 @@ test('resolveDestination: empty strings count as unset and project name is sanit
   });
   assert.equal(dest, path.join('C:\\Root', 'My Project'));
 });
+
+test('ensureDir: an existing folder (even a drive root) is left alone', () => {
+  const { ensureDir } = require('../plugin/core/paths');
+  const made = [];
+  const fakeFs = { existsSync: () => true, mkdirSync: (p, o) => made.push([p, o]) };
+  ensureDir('E:\\', fakeFs);
+  assert.deepEqual(made, []);
+});
+
+test('ensureDir: a missing folder is created recursively', () => {
+  const { ensureDir } = require('../plugin/core/paths');
+  const made = [];
+  const fakeFs = { existsSync: () => false, mkdirSync: (p, o) => made.push([p, o]) };
+  ensureDir('E:\\B-roll\\Project', fakeFs);
+  assert.deepEqual(made, [['E:\\B-roll\\Project', { recursive: true }]]);
+});
+
+test('ensureDir: a missing drive root gives a clear error', () => {
+  const { ensureDir } = require('../plugin/core/paths');
+  const fakeFs = { existsSync: () => false, mkdirSync: () => { throw new Error('EPERM'); } };
+  assert.throws(() => ensureDir('Q:\\', fakeFs), /Q:\\ isn't available/);
+});
+
+test('ensureDir: the real drive root of this checkout does not throw', () => {
+  const { ensureDir } = require('../plugin/core/paths');
+  ensureDir(path.parse(process.cwd()).root);
+});

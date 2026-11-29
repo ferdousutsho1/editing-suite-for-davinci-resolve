@@ -6,7 +6,7 @@ const { normalizeUrl } = require('./url');
 const { availableQualities, QUALITIES } = require('./formats');
 const { createPlacer } = require('./placer');
 const { registerLibraryIpc } = require('./library-ipc');
-const { resolveDestination } = require('../../core/paths');
+const { resolveDestination, ensureDir } = require('../../core/paths');
 const { guardIpcMain } = require('../../core/ipc-guard');
 const { normalizeTags } = require('../../core/library');
 
@@ -375,7 +375,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   // Opens the current destination folder, creating it first so it always opens.
   ipcMain.handle('shell:revealFolder', async () => {
     const { path: dir } = await currentDestination();
-    fs.mkdirSync(dir, { recursive: true });
+    ensureDir(dir, fs);
     const err = await shell.openPath(dir);
     if (err) throw new Error(err);
   });

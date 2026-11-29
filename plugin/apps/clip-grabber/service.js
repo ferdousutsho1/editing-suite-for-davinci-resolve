@@ -3,7 +3,7 @@
 const path = require('path');
 const { pickFormats } = require('./formats');
 const { findCached } = require('./cache');
-const { buildFilename } = require('../../core/paths');
+const { buildFilename, ensureDir } = require('../../core/paths');
 const { copyNoOverwrite } = require('../../core/safe-copy');
 const { normalizeTags } = require('../../core/library');
 
@@ -96,7 +96,7 @@ function createGrabberService({ settings, library, analyzer, ytdlp, fs, tools, e
       if (fs.existsSync(plan.to)) {
         filePath = plan.to; // never copy over an existing file
       } else {
-        fs.mkdirSync(job.destDir, { recursive: true });
+        ensureDir(job.destDir, fs);
         // Through a .part, and never over a file that appears meanwhile.
         await copyNoOverwrite(fs, plan.from, plan.to);
         filePath = plan.to;
