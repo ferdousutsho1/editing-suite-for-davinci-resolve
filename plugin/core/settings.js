@@ -31,6 +31,8 @@ function DEFAULTS(documentsDir) {
     sources: {},
     // The pre-Open Shelf bin (settings.binName) and the projects it was dealt with in.
     legacyBin: { name: LEGACY_BIN_NAME, declined: [], done: [] },
+    // Set once the B-roll tag has been added to the entries made before Open Shelf.
+    tagsMigrated: false,
   };
 }
 

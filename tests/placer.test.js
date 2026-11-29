@@ -31,7 +31,6 @@ const ENTRY = {
 };
 
 const SETTINGS = {
-  binName: 'YouTube B-Roll',
   scaling: 'fill',
   clipColor: { enabled: true, color: 'Orange' },
   creditMarker: { enabled: true, color: 'Blue' },
@@ -40,9 +39,12 @@ const SETTINGS = {
 function setup({
   entries = [ENTRY], existing = [FILE], ctxs, settings = SETTINGS, projectName = 'Proj',
   placeResult = { placed: true, timelineName: 'Main', trackIndex: 2, shortBySec: 0, warnings: [] },
-  clipInfo = { fps: 30, frames: 3000 }, onImport, poolResult = { ok: true }, onCopy, linkError,
+  clipInfo = { fps: 30, frames: 3000 }, keywordsResult = true, onImport, poolResult = { ok: true }, onCopy, linkError,
 } = {}) {
-  const calls = { getContext: 0, importFile: [], placeRange: [], addToMediaPool: [], touch: [], add: [], copyFile: [], link: [], unlink: [], mkdirSync: [], clipInfo: 0 };
+  const calls = {
+    getContext: 0, importFile: [], placeRange: [], addToMediaPool: [], touch: [], add: [], copyFile: [], link: [], unlink: [],
+    mkdirSync: [], clipInfo: 0, syncKeywords: [], noteSuiteTags: [],
+  };
   const files = new Set(existing);
   const lib = entries.map((e) => ({ ...e }));
   let nextId = 1;
@@ -59,6 +61,7 @@ function setup({
       return { ...e };
     },
     touch: (id) => { calls.touch.push(id); },
+    noteSuiteTags: (id, tags) => { calls.noteSuiteTags.push([id, tags]); },
   };
   const queue = (ctxs || [makeCtx()]).slice();
   let last = null;
@@ -73,6 +76,7 @@ function setup({
     placeRange: async (item, target, opts) => { calls.placeRange.push([item, target, opts]); return placeResult; },
     addToMediaPool: async (item, marks) => { calls.addToMediaPool.push([item, marks]); return poolResult; },
     clipInfo: async () => { calls.clipInfo++; return clipInfo; },
+    syncKeywords: async (item, o) => { calls.syncKeywords.push([item, o]); return keywordsResult; },
   };
   const fs = {
     existsSync: (p) => files.has(p),
@@ -298,10 +302,58 @@ test('the project changed before the import -> PROJECT_CHANGED and nothing is im
   assert.equal(calls.importFile.length, 0);
 });
 
-test('import uses the bin name and the URL as the comment', async () => {
+test('import goes to the Clip Grabber bin; an entry without a licence gets just the URL as the comment', async () => {
   const { placer, calls } = setup();
   await placer.place(req());
   assert.deepEqual(calls.importFile, [[FILE, { binPath: ['Editing Suite', 'Clip Grabber'], comment: 'https://youtu.be/abc' }]]);
+});
+
+const LICENCE = { code: 'youtube-standard', name: 'Standard YouTube License', creditRequired: false, commercialOk: false, derivativesOk: false };
+
+test('the licence name is the last line of the comment and of the marker note', async () => {
+  const { placer, calls } = setup({ entries: [{ ...ENTRY, licence: LICENCE }] });
+  await placer.place(req());
+  assert.equal(calls.importFile[0][1].comment, 'https://youtu.be/abc\nStandard YouTube License');
+  assert.equal(calls.placeRange[0][2].marker.note, 'Chan\nhttps://youtu.be/abc\nStandard YouTube License');
+});
+
+test('an entry without a licence never writes "undefined" into the comment or the note', async () => {
+  const { placer, calls } = setup();
+  await placer.place(req());
+  assert.ok(!/undefined/.test(calls.importFile[0][1].comment));
+  assert.ok(!/undefined/.test(calls.placeRange[0][2].marker.note));
+  assert.equal(calls.placeRange[0][2].marker.note, 'Chan\nhttps://youtu.be/abc');
+});
+
+test('the tags become Resolve Keywords after the import, then are remembered as the suite\'s', async () => {
+  const { placer, calls } = setup({ entries: [{ ...ENTRY, tags: ['B-roll'], suiteTagHistory: ['old'] }] });
+  const r = await placer.place(req());
+  assert.equal(calls.syncKeywords.length, 1);
+  assert.deepEqual(calls.syncKeywords[0][1], { add: ['B-roll'], owned: ['old', 'B-roll'] });
+  assert.deepEqual(calls.noteSuiteTags, [['e1', ['B-roll']]]);
+  assert.deepEqual(r.warnings, []);
+});
+
+test('Keywords that could not be written are a warning, in the timeline and the pool modes', async () => {
+  for (const mode of ['slot', 'pool']) {
+    const { placer } = setup({ keywordsResult: false });
+    const r = await placer.place(req({ mode }));
+    assert.equal(r.ok, true, mode);
+    assert.ok(r.warnings.includes('Could not write the Keywords'), mode);
+  }
+});
+
+test('a global clip is used in place: never copied, imported from the shared folder', async () => {
+  const shared = path.join('D:', 'shared', 'Clip Grabber', 'Clip [abc] 1080p.mp4');
+  const entry = { ...ENTRY, id: 'g1', path: shared, project: 'Old Proj', location: 'global' };
+  const { placer, calls } = setup({ entries: [entry], existing: [shared] });
+  const r = await placer.place(req({ entryId: 'g1' }));
+  assert.equal(r.ok, true);
+  assert.equal(calls.copyFile.length, 0);
+  assert.equal(calls.mkdirSync.length, 0);
+  assert.equal(calls.importFile[0][0], shared);
+  assert.equal(r.entryId, 'g1');
+  assert.equal('copied' in r, false);
 });
 
 test('placement options come from settings', async () => {

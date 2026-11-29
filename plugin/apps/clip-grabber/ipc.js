@@ -6,7 +6,7 @@ const { normalizeUrl } = require('./url');
 const { availableQualities, QUALITIES } = require('./formats');
 const { createPlacer } = require('./placer');
 const { registerLibraryIpc } = require('./library-ipc');
-const { resolveDestination, ensureDir } = require('../../core/paths');
+const { projectBase, suiteFolder, ensureDir } = require('../../core/paths');
 const { guardIpcMain } = require('../../core/ipc-guard');
 const { validateSettingsPatch, CLIP_COLORS, MARKER_COLORS } = require('../../core/settings-validators');
 
@@ -18,6 +18,7 @@ const VERSION_TIMEOUT_MS = 5000;
 // Heights a download may ask for: the buckets availableQualities() reports.
 const DOWNLOAD_HEIGHTS = QUALITIES.filter((q) => typeof q === 'number');
 const PLACE_MODES = new Set(['slot', 'playhead', 'pool']);
+const LOCATIONS = ['project', 'global'];
 
 // search.js error codes (thrown as the message, or as .code for the timeout) as sentences.
 const SEARCH_MESSAGES = {
@@ -28,7 +29,7 @@ const SEARCH_MESSAGES = {
 };
 
 // Only the fields the UI meta and formats.js read are kept (fps and the sizes feed availableQualities).
-const INFO_FIELDS = ['id', 'title', 'channel', 'uploader', 'thumbnail', 'duration', 'webpage_url'];
+const INFO_FIELDS = ['id', 'title', 'channel', 'uploader', 'thumbnail', 'duration', 'webpage_url', 'license'];
 const FORMAT_FIELDS = [
   'format_id', 'ext', 'vcodec', 'acodec', 'width', 'height', 'tbr', 'abr', 'fps',
   'filesize', 'filesize_approx', 'format_note', 'language_preference', 'dynamic_range',
@@ -83,6 +84,7 @@ function cleanPlaceRequest(req) {
 // Registers every IPC channel the renderer uses. All collaborators are injected:
 //   bridge, settings, library, queue, ytdlp ({probe}), installYtDlp, updateYtDlp,
 //   analyzer (analysis.js), mediaRegistry (core/media-protocol.js), libraryStatus {ok, error},
+//   keywordSync (core/keyword-sync.js: {syncOpenProject, syncEntry}; optional),
 //   search (search.js search; default the real one), placer (default: createPlacer over Node's fs),
 //   getTools() -> {ytdlp, ffmpeg, node}, refreshTools() -> Promise,
 //   localBinDir, dialog, shell, clipboard, getWindow() -> BrowserWindow|null,
@@ -93,7 +95,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   const ipcMain = guardIpcMain(rawIpcMain, deps.allowedSenderUrl);
   const {
     bridge, settings, library, queue, ytdlp, installYtDlp, updateYtDlp, analyzer, mediaRegistry,
-    getTools, refreshTools, localBinDir, dialog, shell, clipboard, getWindow,
+    getTools, refreshTools, localBinDir, dialog, shell, clipboard, getWindow, keywordSync,
   } = deps;
   const fs = deps.fs || nodeFs;
   const run = deps.run || require('../../core/proc').run;
@@ -152,13 +154,19 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
 
   const overrideFor = (ctx, state) => (ctx.projectName == null ? undefined : state.projectFolders[ctx.projectName]);
 
-  function destinationFor(ctx, state) {
-    return resolveDestination({
-      projectName: ctx.projectName,
-      projectMediaLocation: ctx.projectMediaLocation,
-      override: overrideFor(ctx, state),
-      globalRoot: state.globalRoot,
-    });
+  // Clip Grabber's folder: the shared one for 'global', else the project's (the
+  // per-project override, the project media location or the global root). `location`
+  // defaults to the saveTo setting.
+  function destinationFor(ctx, state, location = state.saveTo) {
+    const base = location === 'global'
+      ? state.sharedRoot
+      : projectBase({
+        projectName: ctx.projectName,
+        projectMediaLocation: ctx.projectMediaLocation,
+        override: overrideFor(ctx, state),
+        globalRoot: state.globalRoot,
+      });
+    return suiteFolder(base, 'broll');
   }
 
   // Every import and placement happens here, from the player's Place actions.
@@ -173,11 +181,32 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
       link: nodeFs.promises.link,
       unlink: nodeFs.promises.unlink,
     },
-    destinationFor: (ctx) => destinationFor(ctx, settings.get()),
+    // Where a clip from another project is copied to: always this project's folder.
+    destinationFor: (ctx) => destinationFor(ctx, settings.get(), 'project'),
     getContext: () => bridge.getContext(),
   });
 
-  ipcMain.handle('resolve:context', () => bridge.getContext());
+  // The first time a project name shows up in a session, its clips' Keywords are brought
+  // in step with the library's tags (fire and forget). A failed run is tried again on a
+  // later read of the context.
+  const syncedProjects = new Set();
+  function syncKeywordsOnce(ctx) {
+    const name = ctx && !ctx.stale ? ctx.projectName : null;
+    if (!keywordSync || name == null || syncedProjects.has(name)) return;
+    syncedProjects.add(name);
+    Promise.resolve()
+      .then(() => keywordSync.syncOpenProject())
+      .catch((err) => {
+        syncedProjects.delete(name);
+        console.error('Editing Suite: syncing the Keywords of the project failed', err);
+      });
+  }
+
+  ipcMain.handle('resolve:context', async () => {
+    const ctx = await bridge.getContext();
+    syncKeywordsOnce(ctx);
+    return ctx;
+  });
 
   // opts.force (the user pressed Enter on a link) reads the video again.
   ipcMain.handle('grabber:probe', async (_e, url, opts) => {
@@ -214,8 +243,9 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   // Download only: the file goes to the library, then to background analysis.
   // Where it goes (and which project it belongs to) is read at the click.
   ipcMain.handle('grabber:download', async (_e, args) => {
-    const { url, height, replacesEntryId } = isObject(args) ? args : {};
+    const { url, height, replacesEntryId, location: askedLocation } = isObject(args) ? args : {};
     if (!DOWNLOAD_HEIGHTS.includes(height)) throw new Error('Invalid download request');
+    if (askedLocation !== undefined && !LOCATIONS.includes(askedLocation)) throw new Error('Invalid download request');
     // Download again: the missing library entry this download replaces.
     if (replacesEntryId !== undefined && !(typeof replacesEntryId === 'string' && replacesEntryId && replacesEntryId.length <= 200)) {
       throw new Error('Invalid download request');
@@ -223,7 +253,9 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     const normalized = parseUrl(url);
     // Before the probe: it can take seconds and the user may switch projects meanwhile.
     const ctx = await bridge.getContext();
-    const destDir = destinationFor(ctx, settings.get());
+    const state = settings.get();
+    const location = askedLocation || (LOCATIONS.includes(state.saveTo) ? state.saveTo : 'project');
+    const destDir = destinationFor(ctx, state, location);
     const info = await infoFor(normalized);
     const job = {
       url: normalized.url,
@@ -235,6 +267,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
       info,
       quality: height,
       destDir,
+      location,
       projectName: ctx.projectName ?? null,
     };
     if (replacesEntryId !== undefined) job.replacesEntryId = replacesEntryId;
@@ -256,7 +289,8 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   async function currentDestination() {
     const ctx = await bridge.getContext();
     const state = settings.get();
-    return { path: destinationFor(ctx, state), overridden: !!overrideFor(ctx, state) };
+    const global = state.saveTo === 'global';
+    return { path: destinationFor(ctx, state), overridden: !global && !!overrideFor(ctx, state) };
   }
   ipcMain.handle('grabber:destination', () => currentDestination());
 
@@ -281,7 +315,7 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     const ctx = await bridge.getContext();
     if (ctx.projectName == null) throw new Error('No project open');
     settings.setProjectFolder(ctx.projectName, folder);
-    return destinationFor(ctx, settings.get());
+    return destinationFor(ctx, settings.get(), 'project');
   });
 
   ipcMain.handle('tools:status', async () => ({ ...getTools(), ytdlpVersion: await ytdlpVersion() }));
@@ -338,7 +372,37 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     if (win && !win.isDestroyed()) win.webContents.send('grabber:jobs', jobs);
   });
 
-  registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, libraryStatus: deps.libraryStatus, getWindow, fs });
+  // The old "YouTube B-Roll" bin (settings.legacyBin.name) and what to do with it, per project.
+  const legacyOf = (s) => (s && s.legacyBin) || { name: 'YouTube B-Roll', declined: [], done: [] };
+  const withProject = (list, project) => (list.includes(project) ? list : [...list, project]);
+
+  ipcMain.handle('bins:legacyState', async () => {
+    const legacy = legacyOf(settings.get());
+    const ctx = await bridge.getContext();
+    if (ctx.projectName == null) return { name: legacy.name, exists: false, clipCount: 0, asked: false };
+    const state = await bridge.legacyBinState(legacy.name);
+    const asked = legacy.declined.includes(ctx.projectName) || legacy.done.includes(ctx.projectName);
+    return { name: legacy.name, exists: !!state.exists, clipCount: state.clipCount || 0, asked };
+  });
+
+  // A failure (Resolve refusing the move) is thrown to the UI, and nothing is recorded.
+  ipcMain.handle('bins:moveLegacy', async () => {
+    const legacy = legacyOf(settings.get());
+    const ctx = await bridge.getContext();
+    if (ctx.projectName == null) throw new Error('No project open');
+    const { moved } = await bridge.moveLegacyBin(legacy.name);
+    settings.update({ legacyBin: { ...legacy, done: withProject(legacy.done, ctx.projectName) } });
+    return { moved };
+  });
+
+  ipcMain.handle('bins:declineLegacy', async () => {
+    const legacy = legacyOf(settings.get());
+    const ctx = await bridge.getContext();
+    if (ctx.projectName == null) throw new Error('No project open');
+    settings.update({ legacyBin: { ...legacy, declined: withProject(legacy.declined, ctx.projectName) } });
+  });
+
+  registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, libraryStatus: deps.libraryStatus, getWindow, fs, keywordSync });
 }
 
 module.exports = { registerClipGrabberIpc, stripInfo, CLIP_COLORS, MARKER_COLORS };

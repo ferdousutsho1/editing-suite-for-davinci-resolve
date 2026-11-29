@@ -14,8 +14,12 @@ const MODES = new Set(['slot', 'playhead', 'pool']);
 const TO_END_SEC = 24 * 60 * 60;
 const MARKS_WARNING = 'Could not set the In/Out marks';
 const AUDIO_WARNING = 'Could not place the audio';
+const KEYWORDS_WARNING = 'Could not write the Keywords';
 // Copied onto the entry made for a copy in another project's folder.
 const COPY_FIELDS = ['videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'frames', 'codec', 'tags'];
+
+// The licence name, '' for an entry made before licences were recorded (no line is written then).
+const licenceName = (entry) => (entry.licence && entry.licence.name) || '';
 
 const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
@@ -87,7 +91,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
       ? {
         color: s.creditMarker.color,
         name: entry.title || path.basename(entry.path),
-        note: `${entry.channel || ''}\n${entry.url || ''}`,
+        note: [`${entry.channel || ''}\n${entry.url || ''}`, licenceName(entry)].filter(Boolean).join('\n'),
         customData: `editingsuite:${entry.videoId}`,
       }
       : null;
@@ -117,9 +121,10 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     const dest = destinationFor(ctx);
     let copied = false;
     // Only another project's clip is copied in. One of this project's own stays where it is,
-    // whatever folder layout it was downloaded under (files never move).
+    // whatever folder layout it was downloaded under (files never move), and a global
+    // one is used from the shared folder.
     const ownClip = entry.project != null && entry.project === ctx.projectName;
-    if (!ownClip && !sameFolder(path.dirname(entry.path), dest)) {
+    if (entry.location !== 'global' && !ownClip && !sameFolder(path.dirname(entry.path), dest)) {
       entry = await copyInto(entry, dest, ctx.projectName);
       if (!entry) return fail('FILE_MISSING');
       copied = true; // the copy is a library entry of its own: the UI refreshes Recent
@@ -129,7 +134,10 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     // 3. A copy can take a while: the clip must still go into the project it was meant for.
     if ((await bridge.getProjectName()) !== ctx.projectName) return done(fail('PROJECT_CHANGED'));
 
-    const item = await bridge.importFile(entry.path, { binPath: binPath('broll'), comment: entry.url });
+    // The URL, then the licence name (no line for an entry that has none).
+    const comment = [entry.url, licenceName(entry)].filter(Boolean).join('\n');
+    const item = await bridge.importFile(entry.path, { binPath: binPath('broll'), comment });
+    const keywordsOk = await writeKeywords(entry, item);
     // Resolve's own rate and length, so the player's window is what gets placed next time.
     const info = await rememberClipInfo(entry, item);
 
@@ -149,6 +157,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
       } catch {
         warnings.push(MARKS_WARNING);
       }
+      if (!keywordsOk) warnings.push(KEYWORDS_WARNING);
       library.touch(entry.id);
       return done({ ok: true, mode, warnings });
     }
@@ -172,10 +181,26 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
       warnings.unshift(underfillWarning(r.placedTlFrames, tl.marks.durationFrames));
     }
     if (withAudio && r.audioPlaced === false) warnings.push(AUDIO_WARNING);
+    if (!keywordsOk) warnings.push(KEYWORDS_WARNING);
     library.touch(entry.id);
     const outcome = { ok: true, mode, trackIndex: r.trackIndex, shortBySec: r.shortBySec || 0, shortByFrames, warnings };
     if (withAudio && r.audioPlaced && Number.isInteger(r.audioTrackIndex)) outcome.audioTrackIndex = r.audioTrackIndex;
     return done(outcome);
+  }
+
+  // The entry's tags become Resolve Keywords on the imported clip (what the suite wrote
+  // before and the entry no longer has is removed; the user's own keywords stay). Then
+  // the tags are remembered as the suite's. False when the Keywords could not be written.
+  async function writeKeywords(entry, item) {
+    const tags = entry.tags || [];
+    try {
+      const ok = await bridge.syncKeywords(item, { add: tags, owned: [...(entry.suiteTagHistory || []), ...tags] });
+      library.noteSuiteTags(entry.id, tags);
+      return ok === true;
+    } catch (err) {
+      console.error('Editing Suite: writing the Keywords after the import failed', err);
+      return false;
+    }
   }
 
   // Reads the imported clip's FPS and Frames and stores them on the library entry

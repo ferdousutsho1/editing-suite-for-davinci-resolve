@@ -47,9 +47,9 @@ function cleanFilters(f) {
  * Registers library:*, analysis:* and the analysis:ready event.
  * @param {object} ipcMain an ipcMain already wrapped by guardIpcMain
  * @param {object} deps {library, analyzer, mediaRegistry, libraryStatus: {ok, error},
- *   getWindow, fs: {existsSync, promises: {rm}}}
+ *   getWindow, fs: {existsSync, promises: {rm}}, keywordSync?: {syncEntry}}
  */
-function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, libraryStatus, getWindow, fs }) {
+function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, libraryStatus, getWindow, fs, keywordSync }) {
   const status = libraryStatus || { ok: true, error: null };
 
   function mediaView(entry) {
@@ -101,7 +101,14 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
   // library.setTags validates the tags and throws 'Invalid tags'.
   ipcMain.handle('library:setTags', (_e, id, tags) => {
     if (!validId(id)) throw new Error('Invalid library id');
-    return mediaView(library.setTags(id, tags));
+    const entry = library.setTags(id, tags);
+    // The Resolve clip's Keywords follow the tags (fire and forget: the answer is the entry).
+    if (entry && keywordSync) {
+      Promise.resolve()
+        .then(() => keywordSync.syncEntry(id))
+        .catch((err) => console.error('Editing Suite: syncing the Keywords after a tag change failed', err));
+    }
+    return mediaView(entry);
   });
 
   // Deletes the file from disk, then its analysis folder, then the entry. A file

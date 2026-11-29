@@ -24,6 +24,11 @@ const DEST = path.join('D:', 'proj', 'media');
 const OTHER = path.join('D:', 'other');
 const FILE = path.join(DEST, 'My Clip [abc] 1080p.mp4');
 
+const STANDARD_LICENCE = {
+  code: 'youtube-standard', name: 'Standard YouTube License', url: 'https://www.youtube.com/static?template=terms',
+  creditRequired: false, commercialOk: false, derivativesOk: false,
+};
+
 function makeJob(extra) {
   return Object.assign({
     id: 'j1', url: 'https://youtu.be/abc', videoId: 'abc', title: 'My Clip', channel: 'Chan',
@@ -31,9 +36,9 @@ function makeJob(extra) {
   }, extra);
 }
 
-function setup({ history = [], existing = new Set(), downloadImpl, encoder, probeImpl, defaultTags = ['broll'], addImpl, library: libraryExtra } = {}) {
+function setup({ history = [], existing = new Set(), downloadImpl, encoder, probeImpl, categoryTags = ['broll'], addImpl, library: libraryExtra } = {}) {
   const calls = { download: [], copyFile: [], mkdirSync: [], libraryAdd: [], enqueue: [], progress: [], probe: [], bridge: [], link: [], unlink: [] };
-  const settings = { get: () => ({ binName: 'YouTube B-Roll', importAudio: true, defaultTags }) };
+  const settings = { get: () => ({ importAudio: true, categoryTags: { broll: categoryTags } }) };
   // `history` here is the library's newest-first LibraryEntry[].
   const library = {
     findByVideo: (videoId, height) => history.filter((e) => e.videoId === videoId && e.height === height),
@@ -91,7 +96,16 @@ test('library.add gets the full v2 entry, with the project from the job and the 
   assert.deepEqual(calls.libraryAdd[0], {
     videoId: 'abc', url: 'https://youtu.be/abc', title: 'My Clip', channel: 'Chan', thumbnail: 'th.jpg',
     duration: 42, height: 1080, fps: 30, codec: 'avc1', path: FILE, project: 'Proj', tags: ['broll'],
+    app: 'clip-grabber', kind: 'broll', location: 'project', licence: STANDARD_LICENCE,
   });
+});
+
+test('the entry records where the file is kept (location) and the video licence from yt-dlp', async () => {
+  const { service, calls } = setup();
+  await service.runJob(makeJob({ location: 'global', info: { ...info, license: 'Creative Commons Attribution license (reuse allowed)' } }), {});
+  assert.equal(calls.libraryAdd[0].location, 'global');
+  assert.equal(calls.libraryAdd[0].licence.code, 'youtube-cc-by');
+  assert.equal(calls.libraryAdd[0].licence.creditRequired, true);
 });
 
 test('a VP9 download is recorded as the H.265 it is converted to', async () => {
@@ -111,7 +125,7 @@ test('missing duration falls back to the info duration; no project is recorded a
 
 test('a failing analyzer does not fail the download', async () => {
   const s = createGrabberService({
-    settings: { get: () => ({ defaultTags: [] }) },
+    settings: { get: () => ({ categoryTags: { broll: [] } }) },
     library: { findByVideo: () => [], add: (e) => ({ id: 'x', ...e }) },
     analyzer: { enqueue: () => { throw new Error('boom'); } },
     ytdlp: { download: async (a) => a.destPath },
@@ -353,7 +367,7 @@ test('a re-download that hits the cache keeps the entry tags and project (real c
     library.setTags(first.id, ['rain', 'mood']);
     const enqueued = [];
     const service = createGrabberService({
-      settings: { get: () => ({ defaultTags: ['broll'] }) },
+      settings: { get: () => ({ categoryTags: { broll: ['broll'] } }) },
       library,
       analyzer: { enqueue: (e) => enqueued.push(e) },
       ytdlp: { download: async () => { throw new Error('must not download'); } },

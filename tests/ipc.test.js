@@ -24,7 +24,7 @@ const URL1 = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
 function setup({
   probeInfo, ctx, ctxFn, state = {}, entries = [], probeDelay = false, afterProbe = null, queueList = [], clipText = '',
   openPathResult = '', run, tools, versionTimeoutMs, analysis = {}, existing = [], rmImpl, searchImpl,
-  placeImpl, libraryStatus, proxyImpl, forgetImpl,
+  placeImpl, libraryStatus, proxyImpl, forgetImpl, bridgeExtra, keywordSync,
 } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
@@ -72,7 +72,7 @@ function setup({
   const folderSets = [];
   const settings = {
     get: () => settingsState,
-    update: (p) => { updates.push(p); return p; },
+    update: (p) => { updates.push(p); if (p && p.legacyBin) settingsState.legacyBin = p.legacyBin; return p; },
     setProjectFolder: (project, folder) => {
       folderSets.push([project, folder]);
       const folders = { ...settingsState.projectFolders };
@@ -88,6 +88,7 @@ function setup({
       projectMediaLocation: 'E:/Media',
       timeline: { id: 'tl-1', name: 'Main', fps: 24, startFrame: 86400, marks: { in: 100, out: 219, durationFrames: 120 }, plannedTrack: null },
     }),
+    ...bridgeExtra,
   };
   const probes = [];
   const ytdlp = {
@@ -130,7 +131,7 @@ function setup({
   const mkdirs = [];
   const win = { isDestroyed: () => false, webContents: { send: (...a) => sent.push(a) } };
   registerClipGrabberIpc(ipcMain, {
-    bridge, settings, library, queue, ytdlp, analyzer, mediaRegistry, search, placer,
+    bridge, settings, library, queue, ytdlp, analyzer, mediaRegistry, search, placer, keywordSync,
     libraryStatus: libraryStatus || { ok: true, error: null },
     installYtDlp: async () => 'x', updateYtDlp: async () => 'ok',
     getTools: () => tools || { ytdlp: 'C:/yt-dlp.exe', ffmpeg: null, node: null },
@@ -193,8 +194,9 @@ test('grabber:download queues a download-only job with the destination and proje
   assert.equal(id, 'job-1');
   const job = added[0];
   assert.deepEqual(Object.keys(job).sort(), [
-    'channel', 'destDir', 'duration', 'info', 'projectName', 'quality', 'thumbnail', 'title', 'url', 'videoId',
+    'channel', 'destDir', 'duration', 'info', 'location', 'projectName', 'quality', 'thumbnail', 'title', 'url', 'videoId',
   ]);
+  assert.equal(job.location, 'project');
   assert.equal(job.destDir, path.join('E:/Media', 'My Proj', 'Clip Grabber'));
   assert.equal(job.projectName, 'My Proj');
   assert.equal(job.url, URL1);
@@ -533,7 +535,7 @@ test('the v1 enqueue and placeAgain channels are gone; the v2 channels are regis
   for (const ch of [
     'grabber:probe', 'grabber:search', 'grabber:download', 'grabber:cancel', 'grabber:list', 'grabber:place',
     'grabber:destination', 'library:list', 'library:get', 'library:setTags', 'library:delete', 'library:status',
-    'analysis:get', 'analysis:proxy', 'resolve:context',
+    'analysis:get', 'analysis:proxy', 'resolve:context', 'bins:legacyState', 'bins:moveLegacy', 'bins:declineLegacy',
   ]) {
     assert.equal(typeof handlers[ch], 'function', ch);
   }
@@ -954,5 +956,150 @@ test('grabber:download passes replacesEntryId (Download again) to the job, and r
   assert.equal('replacesEntryId' in added[1], false);
   for (const bad of [5, '', 'x'.repeat(201)]) {
     await assert.rejects(call('grabber:download', { url: URL1, height: 720, replacesEntryId: bad }), { message: 'Invalid download request' });
+  }
+});
+
+// ---- Open Shelf foundation (Task 5)
+
+test('grabber:download: location global saves to <sharedRoot>\\Clip Grabber and the job carries it', async () => {
+  const { call, added } = setup({ state: { sharedRoot: 'D:\\Shared' } });
+  await call('grabber:download', { url: URL1, height: 1080, location: 'global' });
+  assert.equal(added[0].destDir, path.join('D:\\Shared', 'Clip Grabber'));
+  assert.equal(added[0].location, 'global');
+});
+
+test('grabber:download without a location follows the saveTo setting', async () => {
+  const project = setup({ state: { sharedRoot: 'D:\\Shared', saveTo: 'project' } });
+  await project.call('grabber:download', { url: URL1, height: 1080 });
+  assert.equal(project.added[0].destDir, path.join('E:/Media', 'My Proj', 'Clip Grabber'));
+  assert.equal(project.added[0].location, 'project');
+  const global = setup({ state: { sharedRoot: 'D:\\Shared', saveTo: 'global' } });
+  await global.call('grabber:download', { url: URL1, height: 1080 });
+  assert.equal(global.added[0].destDir, path.join('D:\\Shared', 'Clip Grabber'));
+  assert.equal(global.added[0].location, 'global');
+  // an explicit location wins over the setting
+  await global.call('grabber:download', { url: URL1, height: 1080, location: 'project' });
+  assert.equal(global.added[1].location, 'project');
+});
+
+test('grabber:download rejects an unknown location', async () => {
+  const { call, added } = setup();
+  for (const location of ['cloud', 5, null]) {
+    await assert.rejects(call('grabber:download', { url: URL1, height: 1080, location }), { message: 'Invalid download request' });
+  }
+  assert.equal(added.length, 0);
+});
+
+test('the probe cache keeps the licence field of the video info', async () => {
+  const { call, added } = setup({ probeInfo: { ...INFO, license: 'Creative Commons Attribution license (reuse allowed)', extra: 'dropped' } });
+  await call('grabber:download', { url: URL1, height: 1080 });
+  assert.equal(added[0].info.license, 'Creative Commons Attribution license (reuse allowed)');
+  assert.equal('extra' in added[0].info, false);
+});
+
+const legacyBridge = (log = []) => ({
+  legacyBinState: async (name) => { log.push(['state', name]); return { exists: true, clipCount: 3 }; },
+  moveLegacyBin: async (name) => { log.push(['move', name]); return { moved: 3 }; },
+});
+
+test('bins:legacyState reports the bin, and asked once the project declined', async () => {
+  const { call } = setup({
+    bridgeExtra: legacyBridge(),
+    state: { legacyBin: { name: 'YouTube B-Roll', declined: [], done: [] } },
+  });
+  assert.deepEqual(await call('bins:legacyState'), { name: 'YouTube B-Roll', exists: true, clipCount: 3, asked: false });
+  await call('bins:declineLegacy');
+  assert.deepEqual(await call('bins:legacyState'), { name: 'YouTube B-Roll', exists: true, clipCount: 3, asked: true });
+});
+
+test('bins:legacyState is asked per project, and with no project there is nothing to ask', async () => {
+  const other = setup({
+    bridgeExtra: legacyBridge(),
+    state: { legacyBin: { name: 'YouTube B-Roll', declined: ['Another'], done: [] } },
+  });
+  assert.equal((await other.call('bins:legacyState')).asked, false);
+  const none = setup({
+    ctx: { connected: true, projectName: null },
+    bridgeExtra: legacyBridge(),
+    state: { legacyBin: { name: 'YouTube B-Roll', declined: [], done: [] } },
+  });
+  assert.deepEqual(await none.call('bins:legacyState'), { name: 'YouTube B-Roll', exists: false, clipCount: 0, asked: false });
+});
+
+test('bins:moveLegacy moves the clips and records the project as done', async () => {
+  const log = [];
+  const { call, updates } = setup({
+    bridgeExtra: legacyBridge(log),
+    state: { legacyBin: { name: 'Old Bin', declined: ['X'], done: [] } },
+  });
+  assert.deepEqual(await call('bins:moveLegacy'), { moved: 3 });
+  assert.deepEqual(log, [['move', 'Old Bin']]);
+  assert.deepEqual(updates, [{ legacyBin: { name: 'Old Bin', declined: ['X'], done: ['My Proj'] } }]);
+  assert.equal((await call('bins:legacyState')).asked, true);
+});
+
+test('bins:moveLegacy lets a failed move reach the UI and records nothing', async () => {
+  const { call, updates } = setup({
+    bridgeExtra: { moveLegacyBin: async () => { throw new Error('Resolve could not move the clips.'); } },
+    state: { legacyBin: { name: 'Old Bin', declined: [], done: [] } },
+  });
+  await assert.rejects(call('bins:moveLegacy'), { message: 'Resolve could not move the clips.' });
+  assert.deepEqual(updates, []);
+});
+
+test('the first read of each project context syncs its Keywords once; a failed sync is retried', async () => {
+  const synced = [];
+  let fail = true;
+  let name = 'A';
+  const keywordSync = { syncOpenProject: async () => { synced.push(name); if (fail) throw new Error('busy'); return { updated: 1 }; } };
+  const { call } = setup({ keywordSync, ctxFn: async () => ({ connected: true, projectName: name }) });
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    await call('resolve:context');
+    await new Promise((r) => setImmediate(r));
+    fail = false;
+    await call('resolve:context'); // retried after the failure
+    await call('resolve:context'); // already synced
+    name = 'B';
+    await call('resolve:context');
+    await call('resolve:context');
+    await new Promise((r) => setImmediate(r));
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(synced, ['A', 'A', 'B']);
+});
+
+test('a stale or project-less context syncs nothing', async () => {
+  const synced = [];
+  const keywordSync = { syncOpenProject: async () => { synced.push(1); } };
+  const stale = setup({ keywordSync, ctx: { connected: true, projectName: 'A', stale: true } });
+  await stale.call('resolve:context');
+  const none = setup({ keywordSync, ctx: { connected: false, projectName: null } });
+  await none.call('resolve:context');
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(synced, []);
+});
+
+test('library:setTags syncs the entry Keywords without waiting, and still returns the entry', async () => {
+  const synced = [];
+  const keywordSync = { syncEntry: (id) => { synced.push(id); return new Promise(() => {}); } };
+  const { call } = setup({ keywordSync, entries: [{ id: 'e1', path: 'D:/x/a.mp4', tags: [] }] });
+  const r = await call('library:setTags', 'e1', ['rain']);
+  assert.deepEqual(r.tags, ['rain']);
+  assert.deepEqual(synced, ['e1']);
+});
+
+test('a failing Keywords sync after setTags does not fail it', async () => {
+  const keywordSync = { syncEntry: async () => { throw new Error('boom'); } };
+  const { call } = setup({ keywordSync, entries: [{ id: 'e1', path: 'D:/x/a.mp4', tags: [] }] });
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual((await call('library:setTags', 'e1', ['a'])).tags, ['a']);
+    await new Promise((r) => setImmediate(r));
+  } finally {
+    console.error = orig;
   }
 });

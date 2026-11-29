@@ -57,6 +57,7 @@ test('DEFAULTS: shape', () => {
     categoryColors: { music: 'Teal', sfx: 'Blue', video: 'Purple', image: 'Lime', gif: 'Pink', sticker: 'Pink' },
     sources: {},
     legacyBin: { name: 'YouTube B-Roll', declined: [], done: [] },
+    tagsMigrated: false,
   });
 });
 

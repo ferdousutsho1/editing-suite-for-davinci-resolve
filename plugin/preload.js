@@ -26,6 +26,11 @@ contextBridge.exposeInMainWorld('suite', {
     destination: invoke('grabber:destination'),
     onJobs: subscribe('grabber:jobs'),
   },
+  bins: {
+    legacyState: invoke('bins:legacyState'),
+    moveLegacy: invoke('bins:moveLegacy'),
+    declineLegacy: invoke('bins:declineLegacy'),
+  },
   library: {
     list: invoke('library:list'),
     get: invoke('library:get'),

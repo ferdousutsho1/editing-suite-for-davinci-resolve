@@ -6,6 +6,7 @@ const { findCached } = require('./cache');
 const { buildFilename, ensureDir } = require('../../core/paths');
 const { copyNoOverwrite } = require('../../core/safe-copy');
 const { normalizeTags } = require('../../core/library');
+const { youtubeLicence } = require('../../core/youtube-licence');
 
 // Error codes that reach the user get a sentence here, in one place. The
 // queue keeps .code on the job. CANCELLED is a status, not a message, and stays as it is.
@@ -13,8 +14,8 @@ const CODE_MESSAGES = {
   QUALITY_UNAVAILABLE: "That quality isn't available for this video.",
 };
 
-// Tags a new download starts with: the b-roll category's tags (defaultTags is the retired spelling).
-const clipGrabberTags = (s) => (s.categoryTags && s.categoryTags.broll) || s.defaultTags || [];
+// Tags a new download starts with: the b-roll category's tags.
+const clipGrabberTags = (s) => (s.categoryTags && s.categoryTags.broll) || [];
 
 function codedError(code) {
   const err = new Error(CODE_MESSAGES[code] || code);
@@ -40,7 +41,8 @@ const fileCodec = (formats) => (formats.transcode && formats.transcode.video ? '
 // only when the user clicks Place (placer.js).
 //
 // job: {id, url, videoId, title, channel, thumbnail, duration, info, quality,
-//   destDir, projectName, replacesEntryId?}. replacesEntryId: Download again of a
+//   destDir, projectName, location?, replacesEntryId?}. location is 'project' (default) or 'global':
+//   which kind of folder destDir is, stored on the entry. replacesEntryId: Download again of a
 //   missing library entry (see replaceMissing). destDir and projectName are read when the user clicks
 //   Download (ipc.js), so the file goes where that project's files go.
 // deps.fs needs existsSync, mkdirSync and promise-returning copyFile, link and
@@ -146,6 +148,10 @@ function createGrabberService({ settings, library, analyzer, ytdlp, fs, tools, e
       path: filePath,
       project: job.projectName ?? null,
       tags: clipGrabberTags(settings.get()),
+      app: 'clip-grabber',
+      kind: 'broll',
+      location: job.location === 'global' ? 'global' : 'project',
+      licence: youtubeLicence(info.license),
     });
     if (job.replacesEntryId) replaceMissing(job.replacesEntryId, entry);
     try {

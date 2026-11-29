@@ -17,6 +17,7 @@ const { createGrabberService } = require('./apps/clip-grabber/service');
 const { createAnalyzer } = require('./apps/clip-grabber/analysis');
 const { registerClipGrabberIpc } = require('./apps/clip-grabber/ipc');
 const { isAllowedUrl } = require('./core/ipc-guard');
+const { createKeywordSync } = require('./core/keyword-sync');
 
 const PLUGIN_ID = 'com.editingsuite.resolve';
 const CLOSE_WAIT_MS = 5000;
@@ -154,6 +155,16 @@ app.whenReady().then(async () => {
   const { library, status: libraryStatus } = openLibrary(dataDir);
   // One-time: v1 history -> library, then settings.history is cleared. Failures are logged.
   migrateSettingsHistory(library, libraryStatus, settings);
+  // One-time: the entries made before Open Shelf get the B-roll tag. Skipped for an
+  // unavailable library, and a failure is tried again next start.
+  if (libraryStatus.ok && !settings.get().tagsMigrated) {
+    try {
+      library.migrateBrollTag();
+      settings.update({ tagsMigrated: true });
+    } catch (err) {
+      console.error('Editing Suite: adding the B-roll tag to the library failed', err);
+    }
+  }
   try {
     await refreshTools();
   } catch (err) {
@@ -181,8 +192,11 @@ app.whenReady().then(async () => {
   });
   queue = createQueue((job, opts) => service.runJob(job, opts));
 
+  const keywordSync = createKeywordSync({ bridge, library, getProjectName: bridge.getProjectName });
+
   registerClipGrabberIpc(ipcMain, {
     bridge,
+    keywordSync,
     settings,
     library,
     libraryStatus,
