@@ -8,6 +8,7 @@ const path = require('path');
 const { copyNoOverwrite } = require('../../core/safe-copy');
 const { ensureDir, binPath } = require('../../core/paths');
 const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
+const { snapshot, changedSince } = require('../../core/place-guard');
 
 const MODES = new Set(['slot', 'playhead', 'pool']);
 // "To the end of the clip" when no endSec is given; freeRange clamps it to the clip length.
@@ -45,14 +46,6 @@ const underfillWarning = (placed, slot) =>
 function createPlacer({ bridge, library, settings, fs, destinationFor, getContext }) {
   let busy = false;
 
-  // The snapshot at the click. A stale context (the read timed out and the bridge
-  // answered with the last one) is read again once; still stale means Resolve is busy.
-  async function snapshot() {
-    let ctx = await getContext();
-    if (ctx && ctx.stale) ctx = await getContext();
-    return ctx || {};
-  }
-
   // Copies `entry` into `dest` (never over an existing file) and returns the
   // library entry for the copy: an existing one for that path, else a new one.
   async function copyInto(entry, dest, projectName) {
@@ -68,20 +61,6 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     const fields = {};
     for (const k of COPY_FIELDS) fields[k] = entry[k];
     return library.add({ ...fields, path: target, project: projectName });
-  }
-
-  // The reason the snapshot no longer matches what the player showed (`expect`,
-  // from the request), or null. The player is in slot mode exactly when the
-  // timeline has In/Out marks and a readable rate (player-logic modeFor).
-  function changedSince(expect, tl) {
-    if (!expect) return null;
-    if (expect.timelineId !== tl.id) return 'TIMELINE_CHANGED';
-    const mode = tl.marks && typeof tl.fps === 'number' && tl.fps > 0 ? 'slot' : 'free';
-    if (expect.mode !== mode) return 'MODE_CHANGED';
-    if (mode === 'slot' && (!expect.marks || expect.marks.in !== tl.marks.in || expect.marks.out !== tl.marks.out)) {
-      return 'MARKS_CHANGED';
-    }
-    return null;
   }
 
   function optionsFor(entry, withAudio) {
@@ -103,7 +82,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
 
     // 1. The snapshot: project, timeline, marks and playhead, as they are at the click.
     //    Never read again after this: AppendToTimeline moves the playhead.
-    const ctx = await snapshot();
+    const ctx = await snapshot(getContext);
     if (ctx.stale) return fail('RESOLVE_BUSY');
     if (ctx.projectName == null) return fail('NO_PROJECT');
     const tl = ctx.timeline;

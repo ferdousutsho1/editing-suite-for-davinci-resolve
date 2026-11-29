@@ -1,6 +1,8 @@
 'use strict';
 
-const { markRange, sourceRange, freeRange, pickTrack, timecodeToFrames } = require('./timeline-math');
+const {
+  markRange, sourceRange, freeRange, pickTrack, pickTopTrack, timecodeToFrames, loopPieces, stillPieces, secondsToTlFrames,
+} = require('./timeline-math');
 
 const DISCONNECTED = Object.freeze({
   connected: false,
@@ -25,11 +27,14 @@ const validFps = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
 // not be probed from outside Electron, so scalingValue() reads resolve.SCALE_FILL / SCALE_FIT at
 // runtime when the binding exposes them as numbers (or promises of numbers) and falls back to
 // these measured values otherwise: either way SetProperty gets a number Resolve accepts.
+// Crop (facts: Crop scaling) is resolve.SCALE_CROP = 1: the clip keeps its own size, centred.
+const SCALE_CROP_VALUE = 1;
 const SCALE_FIT_VALUE = 2;
 const SCALE_FILL_VALUE = 3;
 const SCALING = {
   fill: { name: 'SCALE_FILL', fallback: SCALE_FILL_VALUE },
   fit: { name: 'SCALE_FIT', fallback: SCALE_FIT_VALUE },
+  crop: { name: 'SCALE_CROP', fallback: SCALE_CROP_VALUE },
 };
 
 async function scalingValue(resolve, scaling) {
@@ -65,13 +70,44 @@ const intOrNull = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 
-// sourceRange errors that mean "this clip or timeline can't be placed" map to a PlaceResult reason.
+// The clip's length in source frames: its Frames property, or, when that is empty (an
+// audio clip, facts: Audio-only append), its Duration timecode counted at the clip's fps.
+// Null when neither can be read.
+function framesFrom(frames, duration, fps) {
+  const n = intOrNull(frames);
+  if (n > 0) return n;
+  if (!validFps(fps)) return null;
+  try {
+    const d = timecodeToFrames(String(duration ?? '').trim(), fps, false);
+    return d > 0 ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+// sourceRange / loopPieces errors that mean "this clip or timeline can't be placed" map to a PlaceResult reason.
 const SOURCE_ERROR_REASON = {
   OFFSET_PAST_END: 'OFFSET_PAST_END',
   EMPTY_RANGE: 'EMPTY_RANGE',
+  TOO_MANY_PIECES: 'TOO_MANY_PIECES',
   BAD_FPS: 'NO_TIMELINE',
   BAD_INPUT: 'NO_TIMELINE',
 };
+
+// AppendToTimeline mediaType per placeMedia media.
+const MEDIA_TYPE = { video: 1, still: 1, audio: 2 };
+// "To the end of the clip" for a playhead placement with no end; freeRange clamps it.
+const TO_END_SEC = 24 * 60 * 60;
+
+// Runs one placement option: a rejection or a false answer becomes `warning`.
+async function tryOption(warnings, warning, fn) {
+  try {
+    if ((await fn()) === false) warnings.push(warning);
+  } catch (err) {
+    console.error('Editing Suite: ' + warning.toLowerCase(), err);
+    warnings.push(warning);
+  }
+}
 
 /**
  * Builds the Resolve bridge. `getResolve` is injected (main.js passes its cached
@@ -405,14 +441,7 @@ function createBridge(getResolve, {
   // a warning and the others still run. Returns the warnings.
   async function applyPlacementOptions(videoItem, audioItem, { scaling, clipColor, marker, clipAspect, timelineAspect, resolve }) {
     const warnings = [];
-    const attempt = async (warning, fn) => {
-      try {
-        if ((await fn()) === false) warnings.push(warning);
-      } catch (err) {
-        console.error('Editing Suite: ' + warning.toLowerCase(), err);
-        warnings.push(warning);
-      }
-    };
+    const attempt = (warning, fn) => tryOption(warnings, warning, fn);
 
     if (SCALING[scaling] && clipAspect != null && timelineAspect != null && Math.abs(clipAspect - timelineAspect) > 0.01) {
       await attempt('Could not set scaling', async () => videoItem.SetProperty('Scaling', await scalingValue(resolve, scaling)));
@@ -428,6 +457,36 @@ function createBridge(getResolve, {
     return warnings;
   }
 
+  // The current timeline, when it is still the one `target` was taken from, with its
+  // rate and the record frame the placement starts at. {reason} otherwise.
+  async function targetTimeline(target) {
+    if (!target || (target.kind !== 'slot' && target.kind !== 'playhead')) return { reason: 'NO_TIMELINE' };
+    if (target.kind === 'slot' && !target.marks) return { reason: 'NO_MARKS' };
+    if (target.kind === 'playhead' && !Number.isInteger(target.recordFrame)) return { reason: 'NO_TIMELINE' };
+
+    const resolve = await getResolve();
+    const project = await projectOf(resolve);
+    const timeline = project ? await project.GetCurrentTimeline() : null;
+    if (!timeline) return { reason: 'NO_TIMELINE' };
+    if ((await timeline.GetUniqueId()) !== target.timelineId) return { reason: 'TIMELINE_CHANGED' };
+
+    const tlFps = parseFloat(await timeline.GetSetting('timelineFrameRate'));
+    if (!validFps(tlFps)) return { reason: 'NO_TIMELINE' };
+    const recordFrame = target.kind === 'slot' ? (await timeline.GetStartFrame()) + target.marks.in : target.recordFrame;
+    return { resolve, project, timeline, tlFps, recordFrame };
+  }
+
+  // The clip's and the timeline's aspect ratios, for Fill / Fit (applied only when the
+  // shapes differ). After a successful append nothing may throw: a failed read is null.
+  async function readAspects(item, timeline) {
+    const [resolution, width, height] = await Promise.all([
+      soft(() => item.GetClipProperty('Resolution')),
+      soft(() => timeline.GetSetting('timelineResolutionWidth')),
+      soft(() => timeline.GetSetting('timelineResolutionHeight')),
+    ]);
+    return { clipAspect: parseResolution(resolution), timelineAspect: aspectOf(width, height) };
+  }
+
   /**
    * Places a source range of `item` on the current timeline, on the lowest free track >= 2.
    * target: {kind: 'slot', timelineId, timelineName, marks, offsetSec}
@@ -435,40 +494,24 @@ function createBridge(getResolve, {
    * opts: {withAudio, scaling: 'fill'|'fit'|'off', clipColor: string|null, marker: {color, name, note, customData}|null}
    */
   async function placeRange(item, target, { withAudio = false, scaling = 'off', clipColor = null, marker = null } = {}) {
-    if (!target || (target.kind !== 'slot' && target.kind !== 'playhead')) return { placed: false, reason: 'NO_TIMELINE' };
-    if (target.kind === 'slot' && !target.marks) return { placed: false, reason: 'NO_MARKS' };
-    if (target.kind === 'playhead' && !Number.isInteger(target.recordFrame)) return { placed: false, reason: 'NO_TIMELINE' };
-
-    const resolve = await getResolve();
-    const project = await projectOf(resolve);
-    const timeline = project ? await project.GetCurrentTimeline() : null;
-    if (!timeline) return { placed: false, reason: 'NO_TIMELINE' };
-    if ((await timeline.GetUniqueId()) !== target.timelineId) {
-      return { placed: false, reason: 'TIMELINE_CHANGED' };
-    }
-
-    const tlFps = parseFloat(await timeline.GetSetting('timelineFrameRate'));
-    if (!validFps(tlFps)) return { placed: false, reason: 'NO_TIMELINE' };
+    const opened = await targetTimeline(target);
+    if (opened.reason) return { placed: false, reason: opened.reason };
+    const { resolve, project, timeline, tlFps, recordFrame } = opened;
 
     const clipFps = parseFloat(await item.GetClipProperty('FPS'));
     const clipFrames = parseInt(await item.GetClipProperty('Frames'), 10);
 
     let range;
-    let recordFrame;
     try {
-      if (target.kind === 'slot') {
-        range = sourceRange({
+      range = target.kind === 'slot'
+        ? sourceRange({
           offsetSec: target.offsetSec ?? 0, // NaN / Infinity -> BAD_INPUT -> NO_TIMELINE
           durationTlFrames: target.marks.durationFrames,
           tlFps,
           clipFps,
           clipFrames,
-        });
-        recordFrame = (await timeline.GetStartFrame()) + target.marks.in;
-      } else {
-        range = freeRange({ startSec: target.startSec, endSec: target.endSec, tlFps, clipFps, clipFrames });
-        recordFrame = target.recordFrame;
-      }
+        })
+        : freeRange({ startSec: target.startSec, endSec: target.endSec, tlFps, clipFps, clipFrames });
     } catch (err) {
       return { placed: false, reason: SOURCE_ERROR_REASON[err && err.message] || 'NO_TIMELINE' };
     }
@@ -501,18 +544,9 @@ function createBridge(getResolve, {
       }
     }
 
-    let clipAspect = null;
-    let timelineAspect = null;
-    if (SCALING[scaling]) {
-      // After a successful append nothing may throw: a failed read just skips scaling.
-      const [resolution, width, height] = await Promise.all([
-        soft(() => item.GetClipProperty('Resolution')),
-        soft(() => timeline.GetSetting('timelineResolutionWidth')),
-        soft(() => timeline.GetSetting('timelineResolutionHeight')),
-      ]);
-      clipAspect = parseResolution(resolution);
-      timelineAspect = aspectOf(width, height);
-    }
+    const { clipAspect, timelineAspect } = SCALING[scaling]
+      ? await readAspects(item, timeline)
+      : { clipAspect: null, timelineAspect: null };
     const warnings = await applyPlacementOptions(video.timelineItem, audioItem, {
       scaling, clipColor, marker, clipAspect, timelineAspect, resolve,
     });
@@ -524,15 +558,168 @@ function createBridge(getResolve, {
     return result;
   }
 
-  // The imported clip's frame rate and length, as placement needs them. Unreadable values are null.
+  // The pieces of `item` that fill `target`, as {pieces, placedTlFrames, shortByFrames, srcFrames?}.
+  // Throws timeline-math's errors. A still is sized by Media Pool marks (facts: Still append);
+  // audio has no Frames, so its length comes from Duration (facts: Audio-only append).
+  async function mediaPieces(item, target, media, loop, tlFps) {
+    const [fps, frames, duration] = await Promise.all([
+      item.GetClipProperty('FPS'),
+      item.GetClipProperty('Frames'),
+      soft(() => item.GetClipProperty('Duration')),
+    ]);
+    const clipFps = parseFloat(fps);
+    if (media === 'still') {
+      const durationTlFrames = target.kind === 'slot'
+        ? target.marks.durationFrames
+        : secondsToTlFrames(target.durationSec, tlFps);
+      return stillPieces({ durationTlFrames, stillFps: clipFps, tlFps });
+    }
+    const clipFrames = framesFrom(frames, duration, clipFps);
+    if (target.kind === 'slot') {
+      return loopPieces({
+        startSec: target.startSec ?? 0, durationTlFrames: target.marks.durationFrames, tlFps, clipFps, clipFrames, loop,
+      });
+    }
+    // At the playhead: one piece, to endSec, startSec + durationSec, or the clip's end.
+    const hasEnd = Number.isFinite(target.endSec) || Number.isFinite(target.durationSec);
+    const endSec = Number.isFinite(target.endSec) ? target.endSec
+      : Number.isFinite(target.durationSec) ? target.startSec + target.durationSec : TO_END_SEC;
+    const r = freeRange({ startSec: target.startSec, endSec, tlFps, clipFps, clipFrames });
+    return {
+      pieces: [{ startFrame: r.startFrame, endFrame: r.endFrame, recordOffset: 0, placedTlFrames: r.placedTlFrames }],
+      placedTlFrames: r.placedTlFrames,
+      // "To the end of the clip" is never short: the end is where it stops.
+      shortByFrames: hasEnd ? r.shortByFrames : 0,
+    };
+  }
+
+  // Adds `type` tracks until `trackIndex` exists. False when Resolve refuses one.
+  async function ensureTrack(timeline, type, count, trackIndex) {
+    for (let n = count; n < trackIndex; n++) {
+      if (!(await timeline.AddTrack(type))) return false;
+    }
+    return true;
+  }
+
+  // The scaling value placeMedia sets on every piece, or null for none. Crop always
+  // applies (a sticker keeps its own size); Fill / Fit only when the shapes differ.
+  async function mediaScaling(item, timeline, media, scaling, resolve, warnings) {
+    if (media === 'audio' || !SCALING[scaling]) return null;
+    if (scaling !== 'crop') {
+      const { clipAspect, timelineAspect } = await readAspects(item, timeline);
+      if (clipAspect == null || timelineAspect == null) {
+        warnings.push('Could not check the clip shape for scaling');
+        return null;
+      }
+      if (Math.abs(clipAspect - timelineAspect) <= 0.01) return null;
+    }
+    return scalingValue(resolve, scaling);
+  }
+
+  // Seconds of fade as timeline frames; 0 (no fade) for 0, a negative or a non-number.
+  const fadeFrames = (sec, tlFps) => (Number.isFinite(sec) && sec > 0 ? secondsToTlFrames(sec, tlFps) : 0);
+
+  // Scaling and clip colour on every piece, the marker on the first, the fade-in on the
+  // first and the fade-out on the last, each clamped to its piece. Returns the warnings.
+  async function applyMediaOptions(items, pieces, { scaleTo, clipColor, marker, fadeIn, fadeOut }, warnings) {
+    const attempt = (warning, fn) => tryOption(warnings, warning, fn);
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (scaleTo != null) await attempt('Could not set scaling', () => it.SetProperty('Scaling', scaleTo));
+      if (clipColor) await attempt('Could not set clip color', () => it.SetClipColor(clipColor));
+      if (marker && i === 0) {
+        await attempt('Could not add the credit marker', () =>
+          it.AddMarker(0, marker.color, marker.name, marker.note, 1, marker.customData));
+      }
+      const length = pieces[i] ? pieces[i].placedTlFrames : 0;
+      const FadeIn = i === 0 ? Math.min(fadeIn, length) : 0;
+      const FadeOut = i === pieces.length - 1 ? Math.min(fadeOut, length) : 0;
+      if (FadeIn > 0 || FadeOut > 0) await attempt('Could not set the fades', () => it.SetFades({ FadeIn, FadeOut }));
+    }
+    return [...new Set(warnings)];
+  }
+
+  /**
+   * Places an Open Shelf clip on the current timeline: video (repeating from frame 0 to fill
+   * a slot when `loop`), a still (sized by Media Pool marks) or audio (mediaType 2). Every
+   * piece goes in one AppendToTimeline call (facts: Back-to-back appends), on one track
+   * picked for the whole placed range.
+   * target: {kind: 'slot', timelineId, timelineName, marks, startSec}
+   *       | {kind: 'playhead', timelineId, timelineName, recordFrame, startSec, endSec?, durationSec?}
+   *       (a still at the playhead lasts durationSec)
+   * opts: {media: 'video'|'still'|'audio', loop, trackRule: 'lowest'|'top', scaling: 'fill'|'fit'|'off'|'crop',
+   *        clipColor, marker: {color, name, note, customData}|null, fadeInSec, fadeOutSec}
+   * @returns {Promise<{placed: boolean, reason?: string, timelineName?: string, trackIndex?: number, pieces?: number,
+   *   placedTlFrames?: number, shortByFrames?: number, warnings?: string[]}>}
+   */
+  async function placeMedia(item, target, {
+    media = 'video', loop = false, trackRule = 'lowest', scaling = 'off', clipColor = null, marker = null,
+    fadeInSec = 0, fadeOutSec = 0,
+  } = {}) {
+    if (!MEDIA_TYPE[media]) throw new Error(`Unknown media: ${media}`);
+    const opened = await targetTimeline(target);
+    if (opened.reason) return { placed: false, reason: opened.reason };
+    const { resolve, project, timeline, tlFps, recordFrame } = opened;
+
+    let range;
+    try {
+      range = await mediaPieces(item, target, media, loop, tlFps);
+    } catch (err) {
+      return { placed: false, reason: SOURCE_ERROR_REASON[err && err.message] || 'NO_TIMELINE' };
+    }
+
+    const type = media === 'audio' ? 'audio' : 'video';
+    const tracks = await readTracks(timeline, type);
+    const pick = trackRule === 'top' ? pickTopTrack : pickTrack;
+    const { trackIndex } = pick(tracks, recordFrame, recordFrame + range.placedTlFrames);
+    const mediaPool = await project.GetMediaPool();
+
+    const warnings = [];
+    let appended;
+    try {
+      // AppendToTimeline ignores a still's startFrame / endFrame: its marks set the length.
+      if (media === 'still' && (await item.SetMarkInOut(0, range.srcFrames - 1)) === false) {
+        return { placed: false, reason: 'APPEND_FAILED' };
+      }
+      if (!(await ensureTrack(timeline, type, tracks.length, trackIndex))) return { placed: false, reason: 'APPEND_FAILED' };
+      appended = await mediaPool.AppendToTimeline(range.pieces.map((p) => ({
+        mediaPoolItem: item,
+        ...(media === 'still' ? {} : { startFrame: p.startFrame, endFrame: p.endFrame }),
+        mediaType: MEDIA_TYPE[media],
+        trackIndex,
+        recordFrame: recordFrame + p.recordOffset,
+      })));
+    } finally {
+      if (media === 'still') await tryOption(warnings, 'Could not clear the Media Pool marks', () => item.ClearMarkInOut());
+    }
+    if (!(Array.isArray(appended) ? appended.length > 0 : !!appended)) return { placed: false, reason: 'APPEND_FAILED' };
+
+    const scaleTo = await mediaScaling(item, timeline, media, scaling, resolve, warnings);
+    const items = Array.isArray(appended) ? appended : [];
+    const options = {
+      scaleTo, clipColor, marker, fadeIn: fadeFrames(fadeInSec, tlFps), fadeOut: fadeFrames(fadeOutSec, tlFps),
+    };
+    return {
+      placed: true,
+      timelineName: target.timelineName,
+      trackIndex,
+      pieces: range.pieces.length,
+      placedTlFrames: range.placedTlFrames,
+      shortByFrames: range.shortByFrames || 0,
+      warnings: await applyMediaOptions(items, range.pieces, options, warnings),
+    };
+  }
+
+  // The imported clip's frame rate and length, as placement needs them (an audio clip's
+  // length from its Duration, see framesFrom). Unreadable values are null.
   async function clipInfo(item) {
-    const [fps, frames] = await Promise.all([
+    const [fps, frames, duration] = await Promise.all([
       soft(() => item.GetClipProperty('FPS')),
       soft(() => item.GetClipProperty('Frames')),
+      soft(() => item.GetClipProperty('Duration')),
     ]);
     const fpsNum = parseFloat(fps);
-    const framesNum = intOrNull(frames);
-    return { fps: validFps(fpsNum) ? fpsNum : null, frames: framesNum > 0 ? framesNum : null };
+    return { fps: validFps(fpsNum) ? fpsNum : null, frames: framesFrom(frames, duration, fpsNum) };
   }
 
   /**
@@ -556,8 +743,8 @@ function createBridge(getResolve, {
 
   return {
     getContext, getProjectName, importFile, syncKeywords, findClipsUnder, legacyBinState, moveLegacyBin,
-    placeRange, clipInfo, addToMediaPool,
+    placeRange, placeMedia, clipInfo, addToMediaPool,
   };
 }
 
-module.exports = { createBridge, SCALE_FILL_VALUE, SCALE_FIT_VALUE };
+module.exports = { createBridge, SCALE_FILL_VALUE, SCALE_FIT_VALUE, SCALE_CROP_VALUE };

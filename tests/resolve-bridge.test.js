@@ -136,15 +136,20 @@ function fakeTimelineItem(kind, behaviour = {}) {
     SetProperty: method('SetProperty', true),
     SetClipColor: method('SetClipColor', true),
     AddMarker: method('AddMarker', true),
+    SetFades: method('SetFades', true),
   };
 }
 
-function fakeClip({ fps = '30', frames = '3000', resolution = '1920x1080', metadata } = {}) {
+function fakeClip({ fps = '30', frames = '3000', resolution = '1920x1080', duration, metadata } = {}) {
   const marks = [];
   const item = {
     marks,
-    GetClipProperty: async (k) => ({ FPS: fps, Frames: frames, Resolution: resolution, 'File Path': 'C:/x/clip.mp4' }[k]),
+    cleared: 0,
+    GetClipProperty: async (k) => ({
+      FPS: fps, Frames: frames, Resolution: resolution, Duration: duration, 'File Path': 'C:/x/clip.mp4',
+    }[k]),
     SetMarkInOut: async (i, o) => { marks.push([i, o]); return true; },
+    ClearMarkInOut: async () => { item.cleared++; return true; },
     SetMetadata: async (k, v) => { (metadata || (item.meta = item.meta || {}))[k] = v; return true; },
   };
   return item;
@@ -1063,4 +1068,253 @@ test('placeRange slot reports the placed length and the clip-end shortfall in ti
     .placeRange(fakeClip({ fps: '30', frames: '100' }), { ...SLOT, offsetSec: 0 }, NO_OPTS);
   assert.equal(r2.placedTlFrames, 100);
   assert.equal(r2.shortByFrames, 20);
+});
+
+// ---------------------------------------------------------------- placeMedia (Open Shelf)
+
+const { SCALE_CROP_VALUE } = require('../plugin/core/resolve-bridge');
+
+// A 30 fps timeline starting at frame 0, so a slot's record frame is its In mark.
+const mediaEnv = (o = {}) => makeEnv({ tlFps: '30', start: 0, video: [[], []], audio: [[], []], ...o });
+const slotOf = (inFrame, durationFrames, extra = {}) => ({
+  kind: 'slot', timelineId: 'A', timelineName: 'Timeline 1',
+  marks: { in: inFrame, out: inFrame + durationFrames - 1, durationFrames }, startSec: 0, ...extra,
+});
+const MEDIA_OPTS = { media: 'video', loop: false, trackRule: 'lowest', scaling: 'off', clipColor: null, marker: null, fadeInSec: 0, fadeOutSec: 0 };
+const AUDIO_3S = { fps: '24', frames: '', duration: '00:00:03:00' }; // 72 source frames at the clip's 24 fps
+
+test('placeMedia: a looped 60-frame clip fills a 150-frame slot with 3 pieces in one append', async () => {
+  const env = mediaEnv();
+  const item = fakeClip({ fps: '30', frames: '60' });
+  const r = await createBridge(async () => env.resolve).placeMedia(item, slotOf(100, 150), { ...MEDIA_OPTS, loop: true });
+  assert.deepEqual(r, {
+    placed: true, timelineName: 'Timeline 1', trackIndex: 2, pieces: 3, placedTlFrames: 150, shortByFrames: 0, warnings: [],
+  });
+  assert.deepEqual(env.calls.append, [[
+    { mediaPoolItem: item, startFrame: 0, endFrame: 60, mediaType: 1, trackIndex: 2, recordFrame: 100 },
+    { mediaPoolItem: item, startFrame: 0, endFrame: 60, mediaType: 1, trackIndex: 2, recordFrame: 160 },
+    { mediaPoolItem: item, startFrame: 0, endFrame: 30, mediaType: 1, trackIndex: 2, recordFrame: 220 },
+  ]]);
+});
+
+test('placeMedia: the first piece starts at startSec, the repeats at frame 0', async () => {
+  const env = mediaEnv();
+  const item = fakeClip({ fps: '30', frames: '60' });
+  await createBridge(async () => env.resolve).placeMedia(item, slotOf(100, 150, { startSec: 1 }), { ...MEDIA_OPTS, loop: true });
+  assert.deepEqual(env.calls.append[0].map((i) => [i.startFrame, i.endFrame, i.recordFrame]), [[30, 60, 100], [0, 60, 130], [0, 60, 190]]);
+});
+
+test('placeMedia: the track is picked once, for the whole placed range', async () => {
+  // V2 is busy only where the third piece would land: every piece goes on a new V3.
+  const env = mediaEnv({ video: [[], [[230, 300]]] });
+  const r = await createBridge(async () => env.resolve)
+    .placeMedia(fakeClip({ fps: '30', frames: '60' }), slotOf(100, 150), { ...MEDIA_OPTS, loop: true });
+  assert.equal(r.trackIndex, 3);
+  assert.deepEqual(env.calls.addTrack, ['video']);
+  assert.deepEqual(env.calls.append[0].map((i) => i.trackIndex), [3, 3, 3]);
+});
+
+test('placeMedia: a still is sized by Media Pool marks at its own fps, appended with no range, then the marks are cleared', async () => {
+  for (const [fps, out] of [['30', 119], ['24', 95]]) {
+    const env = mediaEnv();
+    const item = fakeClip({ fps, frames: '1' });
+    const order = [];
+    const setMarks = item.SetMarkInOut;
+    item.SetMarkInOut = async (i, o) => { order.push('mark'); return setMarks(i, o); };
+    item.ClearMarkInOut = async () => { order.push('clear'); return true; };
+    const append = env.mp.AppendToTimeline;
+    env.mp.AppendToTimeline = async (infos) => { order.push('append'); return append(infos); };
+    const r = await createBridge(async () => env.resolve).placeMedia(item, slotOf(0, 120), { ...MEDIA_OPTS, media: 'still' });
+    assert.equal(r.placed, true);
+    assert.equal(r.placedTlFrames, 120, fps);
+    assert.equal(r.pieces, 1);
+    assert.deepEqual(item.marks, [[0, out]], fps);
+    assert.deepEqual(env.calls.append, [[{ mediaPoolItem: item, mediaType: 1, trackIndex: 2, recordFrame: 0 }]]);
+    assert.deepEqual(order, ['mark', 'append', 'clear']);
+  }
+});
+
+test('placeMedia: a still at the playhead lasts durationSec', async () => {
+  const env = mediaEnv();
+  const item = fakeClip({ fps: '30', frames: '1' });
+  const target = { kind: 'playhead', timelineId: 'A', timelineName: 'Timeline 1', recordFrame: 500, startSec: 0, durationSec: 5 };
+  const r = await createBridge(async () => env.resolve).placeMedia(item, target, { ...MEDIA_OPTS, media: 'still' });
+  assert.equal(r.placedTlFrames, 150);
+  assert.deepEqual(item.marks, [[0, 149]]);
+  assert.equal(env.calls.append[0][0].recordFrame, 500);
+  assert.equal(item.cleared, 1);
+});
+
+test('placeMedia: refused still marks fail the placement; a failed clear is only a warning', async () => {
+  const env = mediaEnv();
+  const item = fakeClip({ fps: '30', frames: '1' });
+  item.SetMarkInOut = async () => false;
+  const bridge = createBridge(async () => env.resolve);
+  assert.deepEqual(await bridge.placeMedia(item, slotOf(0, 120), { ...MEDIA_OPTS, media: 'still' }), { placed: false, reason: 'APPEND_FAILED' });
+  assert.equal(env.calls.append.length, 0);
+  assert.equal(item.cleared, 1, 'the marks are cleared even then');
+
+  const item2 = fakeClip({ fps: '30', frames: '1' });
+  item2.ClearMarkInOut = async () => false;
+  const r = await bridge.placeMedia(item2, slotOf(0, 120), { ...MEDIA_OPTS, media: 'still' });
+  assert.equal(r.placed, true);
+  assert.deepEqual(r.warnings, ['Could not clear the Media Pool marks']);
+});
+
+test('placeMedia: audio length comes from Duration, appended with mediaType 2 on the audio tracks', async () => {
+  const env = mediaEnv();
+  const item = fakeClip(AUDIO_3S);
+  const r = await createBridge(async () => env.resolve)
+    .placeMedia(item, slotOf(100, 150), { ...MEDIA_OPTS, media: 'audio', loop: true, scaling: 'fill' });
+  // 72 frames at 24 fps place 90 at 30 fps; the remaining 60 take 48 source frames.
+  assert.deepEqual(env.calls.append, [[
+    { mediaPoolItem: item, startFrame: 0, endFrame: 72, mediaType: 2, trackIndex: 2, recordFrame: 100 },
+    { mediaPoolItem: item, startFrame: 0, endFrame: 48, mediaType: 2, trackIndex: 2, recordFrame: 190 },
+  ]]);
+  assert.equal(r.pieces, 2);
+  assert.deepEqual(r.warnings, [], 'no scaling on audio');
+  assert.deepEqual(env.appended.map((i) => i.calls), [[], []]);
+});
+
+test('placeMedia: unlooped audio shorter than the slot ends early and reports the shortfall', async () => {
+  const env = mediaEnv();
+  const r = await createBridge(async () => env.resolve)
+    .placeMedia(fakeClip(AUDIO_3S), slotOf(100, 150), { ...MEDIA_OPTS, media: 'audio' });
+  assert.equal(r.pieces, 1);
+  assert.equal(r.placedTlFrames, 90);
+  assert.equal(r.shortByFrames, 60);
+});
+
+test('placeMedia: fades in timeline frames, the fade-in on the first piece and the fade-out on the last', async () => {
+  const env = mediaEnv();
+  await createBridge(async () => env.resolve).placeMedia(fakeClip(AUDIO_3S), slotOf(100, 150), {
+    ...MEDIA_OPTS, media: 'audio', loop: true, fadeInSec: 0.5, fadeOutSec: 1,
+  });
+  assert.deepEqual(env.appended.map((i) => i.calls), [
+    [['SetFades', { FadeIn: 15, FadeOut: 0 }]],
+    [['SetFades', { FadeIn: 0, FadeOut: 30 }]],
+  ]);
+});
+
+test('placeMedia: a single piece gets both fades, each clamped to its length; a zero fade is not set', async () => {
+  const env = mediaEnv();
+  const bridge = createBridge(async () => env.resolve);
+  const audio = { ...MEDIA_OPTS, media: 'audio' };
+  await bridge.placeMedia(fakeClip(AUDIO_3S), slotOf(100, 60), { ...audio, fadeInSec: 0.5, fadeOutSec: 1 });
+  await bridge.placeMedia(fakeClip(AUDIO_3S), slotOf(400, 60), { ...audio, fadeInSec: 0, fadeOutSec: 10 });
+  await bridge.placeMedia(fakeClip(AUDIO_3S), slotOf(700, 150), { ...audio, loop: true, fadeInSec: 0, fadeOutSec: 0.5 });
+  await bridge.placeMedia(fakeClip(AUDIO_3S), slotOf(1000, 60), { ...audio, fadeInSec: 0, fadeOutSec: 0 });
+  assert.deepEqual(env.appended.map((i) => i.calls), [
+    [['SetFades', { FadeIn: 15, FadeOut: 30 }]],
+    [['SetFades', { FadeIn: 0, FadeOut: 60 }]],
+    [], [['SetFades', { FadeIn: 0, FadeOut: 15 }]],
+    [],
+  ]);
+});
+
+test('placeMedia: a sticker over V2 in the range goes on V3 with crop scaling', async () => {
+  const env = mediaEnv({ video: [[[0, 1000]], [[50, 400]], []] });
+  const r = await createBridge(async () => env.resolve).placeMedia(
+    fakeClip({ fps: '30', frames: '600', resolution: '400x400' }), slotOf(100, 150),
+    { ...MEDIA_OPTS, trackRule: 'top', scaling: 'crop', loop: true },
+  );
+  assert.equal(r.trackIndex, 3);
+  assert.deepEqual(env.calls.addTrack, []);
+  assert.equal(SCALE_CROP_VALUE, 1);
+  assert.deepEqual(env.appended[0].calls, [['SetProperty', 'Scaling', SCALE_CROP_VALUE]]);
+});
+
+test('placeMedia: top goes above every busy track, even past a free lower one, adding a track', async () => {
+  const env = mediaEnv({ video: [[], [], [[100, 200]]] }); // V2 free, V3 busy
+  env.resolve.SCALE_CROP = 9;
+  const r = await createBridge(async () => env.resolve).placeMedia(
+    fakeClip({ fps: '30', frames: '600' }), slotOf(100, 150), { ...MEDIA_OPTS, trackRule: 'top', scaling: 'crop' },
+  );
+  assert.equal(r.trackIndex, 4);
+  assert.deepEqual(env.calls.addTrack, ['video']);
+  assert.deepEqual(env.appended[0].calls, [['SetProperty', 'Scaling', 9]], 'crop read from the resolve object');
+});
+
+test('placeMedia: scaling and colour on every piece, the marker on the first only', async () => {
+  const env = mediaEnv();
+  const r = await createBridge(async () => env.resolve).placeMedia(
+    fakeClip({ fps: '30', frames: '60', resolution: '1080x1920' }), slotOf(100, 150),
+    { ...MEDIA_OPTS, loop: true, scaling: 'fill', clipColor: 'Purple', marker: MARKER },
+  );
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(env.appended.map((i) => i.calls), [
+    [['SetProperty', 'Scaling', SCALE_FILL_VALUE], ['SetClipColor', 'Purple'], ['AddMarker', 0, 'Blue', 'Title', 'Chan\nurl', 1, 'editingsuite:id']],
+    [['SetProperty', 'Scaling', SCALE_FILL_VALUE], ['SetClipColor', 'Purple']],
+    [['SetProperty', 'Scaling', SCALE_FILL_VALUE], ['SetClipColor', 'Purple']],
+  ]);
+});
+
+test('placeMedia: fill / fit only when the shapes differ, with a warning when they cannot be read', async () => {
+  const env = mediaEnv();
+  const bridge = createBridge(async () => env.resolve);
+  const same = await bridge.placeMedia(fakeClip({ resolution: '1280x720' }), slotOf(100, 30), { ...MEDIA_OPTS, scaling: 'fit' });
+  assert.deepEqual(same.warnings, []);
+  assert.deepEqual(env.appended[0].calls, []);
+  const unread = await bridge.placeMedia(fakeClip({ resolution: '' }), slotOf(300, 30), { ...MEDIA_OPTS, scaling: 'fill' });
+  assert.equal(unread.placed, true);
+  assert.deepEqual(unread.warnings, ['Could not check the clip shape for scaling']);
+});
+
+test('placeMedia: a failing option is one warning, however many pieces fail it, and the rest still run', async () => {
+  const env = mediaEnv();
+  env.itemBehaviour = { SetClipColor: false, SetFades: 'reject' };
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    const r = await createBridge(async () => env.resolve).placeMedia(
+      fakeClip({ fps: '30', frames: '60' }), slotOf(100, 150),
+      { ...MEDIA_OPTS, loop: true, clipColor: 'Purple', marker: MARKER, fadeInSec: 1, fadeOutSec: 1 },
+    );
+    assert.equal(r.placed, true);
+    assert.deepEqual(r.warnings, ['Could not set clip color', 'Could not set the fades']);
+    assert.equal(env.appended[0].calls.filter((c) => c[0] === 'AddMarker').length, 1);
+  } finally {
+    console.error = orig;
+  }
+});
+
+test('placeMedia at the playhead: one freeRange piece; no end means the clip end and no shortfall', async () => {
+  const env = mediaEnv();
+  const item = fakeClip({ fps: '30', frames: '300' });
+  const bridge = createBridge(async () => env.resolve);
+  const base = { kind: 'playhead', timelineId: 'A', timelineName: 'Timeline 1', recordFrame: 1000, startSec: 2 };
+  const toEnd = await bridge.placeMedia(item, base, MEDIA_OPTS);
+  assert.deepEqual(env.calls.append[0], [{ mediaPoolItem: item, startFrame: 60, endFrame: 300, mediaType: 1, trackIndex: 2, recordFrame: 1000 }]);
+  assert.equal(toEnd.pieces, 1);
+  assert.equal(toEnd.shortByFrames, 0);
+  const pastEnd = await bridge.placeMedia(item, { ...base, recordFrame: 5000, endSec: 12 }, MEDIA_OPTS);
+  assert.equal(pastEnd.placedTlFrames, 240);
+  assert.equal(pastEnd.shortByFrames, 60);
+});
+
+test('placeMedia keeps the placement reasons and adds TOO_MANY_PIECES', async () => {
+  const bridge = createBridge(async () => mediaEnv().resolve);
+  const clip = () => fakeClip({ fps: '30', frames: '60' });
+  assert.deepEqual(await createBridge(async () => mediaEnv({ id: 'B' }).resolve).placeMedia(clip(), slotOf(0, 30), MEDIA_OPTS),
+    { placed: false, reason: 'TIMELINE_CHANGED' });
+  assert.deepEqual(await createBridge(async () => mediaEnv({ timeline: false }).resolve).placeMedia(clip(), slotOf(0, 30), MEDIA_OPTS),
+    { placed: false, reason: 'NO_TIMELINE' });
+  assert.deepEqual(await bridge.placeMedia(clip(), null, MEDIA_OPTS), { placed: false, reason: 'NO_TIMELINE' });
+  assert.deepEqual(await bridge.placeMedia(clip(), slotOf(0, 30, { startSec: 100 }), MEDIA_OPTS), { placed: false, reason: 'OFFSET_PAST_END' });
+  const empty = { kind: 'playhead', timelineId: 'A', timelineName: 'Timeline 1', recordFrame: 0, startSec: 1, endSec: 1 };
+  assert.deepEqual(await bridge.placeMedia(clip(), empty, MEDIA_OPTS), { placed: false, reason: 'EMPTY_RANGE' });
+  assert.deepEqual(await bridge.placeMedia(fakeClip({ fps: '30', frames: '1' }), slotOf(0, 600), { ...MEDIA_OPTS, loop: true }),
+    { placed: false, reason: 'TOO_MANY_PIECES' });
+  assert.deepEqual(await bridge.placeMedia(fakeClip({ fps: '30', frames: '' }), slotOf(0, 30), { ...MEDIA_OPTS, media: 'audio' }),
+    { placed: false, reason: 'NO_TIMELINE' }, 'no Frames and no Duration');
+  const failing = mediaEnv();
+  failing.appendResult = [];
+  assert.deepEqual(await createBridge(async () => failing.resolve).placeMedia(clip(), slotOf(0, 30), MEDIA_OPTS),
+    { placed: false, reason: 'APPEND_FAILED' });
+});
+
+test('clipInfo reads an audio clip length from its Duration', async () => {
+  const bridge = createBridge(async () => null);
+  assert.deepEqual(await bridge.clipInfo(fakeClip(AUDIO_3S)), { fps: 24, frames: 72 });
+  assert.deepEqual(await bridge.clipInfo(fakeClip({ fps: '24', frames: '', duration: 'x' })), { fps: 24, frames: null });
 });
