@@ -5,24 +5,20 @@
 // Everything the placement depends on is read once, when the user clicks Place.
 
 const path = require('path');
-const { copyNoOverwrite } = require('../../core/safe-copy');
-const { ensureDir, binPath } = require('../../core/paths');
+const { binPath } = require('../../core/paths');
 const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
-const { snapshot, changedSince } = require('../../core/place-guard');
+const { snapshot, changedSince, sameFolder, copyInto, writeKeywords } = require('../../core/place-guard');
 
 const MODES = new Set(['slot', 'playhead', 'pool']);
 // "To the end of the clip" when no endSec is given; freeRange clamps it to the clip length.
 const TO_END_SEC = 24 * 60 * 60;
 const MARKS_WARNING = 'Could not set the In/Out marks';
 const AUDIO_WARNING = 'Could not place the audio';
-const KEYWORDS_WARNING = 'Could not write the Keywords';
 // Copied onto the entry made for a copy in another project's folder.
 const COPY_FIELDS = ['videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'frames', 'codec', 'tags', 'licence', 'suiteTagHistory'];
 
 // The licence name, '' for an entry made before licences were recorded (no line is written then).
 const licenceName = (entry) => (entry.licence && entry.licence.name) || '';
-
-const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
 // "Clip ran out 3 frames early", or in seconds from one second on. `fps` is the
 // rate the frames are counted at (the timeline's; the clip's for the Media Pool).
@@ -45,23 +41,6 @@ const underfillWarning = (placed, slot) =>
  */
 function createPlacer({ bridge, library, settings, fs, destinationFor, getContext }) {
   let busy = false;
-
-  // Copies `entry` into `dest` (never over an existing file) and returns the
-  // library entry for the copy: an existing one for that path, else a new one.
-  async function copyInto(entry, dest, projectName) {
-    const target = path.join(dest, path.basename(entry.path));
-    if (!fs.existsSync(target)) {
-      ensureDir(dest, fs);
-      // Through a .part (an interrupted copy never looks finished), and never over
-      // a file that appears meanwhile (core/safe-copy.js).
-      await copyNoOverwrite(fs, entry.path, target);
-    }
-    const known = library.findByPath(target);
-    if (known) return library.get(known.id);
-    const fields = {};
-    for (const k of COPY_FIELDS) fields[k] = entry[k];
-    return library.add({ ...fields, path: target, project: projectName });
-  }
 
   function optionsFor(entry, withAudio) {
     const s = settings.get() || {};
@@ -104,7 +83,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     // one is used from the shared folder.
     const ownClip = entry.project != null && entry.project === ctx.projectName;
     if (entry.location !== 'global' && !ownClip && !sameFolder(path.dirname(entry.path), dest)) {
-      entry = await copyInto(entry, dest, ctx.projectName);
+      entry = await copyInto({ fs, library }, entry, dest, ctx.projectName, COPY_FIELDS);
       if (!entry) return fail('FILE_MISSING');
       copied = true; // the copy is a library entry of its own: the UI refreshes Recent
     }
@@ -116,7 +95,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     // The URL, then the licence name (no line for an entry that has none).
     const comment = [entry.url, licenceName(entry)].filter(Boolean).join('\n');
     const item = await bridge.importFile(entry.path, { binPath: binPath('broll'), comment });
-    const keywordsOk = await writeKeywords(entry, item);
+    const keywordsWarning = await writeKeywords(bridge, library, entry, item);
     // Resolve's own rate and length, so the player's window is what gets placed next time.
     const info = await rememberClipInfo(entry, item);
 
@@ -136,7 +115,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
       } catch {
         warnings.push(MARKS_WARNING);
       }
-      if (!keywordsOk) warnings.push(KEYWORDS_WARNING);
+      if (keywordsWarning) warnings.push(keywordsWarning);
       library.touch(entry.id);
       return done({ ok: true, mode, warnings });
     }
@@ -160,26 +139,11 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
       warnings.unshift(underfillWarning(r.placedTlFrames, tl.marks.durationFrames));
     }
     if (withAudio && r.audioPlaced === false) warnings.push(AUDIO_WARNING);
-    if (!keywordsOk) warnings.push(KEYWORDS_WARNING);
+    if (keywordsWarning) warnings.push(keywordsWarning);
     library.touch(entry.id);
     const outcome = { ok: true, mode, trackIndex: r.trackIndex, shortBySec: r.shortBySec || 0, shortByFrames, warnings };
     if (withAudio && r.audioPlaced && Number.isInteger(r.audioTrackIndex)) outcome.audioTrackIndex = r.audioTrackIndex;
     return done(outcome);
-  }
-
-  // The entry's tags become Resolve Keywords on the imported clip (what the suite wrote
-  // before and the entry no longer has is removed; the user's own keywords stay). Then
-  // the tags are remembered as the suite's. False when the Keywords could not be written.
-  async function writeKeywords(entry, item) {
-    const tags = entry.tags || [];
-    try {
-      const ok = await bridge.syncKeywords(item, { add: tags, owned: [...(entry.suiteTagHistory || []), ...tags] });
-      if (ok === true) library.noteSuiteTags(entry.id, tags); // only keywords Resolve took count as written
-      return ok === true;
-    } catch (err) {
-      console.error('Editing Suite: writing the Keywords after the import failed', err);
-      return false;
-    }
   }
 
   // Reads the imported clip's FPS and Frames and stores them on the library entry

@@ -619,21 +619,23 @@ function createBridge(getResolve, {
   // Seconds of fade as timeline frames; 0 (no fade) for 0, a negative or a non-number.
   const fadeFrames = (sec, tlFps) => (Number.isFinite(sec) && sec > 0 ? secondsToTlFrames(sec, tlFps) : 0);
 
-  // Scaling and clip colour on every piece, the marker on the first, the fade-in on the
-  // first and the fade-out on the last, each clamped to its piece. Returns the warnings.
-  async function applyMediaOptions(items, pieces, { scaleTo, clipColor, marker, fadeIn, fadeOut }, warnings) {
+  // Over the pieces that were appended ({piece, item}, in record order, at least one):
+  // scaling and clip colour on every one, the marker on the first (so a forced licence
+  // marker is never lost to a missing first piece), the fade-in on the first and the
+  // fade-out on the last, each clamped to its piece. Returns the warnings.
+  async function applyMediaOptions(placed, { scaleTo, clipColor, marker, fadeIn, fadeOut }, warnings) {
     const attempt = (warning, fn) => tryOption(warnings, warning, fn);
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
+    const last = placed.length - 1;
+    for (let i = 0; i < placed.length; i++) {
+      const { piece, item: it } = placed[i];
       if (scaleTo != null) await attempt('Could not set scaling', () => it.SetProperty('Scaling', scaleTo));
       if (clipColor) await attempt('Could not set clip color', () => it.SetClipColor(clipColor));
       if (marker && i === 0) {
         await attempt('Could not add the credit marker', () =>
           it.AddMarker(0, marker.color, marker.name, marker.note, 1, marker.customData));
       }
-      const length = pieces[i] ? pieces[i].placedTlFrames : 0;
-      const FadeIn = i === 0 ? Math.min(fadeIn, length) : 0;
-      const FadeOut = i === pieces.length - 1 ? Math.min(fadeOut, length) : 0;
+      const FadeIn = i === 0 ? Math.min(fadeIn, piece.placedTlFrames) : 0;
+      const FadeOut = i === last ? Math.min(fadeOut, piece.placedTlFrames) : 0;
       if (FadeIn > 0 || FadeOut > 0) await attempt('Could not set the fades', () => it.SetFades({ FadeIn, FadeOut }));
     }
     return [...new Set(warnings)];
@@ -692,10 +694,18 @@ function createBridge(getResolve, {
     } finally {
       if (media === 'still') await tryOption(warnings, 'Could not clear the Media Pool marks', () => item.ClearMarkInOut());
     }
-    if (!(Array.isArray(appended) ? appended.length > 0 : !!appended)) return { placed: false, reason: 'APPEND_FAILED' };
+    // Resolve answers with one TimelineItem per piece, in order. A missing one (a short
+    // list or a null) is a piece that was not placed; an answer that isn't a list can't
+    // be told apart from a failure, and options (a forced licence marker) need the items.
+    const placed = Array.isArray(appended)
+      ? range.pieces.map((piece, i) => ({ piece, item: appended[i] || null })).filter((p) => p.item)
+      : [];
+    if (placed.length === 0) return { placed: false, reason: 'APPEND_FAILED' };
+    if (placed.length < range.pieces.length) {
+      warnings.push(`Only ${placed.length} of ${range.pieces.length} pieces were placed`);
+    }
 
     const scaleTo = await mediaScaling(item, timeline, media, scaling, resolve, warnings);
-    const items = Array.isArray(appended) ? appended : [];
     const options = {
       scaleTo, clipColor, marker, fadeIn: fadeFrames(fadeInSec, tlFps), fadeOut: fadeFrames(fadeOutSec, tlFps),
     };
@@ -703,10 +713,10 @@ function createBridge(getResolve, {
       placed: true,
       timelineName: target.timelineName,
       trackIndex,
-      pieces: range.pieces.length,
-      placedTlFrames: range.placedTlFrames,
+      pieces: placed.length,
+      placedTlFrames: placed.reduce((sum, p) => sum + p.piece.placedTlFrames, 0),
       shortByFrames: range.shortByFrames || 0,
-      warnings: await applyMediaOptions(items, range.pieces, options, warnings),
+      warnings: await applyMediaOptions(placed, options, warnings),
     };
   }
 

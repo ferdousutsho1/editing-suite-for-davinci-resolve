@@ -7,12 +7,11 @@
 // everything the placement depends on is read once, when the user clicks Place.
 
 const path = require('path');
-const { copyNoOverwrite } = require('../../core/safe-copy');
-const { ensureDir, binPath, suiteFolder } = require('../../core/paths');
+const { binPath, suiteFolder } = require('../../core/paths');
 const { OPEN_SHELF_IDS } = require('../../core/categories');
 const { entryKey } = require('../../core/library');
 const { freeRange, exclusiveToInclusiveOut } = require('../../core/timeline-math');
-const { snapshot, changedSince } = require('../../core/place-guard');
+const { snapshot, changedSince, sameFolder, copyInto, writeKeywords } = require('../../core/place-guard');
 const { markerFor, noteFor } = require('./licence');
 
 const MODES = new Set(['slot', 'playhead', 'pool']);
@@ -22,7 +21,6 @@ const DEFAULT_IMAGE_SEC = 5;
 const AUDIO = new Set(['music', 'sfx']);
 const ON_TOP = new Set(['gif', 'sticker']);
 const MARKS_WARNING = 'Could not set the In/Out marks';
-const KEYWORDS_WARNING = 'Could not write the Keywords';
 const CREDITS_WARNING = 'Could not write credits.txt';
 // Copied onto the entry made for a copy in this project's folder.
 const COPY_FIELDS = [
@@ -30,7 +28,6 @@ const COPY_FIELDS = [
   'app', 'kind', 'source', 'sourceId', 'rendition', 'sourceUrl', 'creator', 'licence', 'hasAlpha',
 ];
 
-const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const isSeconds = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 
 // placeMedia's media for a category.
@@ -51,35 +48,6 @@ const mediaOf = (kind) => (kind === 'image' ? 'still' : AUDIO.has(kind) ? 'audio
  */
 function createShelfPlacer({ bridge, library, settings, fs, destinationFor, getContext, credits }) {
   let busy = false;
-
-  // Copies `entry` into `dest` (never over an existing file) and returns the library
-  // entry for the copy: an existing one for that path, else a new one of this project.
-  async function copyInto(entry, dest, projectName) {
-    const target = path.join(dest, path.basename(entry.path));
-    if (!fs.existsSync(target)) {
-      ensureDir(dest, fs);
-      await copyNoOverwrite(fs, entry.path, target);
-    }
-    const known = library.findByPath(target);
-    if (known) return library.get(known.id);
-    const fields = {};
-    for (const k of COPY_FIELDS) fields[k] = entry[k];
-    return library.add({ ...fields, path: target, project: projectName, location: 'project' });
-  }
-
-  // The entry's tags become Resolve Keywords on the imported clip, then are remembered
-  // as the suite's. False when the Keywords could not be written.
-  async function writeKeywords(entry, item) {
-    const tags = entry.tags || [];
-    try {
-      const ok = await bridge.syncKeywords(item, { add: tags, owned: [...(entry.suiteTagHistory || []), ...tags] });
-      if (ok === true) library.noteSuiteTags(entry.id, tags); // only keywords Resolve took count as written
-      return ok === true;
-    } catch (err) {
-      console.error('Editing Suite: writing the Keywords after the import failed', err);
-      return false;
-    }
-  }
 
   // A credit-required item gets its line in credits.txt (whatever its badge: CC BY-NC
   // needs credit too). A failed write is a warning; the placement stands.
@@ -172,7 +140,7 @@ function createShelfPlacer({ bridge, library, settings, fs, destinationFor, getC
     let copied = false;
     const ownClip = entry.project != null && entry.project === ctx.projectName;
     if (entry.location !== 'global' && !ownClip && !sameFolder(path.dirname(entry.path), dest)) {
-      entry = await copyInto(entry, dest, ctx.projectName);
+      entry = await copyInto({ fs, library }, entry, dest, ctx.projectName, COPY_FIELDS, { location: 'project' });
       if (!entry) return fail('FILE_MISSING');
       copied = true;
     }
@@ -183,13 +151,13 @@ function createShelfPlacer({ bridge, library, settings, fs, destinationFor, getC
 
     const media = mediaOf(entry.kind);
     const item = await bridge.importFile(entry.path, { binPath: binPath(entry.kind), comment: noteFor(entry) });
-    const keywordsOk = await writeKeywords(entry, item);
+    const keywordsWarning = await writeKeywords(bridge, library, entry, item);
 
     // 4. Media Pool only.
     if (mode === 'pool') {
       const warnings = [];
       await poolMarks(item, media, req, warnings);
-      if (!keywordsOk) warnings.push(KEYWORDS_WARNING);
+      if (keywordsWarning) warnings.push(keywordsWarning);
       await addCredit(base, entry, warnings);
       library.touch(entry.id);
       return done({ ok: true, mode, warnings });
@@ -207,7 +175,7 @@ function createShelfPlacer({ bridge, library, settings, fs, destinationFor, getC
     if (media === 'audio' && !opts.loop && shortByFrames > 0 && (mode === 'slot' || endSec != null)) {
       warnings.unshift(`Sound ends ${(shortByFrames / tl.fps).toFixed(1)}s before Out`);
     }
-    if (!keywordsOk) warnings.push(KEYWORDS_WARNING);
+    if (keywordsWarning) warnings.push(keywordsWarning);
     await addCredit(base, entry, warnings);
     library.touch(entry.id);
     return done({

@@ -1318,3 +1318,63 @@ test('clipInfo reads an audio clip length from its Duration', async () => {
   assert.deepEqual(await bridge.clipInfo(fakeClip(AUDIO_3S)), { fps: 24, frames: 72 });
   assert.deepEqual(await bridge.clipInfo(fakeClip({ fps: '24', frames: '', duration: 'x' })), { fps: 24, frames: null });
 });
+
+// ---- fix round 1: what AppendToTimeline actually placed
+
+const FORCED = { color: 'Yellow', name: 'Whoosh', note: 'CC BY 4.0', customData: 'editingsuite:freesound-1-hq' };
+
+test('placeMedia: a non-array, empty or all-null AppendToTimeline answer is APPEND_FAILED, forced marker or not', async () => {
+  for (const answer of [true, {}, [], [null, null, null]]) {
+    const env = mediaEnv();
+    env.appendResult = answer;
+    const r = await createBridge(async () => env.resolve).placeMedia(
+      fakeClip({ fps: '30', frames: '60' }), slotOf(100, 150), { ...MEDIA_OPTS, loop: true, marker: FORCED, clipColor: 'Blue' },
+    );
+    assert.deepEqual(r, { placed: false, reason: 'APPEND_FAILED' }, JSON.stringify(answer));
+  }
+});
+
+test('placeMedia: fewer items than pieces is placed with a warning, and counts and options follow what was appended', async () => {
+  const env = mediaEnv();
+  env.mp.AppendToTimeline = async (infos) => {
+    env.calls.append.push(infos);
+    const items = infos.slice(0, 2).map(() => fakeTimelineItem('video'));
+    env.appended.push(...items);
+    return items;
+  };
+  const r = await createBridge(async () => env.resolve).placeMedia(
+    fakeClip({ fps: '30', frames: '60' }), slotOf(100, 150),
+    { ...MEDIA_OPTS, loop: true, clipColor: 'Blue', marker: FORCED, fadeInSec: 1, fadeOutSec: 1 },
+  );
+  assert.equal(r.placed, true);
+  assert.equal(r.pieces, 2);
+  assert.equal(r.placedTlFrames, 120);
+  assert.deepEqual(r.warnings, ['Only 2 of 3 pieces were placed']);
+  assert.deepEqual(env.appended.map((i) => i.calls), [
+    [['SetClipColor', 'Blue'], ['AddMarker', 0, 'Yellow', 'Whoosh', 'CC BY 4.0', 1, 'editingsuite:freesound-1-hq'],
+      ['SetFades', { FadeIn: 30, FadeOut: 0 }]],
+    [['SetClipColor', 'Blue'], ['SetFades', { FadeIn: 0, FadeOut: 30 }]],
+  ]);
+});
+
+test('placeMedia: a missing first item moves the forced marker and the fade-in to the first appended one', async () => {
+  const env = mediaEnv();
+  env.mp.AppendToTimeline = async (infos) => {
+    env.calls.append.push(infos);
+    const items = [null, fakeTimelineItem('audio'), fakeTimelineItem('audio')];
+    env.appended.push(items[1], items[2]);
+    return items;
+  };
+  const r = await createBridge(async () => env.resolve).placeMedia(
+    fakeClip({ fps: '30', frames: '60' }), slotOf(100, 150),
+    { ...MEDIA_OPTS, loop: true, marker: FORCED, fadeInSec: 0.5, fadeOutSec: 0.5 },
+  );
+  assert.equal(r.placed, true);
+  assert.equal(r.pieces, 2);
+  assert.equal(r.placedTlFrames, 90);
+  assert.deepEqual(r.warnings, ['Only 2 of 3 pieces were placed']);
+  assert.deepEqual(env.appended.map((i) => i.calls), [
+    [['AddMarker', 0, 'Yellow', 'Whoosh', 'CC BY 4.0', 1, 'editingsuite:freesound-1-hq'], ['SetFades', { FadeIn: 15, FadeOut: 0 }]],
+    [['SetFades', { FadeIn: 0, FadeOut: 15 }]],
+  ]);
+});
