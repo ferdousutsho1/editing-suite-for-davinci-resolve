@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { CATEGORIES } = require('./categories');
+const { classify } = require('../apps/open-shelf/licence');
 
 const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 40;
@@ -43,10 +44,9 @@ function entryKey(entry) {
 }
 
 // The licence badge of an entry, for the Library's badge filter: 'free' | 'credit' | 'nc'
-// | 'unknown'. Until the licence classifier exists only "no licence" is known; any other
-// entry matches no badge.
+// | 'unknown'. An entry with no licence at all (every Clip Grabber one) is 'unknown'.
 function badgeOf(entry) {
-  return entry.licence == null ? 'unknown' : null;
+  return entry.licence == null ? 'unknown' : classify(entry.licence).badge;
 }
 
 function clone(v) {
