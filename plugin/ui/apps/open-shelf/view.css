@@ -534,7 +534,19 @@
 .os-cr-intro { margin: 0; color: var(--text-muted); font-size: var(--fs-md); line-height: 1.5; }
 .os-cr-file { color: var(--text); }
 .os-cr-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--sp-4); }
-.os-cr-item { padding: var(--sp-6) var(--sp-7); border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--line); }
+.os-cr-item { padding: var(--sp-6) var(--sp-7); display: flex; flex-direction: column; gap: var(--sp-3); border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--line); }
+.os-cr-sub { display: flex; align-items: center; gap: var(--sp-3); }
+.os-cr-cat { color: var(--text-faint); font-size: var(--fs-label); }
+.os-cr-nc {
+  margin: 0;
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: var(--r-lg);
+  background: var(--badge-nc-bg);
+  border: 1px solid var(--badge-nc-line);
+  color: var(--badge-nc-text);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
 .os-cr-line { line-height: 1.45; overflow-wrap: anywhere; user-select: text; }
 .os-cr-empty { margin: 0; color: var(--text-muted); font-size: var(--fs-md); }
 .os-cr-actions { display: flex; gap: var(--sp-4); }

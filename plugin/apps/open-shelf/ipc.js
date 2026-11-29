@@ -7,13 +7,15 @@
 // results, renditions and captures by the ids handed out here. Main process only.
 
 const nodeFs = require('fs');
+const path = require('path');
 const { guardIpcMain } = require('../../core/ipc-guard');
 const { projectBase, suiteFolder } = require('../../core/paths');
 const { OPEN_SHELF_IDS } = require('../../core/categories');
 const { cleanPlaceRequest } = require('../clip-grabber/ipc');
 const registry = require('./sources');
 const { createShelfPlacer } = require('./placer');
-const { createCredits } = require('./credits');
+const { createCredits, lineFor } = require('./credits');
+const { classify } = require('./licence');
 const { BROWSE_SITES, openBrowse: realOpenBrowse } = require('./browse');
 const capture = require('./capture');
 const { licenceFor } = require('./service');
@@ -57,6 +59,8 @@ const MSG = {
   NO_WAVEFORM: 'No waveform for this result.',
   WAVEFORM_FAILED: "Couldn't load the waveform.",
   NO_LINK: 'No link to open.',
+  NO_PROJECT: 'Open a project in Resolve first.',
+  NO_CREDITS_FILE: "There's no credits.txt for this project yet.",
   ENCRYPTION: "Keys can't be saved: Windows encryption isn't available.",
 };
 const TEST_MESSAGES = { RATE_LIMITED: 'Rate limited — try again in a minute', KEY_REJECTED: 'Key rejected', TIMEOUT: 'Took too long', NO_KEY: 'Add a key first.' };
@@ -376,6 +380,23 @@ function registerOpenShelfIpc(rawIpcMain, deps) {
     });
   });
 
+  // Discard in the capture dialog: the capture is let go of, and its file deleted when it
+  // is one of ours (directly in capturesDir). Never a path from the renderer.
+  ipcMain.handle('openshelf:discard', async (_e, captureId) => {
+    if (typeof captureId !== 'string' || !CAPTURE_ID.test(captureId)) fail(MSG.BAD_CAPTURE);
+    const taken = captures.take(captureId);
+    if (!taken || typeof taken.file !== 'string') return { discarded: false };
+    const file = path.resolve(taken.file);
+    if (path.dirname(file).toLowerCase() !== path.resolve(capturesDir).toLowerCase()) return { discarded: false };
+    try {
+      await fs.promises.rm(file, { force: true });
+    } catch (err) {
+      console.error('Editing Suite: deleting a discarded capture failed', err && err.code);
+      return { discarded: false };
+    }
+    return { discarded: true };
+  });
+
   ipcMain.handle('openshelf:ingest', async (_e, req) => {
     const clean = isObject(req) && typeof req.captureId === 'string' && CAPTURE_ID.test(req.captureId) ? cleanCaptureMeta(req) : null;
     if (!clean) fail(MSG.BAD_CAPTURE);
@@ -405,11 +426,47 @@ function registerOpenShelfIpc(rawIpcMain, deps) {
     return placer.place(clean);
   });
 
+  const libraryEntries = () => {
+    try {
+      if (typeof library.entries === 'function') return library.entries();
+      return typeof library.list === 'function' ? library.list({}) : [];
+    } catch (err) {
+      console.error('Editing Suite: reading the library for credits failed', err);
+      return [];
+    }
+  };
+  const sourceName = (id) => (adapterById(id) && adapterById(id).name) || (has(BROWSE_SITES, id) ? BROWSE_SITES[id].title : String(id || ''));
+
+  // The project's credit lines, each with the category of the library entry it came from
+  // (when one has that exact line), and the non-commercial items placed in this project
+  // (Open Shelf entries of this project with an nc badge that were placed: lastUsedAt).
   ipcMain.handle('openshelf:credits', async () => {
     const ctx = await bridge.getContext();
-    if (ctx.projectName == null) return { baseDir: null, lines: [] };
+    if (ctx.projectName == null) return { baseDir: null, lines: [], nonCommercial: [] };
     const baseDir = projectBaseFor(ctx, settings.get());
-    return { baseDir, lines: await credits.list(baseDir) };
+    const texts = await credits.list(baseDir);
+    const shelf = libraryEntries().filter((e) => isObject(e) && OPEN_SHELF_IDS.includes(e.kind) && isObject(e.licence));
+    const categoryOf = new Map();
+    for (const e of shelf) {
+      const line = lineFor(e);
+      if (line && !categoryOf.has(line)) categoryOf.set(line, e.kind);
+    }
+    return {
+      baseDir,
+      lines: texts.map((t) => ({ text: t, category: categoryOf.get(t) || null })),
+      nonCommercial: shelf
+        .filter((e) => e.project === ctx.projectName && e.lastUsedAt && classify(e.licence).badge === 'nc')
+        .map((e) => ({ title: text(e.title), source: sourceName(e.source) })),
+    };
+  });
+
+  // "Show credits.txt": this project's file in Explorer. The path is worked out here.
+  ipcMain.handle('openshelf:revealCredits', async () => {
+    const ctx = await bridge.getContext();
+    if (ctx.projectName == null) fail(MSG.NO_PROJECT);
+    const file = path.join(projectBaseFor(ctx, settings.get()), 'credits.txt');
+    if (!fs.existsSync(file)) fail(MSG.NO_CREDITS_FILE);
+    shell.showItemInFolder(file);
   });
 
   // A licence's page: from the cached search result, or from the library entry (R24).

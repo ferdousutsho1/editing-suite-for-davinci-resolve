@@ -169,7 +169,7 @@
       loopEl.classList.toggle('is-off', !slot);
       loopHint.textContent = slot ? 'Repeat to fill the slot' : 'Only when the timeline has In/Out';
       if (slot) {
-        var r = P.slotReadout(c.timeline, { track: false });
+        var r = P.slotReadout(c.timeline, { track: 'audio' });
         roLabel.textContent = 'Timeline slot';
         roRange.textContent = r.range + ' · ' + r.detail;
         roNote.textContent = A.slotNote({ clipSec: dur, startSec: win.start, slotSec: slotSec, loop: loop }) || (dur > 0 ? 'Fits — no loop needed' : '');

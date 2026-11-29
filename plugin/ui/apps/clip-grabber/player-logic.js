@@ -230,20 +230,27 @@
   }
 
   // The "Timeline slot" box: range, detail line and the one-line readout.
-  // opts.track === false leaves out the planned track: it is the lowest free video
-  // track, which is not where audio or Open Shelf's GIFs and stickers go.
+  // opts.track: 'video' (default) names the planned video track (V2), 'audio' the planned
+  // audio track (A3, Open Shelf's music and SFX), false none (Open Shelf's GIFs and
+  // stickers go on top, not on the lowest free track).
   function slotReadout(tl, opts) {
     var start = tl && finite(tl.startFrame) ? tl.startFrame : 0;
     var marks = tl && tl.marks;
     if (!marks || !validFps(tl.fps)) return { range: '', detail: '', text: '' };
     var range = tlTimecode(start + marks.in, tl.fps, tl.dropFrame) + ' → ' + tlTimecode(start + marks.out, tl.fps, tl.dropFrame);
     var secs = (marks.durationFrames / tl.fps).toFixed(1) + 's';
-    var track = opts && opts.track === false ? null : F.trackLabel(tl.plannedTrack);
+    var which = opts && opts.track !== undefined ? opts.track : 'video';
+    var track = which === 'audio' ? audioTrackLabel(tl.plannedAudioTrack) : which === false ? null : F.trackLabel(tl.plannedTrack);
     return {
       range: range,
       detail: secs + (track ? ' · will place on ' + track : ''),
       text: 'Slot ' + range + ' · ' + secs + (track ? ' · ' + track : ''),
     };
+  }
+
+  function audioTrackLabel(planned) {
+    var n = planned && typeof planned === 'object' ? planned.trackIndex : planned;
+    return finite(n) ? 'A' + n : null;
   }
 
   function freeReadout(inSec, outSec) {

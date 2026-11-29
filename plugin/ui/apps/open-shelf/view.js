@@ -5,8 +5,8 @@
 // timeline slot readout, the download queue (above the results, or under an open page), and the page that
 // opens over the grid: a result's detail (detail-view.js) or a player
 // (place-panel.js mountShelfPlayer). Going back restores the grid's scroll position.
-// It also opens the capture dialog for files caught in the browser panel, shows main's
-// toasts, and owns the Esc, Ctrl+F and "/" keys. Registers the app.
+// It also opens the capture dialog for files caught in the browser panel (one at a time,
+// from OS.captureInbox) and owns the Esc, Ctrl+F and "/" keys. Registers the app.
 //
 // The player hook: OpenShelf.registerPlayer(fn) -> unregister. The coordinator registers
 // its own player; fn(entryId, {auto, resultId, category}) opens a library entry in it.
@@ -81,8 +81,8 @@
     var savedScroll = 0;
     var watched = new Map(); // jobId -> item: downloads started from the detail view (R25)
     var newestWatched = null;
-    var captureWaiting = []; // captures that arrived while a dialog was open
-    var dialogOpen = false;
+    var dialog = null; // {source, close}: the capture dialog on screen
+    var closeCredits = null; // the open Credits panel's close()
     var lastProject;
 
     // ---- Header
@@ -113,7 +113,7 @@
     var gridQueueSlot = h('div', { class: 'os-queue-slot' });
     var search = OS.createSearchView(suite, {
       sources: sources, onOpen: openDetail, scroller: function () { return root; }, fieldAside: pasteField, footLead: slotPill,
-      beforeResults: gridQueueSlot,
+      beforeResults: gridQueueSlot, onCategory: function () { renderSlotPill(); },
     });
     disposers.push(search.dispose);
     var queue = OS.createQueue(suite, { onFinished: onFinished, openAction: openAction });
@@ -225,7 +225,7 @@
     // The newest watched download opens the player by itself, unless the user is typing
     // somewhere else (the search or the paste field) or has a dialog open.
     function mayAutoOpen() {
-      if (dialogOpen) return false;
+      if (dialog) return false;
       if (page && page.kind === 'detail') return true;
       return !F.isTextField(document.activeElement);
     }
@@ -250,24 +250,19 @@
       Shell.toast('Saved “' + title + '” to your library', { kind: 'success', action: openAction(job) });
     }
 
-    // ---- Captures, pasted links, main's toasts
-    function showCaptureDialog(source) {
-      if (dialogOpen) { captureWaiting.push(source); return; }
-      dialogOpen = true;
-      OS.openCaptureDialog(suite, source, { settings: settings, onClose: function () {
-        dialogOpen = false;
-        if (!disposed && captureWaiting.length) showCaptureDialog(captureWaiting.shift());
+    // ---- Captures and pasted links: one dialog at a time, from the session-wide inbox
+    // (capture-dialog.js), which keeps what arrived while Open Shelf was closed.
+    function drainCaptures() {
+      if (disposed || dialog) return;
+      var source = OS.captureInbox.next();
+      if (!source) return;
+      dialog = { source: source, close: null };
+      dialog.close = OS.openCaptureDialog(suite, source, { settings: settings, onClose: function () {
+        dialog = null;
+        drainCaptures();
       } });
     }
-    var offCaptured = suite.shelf.onCaptured(function (p) {
-      if (disposed || !p || typeof p.captureId !== 'string') return;
-      showCaptureDialog({ kind: 'capture', captureId: p.captureId, suggested: p.suggested || {} });
-    });
-    if (typeof offCaptured === 'function') disposers.push(offCaptured);
-    var offToast = suite.shelf.onToast(function (p) {
-      if (!disposed && p && p.message) Shell.toast(String(p.message), { kind: 'info' });
-    });
-    if (typeof offToast === 'function') disposers.push(offToast);
+    disposers.push(OS.captureInbox.attach(drainCaptures));
 
     function pasteLink() {
       var text = pasteIn.value.trim();
@@ -276,7 +271,7 @@
       if (!guess) { Shell.toast("That doesn't look like a web link.", { kind: 'warn' }); return; }
       if (!guess.https) { Shell.toast('Only https links can be added.', { kind: 'warn' }); return; }
       pasteIn.value = '';
-      showCaptureDialog({ kind: 'paste', url: text, guess: guess });
+      OS.captureInbox.add({ kind: 'paste', url: text, guess: guess });
     }
     pasteIn.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.repeat) { e.preventDefault(); pasteLink(); }
@@ -290,7 +285,7 @@
       var seq = ++creditsSeq;
       suite.shelf.credits().then(function (r) {
         if (disposed || seq !== creditsSeq) return;
-        var n = r && Array.isArray(r.lines) ? r.lines.length : 0;
+        var n = L.creditItems(r).length;
         creditCount.textContent = String(n);
         creditCount.hidden = !n;
         creditsBtn.setAttribute('aria-label', n ? 'Credits, ' + n + (n === 1 ? ' line' : ' lines') : 'Credits');
@@ -298,7 +293,7 @@
     }
     creditsBtn.addEventListener('click', function () {
       var c = store.state.ctx;
-      OS.openCredits(suite, { projectName: c && c.projectName, onClose: refreshCredits });
+      closeCredits = OS.openCredits(suite, { projectName: c && c.projectName, onClose: function () { closeCredits = null; refreshCredits(); } });
     });
     disposers.push(Shell.on('openshelf:placed', refreshCredits));
 
@@ -343,16 +338,22 @@
       ctxSep.hidden = !connected;
       ctxTimeline.hidden = !connected;
       ctxTimeline.textContent = connected ? (ctx.timeline ? ctx.timeline.name : 'No timeline') : '';
-      renderSlotPill(connected ? ctx.timeline : null);
       store.set({ ctx: ctx });
+      renderSlotPill();
       var project = connected ? ctx.projectName : null;
       if (project !== lastProject) { lastProject = project; refreshCredits(); }
     }
-    function renderSlotPill(tl) {
+    // The track named is the one the current tab's media goes to: A for music and SFX,
+    // V for videos and images, none for GIFs and stickers (they go on top).
+    function renderSlotPill() {
+      var c = store.state.ctx;
+      var tl = c && c.connected && c.projectName != null ? c.timeline : null;
       var slot = P.modeFor({ timeline: tl }) === 'slot';
       slotPill.hidden = !tl;
       slotPill.classList.toggle('is-slot', slot);
-      var r = slot ? P.slotReadout(tl, { track: false }) : null;
+      var cat = search.category();
+      var track = L.isAudio(cat) ? 'audio' : cat === 'gif' || cat === 'sticker' ? false : 'video';
+      var r = slot ? P.slotReadout(tl, { track: track }) : null;
       slotPill.lastChild.textContent = slot ? 'In/Out set · ' + r.range + ' · ' + r.detail : 'No In/Out on the timeline — Place puts it at the playhead';
     }
     var timer = setInterval(function () { if (document.hasFocus()) refreshCtx(); }, CTX_POLL_MS);
@@ -365,6 +366,14 @@
     return function unmount() {
       disposed = true;
       openSeq++;
+      // The capture on screen goes back to the inbox (a pasted link is dropped); the
+      // dialog and the Credits panel close with the app.
+      if (dialog) {
+        var d = dialog;
+        if (d.source.kind === 'capture') OS.captureInbox.putBack(d.source);
+        d.close();
+      }
+      if (closeCredits) closeCredits();
       closePage(true);
       disposers.forEach(function (d) { try { d(); } catch (err) { console.error(err); } });
     };

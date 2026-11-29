@@ -155,6 +155,7 @@
       id: 'tl-1', name: 'Timeline 1', fps: Number(q.get('tlfps')) || 24, startFrame: 86400,
       marks: ctxMode === 'nomarks' ? null : { in: marksIn, out: marksOut, durationFrames: marksOut - marksIn + 1 },
       plannedTrack: ctxMode === 'nomarks' ? null : { trackIndex: 2, needsNewTrack: false },
+      plannedAudioTrack: ctxMode === 'nomarks' ? null : { trackIndex: 3, needsNewTrack: false },
       playheadFrame: 86520, dropFrame: false, width: 1920, height: 1080 } };
   };
 
@@ -587,7 +588,7 @@
   var shelfResults = {};
   var shelfJobs = [];
   var shelfListeners = [];
-  var shelfLog = { searches: [], links: [], downloads: [], places: [], ingests: [], pastes: [], browsed: [], waveformActive: 0, waveformMax: 0 };
+  var shelfLog = { searches: [], links: [], downloads: [], places: [], ingests: [], pastes: [], browsed: [], discards: [], reveals: 0, waveformActive: 0, waveformMax: 0 };
   var emitShelf = function () { var j = clone(shelfJobs); shelfListeners.forEach(function (fn) { fn(j); }); };
   var shelfError = function (channel, msg) { return wait(300).then(function () { throw remoteError(channel, msg); }); };
 
@@ -650,7 +651,9 @@
   };
   var jobItems = {}; // shelf job id -> what its entry will be
   var shelfEntryCount = 0;
-  var shelfCredits = q.get('credits') ? ['"Morning Light" by Lena Orsa (Jamendo) — CC BY 4.0 https://creativecommons.org/licenses/by/4.0/'] : [];
+  // Credit lines as openshelf:credits answers them: {text, category}.
+  var shelfCredits = q.get('credits') ? [{ text: '"Morning Light" by Lena Orsa (Jamendo) — CC BY 4.0 https://creativecommons.org/licenses/by/4.0/', category: 'music' }] : [];
+  var creditsFileExists = !!q.get('credits');
   var waveDrawn = {};
   function shelfEntryFor(job) {
     var it = jobItems[job.id] || {};
@@ -740,8 +743,10 @@
     }
     if (e.licence && e.licence.creditRequired) {
       var line = ('"' + e.title + '" by ' + (e.creator || 'Unknown') + ' — ' + e.licence.name + ' ' + (e.licence.url || '')).trim();
-      if (shelfCredits.indexOf(line) === -1) shelfCredits.push(line);
+      if (!shelfCredits.some(function (l) { return l.text === line; })) shelfCredits.push({ text: line, category: e.kind });
+      creditsFileExists = true;
     }
+    e.lastUsedAt = new Date().toISOString();
     return wait(300, out);
   }
 
@@ -827,7 +832,23 @@
     },
     place: shelfPlace,
     credits: function () {
-      return wait(20, ctxMode === 'off' ? { baseDir: null, lines: [] } : { baseDir: media + '\\' + projectName, lines: shelfCredits.slice() });
+      if (ctxMode === 'off') return wait(20, { baseDir: null, lines: [], nonCommercial: [] });
+      var nc = library.filter(function (e) {
+        return e.app === 'open-shelf' && e.project === projectName && e.lastUsedAt && e.licence && window.OpenShelfLogic.badgeFor(e.licence).badge === 'nc';
+      }).map(function (e) { return { title: e.title, source: e.source === 'giphy' ? 'GIPHY' : e.source }; });
+      return wait(20, { baseDir: media + '\\' + projectName, lines: clone(shelfCredits), nonCommercial: nc });
+    },
+    revealCredits: function () {
+      if (ctxMode === 'off') return shelfError('openshelf:revealCredits', 'Open a project in Resolve first.');
+      if (!creditsFileExists) return shelfError('openshelf:revealCredits', "There's no credits.txt for this project yet.");
+      console.log('[mock] reveal', media + '\\' + projectName + '\\credits.txt');
+      shelfLog.reveals++;
+      return wait(10);
+    },
+    discard: function (captureId) {
+      shelfLog.discards.push(captureId);
+      if (!/^[0-9a-f-]{36}$/.test(String(captureId))) return shelfError('openshelf:discard', 'Invalid capture request');
+      return wait(20, { discarded: true });
     },
     openLink: function (req) { shelfLog.links.push(clone(req)); console.log('[mock] openLink', JSON.stringify(req)); return wait(10); },
     onJobs: function (cb) { shelfListeners.push(cb); return function () { shelfListeners = shelfListeners.filter(function (f) { return f !== cb; }); }; },

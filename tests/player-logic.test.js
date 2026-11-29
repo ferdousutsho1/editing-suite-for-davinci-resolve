@@ -439,6 +439,14 @@ test('slotReadout: {track: false} leaves the planned video track out (audio, GIF
   assert.equal(r.text, 'Slot 01:00:00:00 → 01:00:04:23 · 5.0s');
 });
 
+test('slotReadout: {track: \'audio\'} names the planned audio track', () => {
+  const tl = { fps: 24, startFrame: 86400, marks: { in: 0, out: 119, durationFrames: 120 }, plannedTrack: { trackIndex: 2 }, plannedAudioTrack: { trackIndex: 3, needsNewTrack: false } };
+  assert.equal(P.slotReadout(tl, { track: 'audio' }).detail, '5.0s · will place on A3');
+  assert.equal(P.slotReadout(tl, { track: 'audio' }).text, 'Slot 01:00:00:00 → 01:00:04:23 · 5.0s · A3');
+  assert.equal(P.slotReadout(Object.assign({}, tl, { plannedAudioTrack: null }), { track: 'audio' }).detail, '5.0s');
+  assert.equal(P.slotReadout(tl, { track: 'video' }).detail, '5.0s · will place on V2');
+});
+
 test('metaLine: a shelf entry shows its creator where a YouTube one shows its channel', () => {
   assert.equal(P.metaLine({ creator: 'Ann', duration: 12, height: 1080, fps: 25 }), 'Ann · 0:12 · 1080p25');
   assert.equal(P.metaLine({ channel: 'Blender', creator: 'Ann', duration: 12 }), 'Blender · 0:12');

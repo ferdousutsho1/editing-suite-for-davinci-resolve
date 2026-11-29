@@ -267,10 +267,11 @@ test('linkGuess: an https media link gives a category and a title from its file 
 
 test('licenceChoices: the usual licences, the suggested one added, Other / unclear last', () => {
   const codes = L.licenceChoices('pixabay').map((c) => c.code);
-  assert.deepEqual(codes, ['pixabay', 'cc0', 'cc-by', 'cc-by-sa', 'cc-by-nc', 'tenor', 'unknown']);
+  assert.deepEqual(codes, ['pixabay', 'pexels', 'cc0', 'cc-by', 'cc-by-sa', 'cc-by-nc', 'tenor', 'unknown']);
   const withLottie = L.licenceChoices('lottie-simple').map((c) => c.code);
   assert.deepEqual(withLottie.slice(-2), ['lottie-simple', 'unknown']);
-  assert.equal(L.licenceChoices('nonsense').length, 7);
+  assert.equal(L.licenceChoices('nonsense').length, 8);
+  assert.equal(L.licenceChoices('pexels').length, 8);
   const byCode = Object.fromEntries(L.licenceChoices().map((c) => [c.code, c]));
   assert.equal(byCode.pixabay.label, 'Pixabay Content License — no credit needed');
   assert.equal(byCode['cc-by'].label, 'CC BY 4.0 — credit required');
@@ -280,4 +281,23 @@ test('licenceChoices: the usual licences, the suggested one added, Other / uncle
   // The value sent to openshelf:ingest is a code ipc.js accepts (by, cc0, pixabay...).
   assert.equal(byCode['cc-by'].value, 'by');
   assert.equal(byCode.pixabay.value, 'pixabay');
+  assert.equal(byCode.pexels.label, 'Pexels License — no credit needed');
+});
+
+test('creditItems: the credit lines the panel lists and the Credits button counts', () => {
+  assert.deepEqual(L.creditItems({ lines: [{ text: 'A', category: 'music' }, { text: '  ' }, { text: 'B', category: null }, 'C', null, { text: 5 }] }), [
+    { text: 'A', category: 'music', label: 'Music' },
+    { text: 'B', category: null, label: '' },
+    { text: 'C', category: null, label: '' },
+  ]);
+  assert.deepEqual(L.creditItems(null), []);
+  assert.deepEqual(L.creditItems({ lines: 'x' }), []);
+});
+
+test('ncWarning: the non-commercial items placed in this project, in one sentence', () => {
+  assert.equal(L.ncWarning([]), '');
+  assert.equal(L.ncWarning([{ title: 'Thumbs up reaction', source: 'GIPHY' }]),
+    '1 non-commercial item is also on the timeline (red marker): “Thumbs up reaction” from GIPHY. Swap it out before using this video commercially.');
+  assert.equal(L.ncWarning([{ title: 'A', source: 'GIPHY' }, { title: 'B', source: 'Tenor' }, { title: 'C', source: '' }]),
+    '3 non-commercial items are also on the timeline (red markers): “A” from GIPHY, “B” from Tenor, “C”. Swap them out before using this video commercially.');
 });

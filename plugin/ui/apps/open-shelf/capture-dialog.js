@@ -10,6 +10,13 @@
 //   source: {kind: 'capture', captureId, suggested: {category, title, creator, licenceCode, siteId}}
 //         | {kind: 'paste', url, guess: shelf-logic linkGuess(url)}
 //   opts: {settings, onClose()}
+//   Discard lets main delete the captured file (openshelf:discard).
+//
+// OS.captureInbox: what waits for the dialog, for the whole session. openshelf:captured
+// is heard from the moment the UI loads, so a file caught while another app is on screen
+// waits here (a toast offers to open Open Shelf). The mounted Open Shelf attach()es its
+// drain(), which opens one dialog at a time: {add(source), next(), putBack(source), attach(drain) -> detach}.
+// main's openshelf:toast messages always go through Shell.toast.
 (function () {
   var Shell = globalThis.Shell;
   var L = globalThis.OpenShelfLogic;
@@ -17,6 +24,7 @@
   var h = Shell.h;
   var FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
   var seq = 0;
+  var MAX_CREDIT_LINE = 300;
 
   function siteTitle(siteId) {
     var row = L.BROWSE_SITES.filter(function (s) { return s[0] === siteId; })[0];
@@ -62,6 +70,8 @@
       value: (paste ? guess.title : sug.title) || '' });
     var creatorIn = h('input', { id: id + '-creator', class: 'field', type: 'text', maxlength: '200', autocomplete: 'off', spellcheck: 'false',
       value: sug.creator || '' });
+    var creditIn = h('input', { id: id + '-credit', class: 'field', type: 'text', maxlength: String(MAX_CREDIT_LINE), autocomplete: 'off',
+      spellcheck: 'false', placeholder: 'Optional — made for you when the licence asks for credit' });
     var licence = h('select', { id: id + '-licence', class: 'field' });
     var suggestedCode = paste ? 'unknown' : sug.licenceCode;
     L.licenceChoices(suggestedCode).forEach(function (c) { licence.appendChild(h('option', { value: c.value, text: c.label })); });
@@ -90,6 +100,7 @@
       row(id + '-licence', 'Licence', licence, paste
         ? 'Pick the licence the site gives. A credit line is made for licences that ask for one.'
         : 'Filled in from the site. Credit line is only needed for CC BY licences.'),
+      row(id + '-credit', 'Credit line', creditIn),
       h('div', { class: 'os-save-row' }, h('span', { class: 'os-save-label', 'aria-hidden': 'true', text: 'Save to' }), seg),
       error,
       h('div', { class: 'os-cap-actions' }, discard, add));
@@ -131,6 +142,8 @@
       var req = {
         category: category, title: titleIn.value.trim(), creator: creatorIn.value.trim(), licenceCode: licence.value, location: location,
       };
+      var credit = creditIn.value.trim();
+      if (credit) req.creditLine = credit;
       var call = paste
         ? suite.shelf.pasteLink(Object.assign({ url: source.url }, req))
         : suite.shelf.ingest(Object.assign({ captureId: source.captureId }, req));
@@ -146,16 +159,23 @@
       });
     }
     add.addEventListener('click', submit);
-    discard.addEventListener('click', function () {
-      if (!paste) Shell.toast('Not added. The captured file is cleared out later.', { kind: 'info' });
+    // Discard (and Esc or the scrim, which mean the same) deletes a captured file.
+    function dismiss() {
+      if (closed) return;
+      if (!paste) {
+        suite.shelf.discard(source.captureId).then(function (r) {
+          Shell.toast(r && r.discarded ? 'Discarded — the file was deleted' : 'Discarded', { kind: 'info' });
+        }, function (err) { Shell.toast("Couldn't delete the captured file: " + Shell.errorText(err), { kind: 'error' }); });
+      }
       close();
-    });
-    layer.firstChild.addEventListener('click', close);
+    }
+    discard.addEventListener('click', dismiss);
+    layer.firstChild.addEventListener('click', dismiss);
 
     // The dialog keeps the keyboard: nothing reaches the app's shortcuts or the player.
     box.addEventListener('keydown', function (e) {
       e.stopPropagation();
-      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); dismiss(); return; }
       if (e.key === 'Tab') {
         var list = Array.prototype.filter.call(box.querySelectorAll(FOCUSABLE), function (n) { return n.offsetParent !== null || n === document.activeElement; });
         if (!list.length) return;
@@ -193,6 +213,41 @@
     titleIn.focus();
     titleIn.select();
     return close;
+  }
+
+  // ---- The inbox ------------------------------------------------------------------------
+
+  var inbox = [];
+  var drain = null;
+  OS.captureInbox = {
+    add: function (source) {
+      inbox.push(source);
+      if (drain) { drain(); return; }
+      if (source.kind !== 'capture') return;
+      var sug = source.suggested || {};
+      var from = siteTitle(sug.siteId);
+      Shell.toast('Caught ' + (sug.title ? '“' + sug.title + '”' : 'a file') + (from ? ' from ' + from : '') + ' — add it in Open Shelf', {
+        kind: 'info', timeoutMs: 15000, action: { label: 'Open Shelf', onClick: function () { Shell.activate('open-shelf'); } },
+      });
+    },
+    next: function () { return inbox.shift() || null; },
+    putBack: function (source) { inbox.unshift(source); },
+    attach: function (fn) {
+      drain = fn;
+      fn();
+      return function () { if (drain === fn) drain = null; };
+    },
+  };
+
+  var suite = globalThis.suite;
+  if (suite && suite.shelf) {
+    suite.shelf.onCaptured(function (p) {
+      if (!p || typeof p.captureId !== 'string') return;
+      OS.captureInbox.add({ kind: 'capture', captureId: p.captureId, suggested: p.suggested || {} });
+    });
+    suite.shelf.onToast(function (p) {
+      if (p && p.message) Shell.toast(String(p.message), { kind: 'info' });
+    });
   }
 
   OS.openCaptureDialog = openCaptureDialog;

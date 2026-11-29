@@ -197,6 +197,7 @@ test('getContext returns project, timeline, marks, planned track, playhead, drop
       startFrame: 107892,
       marks: { in: 100, out: 219, durationFrames: 120 },
       plannedTrack: { trackIndex: 2, needsNewTrack: false },
+      plannedAudioTrack: { trackIndex: 2, needsNewTrack: true },
       playheadFrame: 108192,
       dropFrame: true,
       width: 3840,
@@ -205,11 +206,42 @@ test('getContext returns project, timeline, marks, planned track, playhead, drop
   });
 });
 
-test('getContext: no marks means null marks and null plannedTrack', async () => {
+test('getContext: no marks means null marks and null plannedTrack / plannedAudioTrack', async () => {
   const env = makeEnv({ marks: { video: {}, audio: {} } });
   const ctx = await createBridge(async () => env.resolve).getContext();
   assert.equal(ctx.timeline.marks, null);
   assert.equal(ctx.timeline.plannedTrack, null);
+  assert.equal(ctx.timeline.plannedAudioTrack, null);
+});
+
+test('getContext: plannedAudioTrack is the lowest free audio track >= 2 for the marked range', async () => {
+  // Marks 100..219 from 86400: record 86500..86620. A2 is busy there, A3 is free.
+  const env = makeEnv({ audio: [[[86000, 90000]], [[86450, 86600]], [[90000, 91000]]] });
+  const ctx = await createBridge(async () => env.resolve).getContext();
+  assert.deepEqual(ctx.timeline.plannedAudioTrack, { trackIndex: 3, needsNewTrack: false });
+  const full = makeEnv({ audio: [[], [[86400, 87000]]] });
+  const c2 = await createBridge(async () => full.resolve).getContext();
+  assert.deepEqual(c2.timeline.plannedAudioTrack, { trackIndex: 3, needsNewTrack: true });
+  // The video plan is its own.
+  assert.deepEqual(c2.timeline.plannedTrack, { trackIndex: 2, needsNewTrack: false });
+});
+
+test('plannedAudioTrack is cached like plannedTrack and misses when the audio track count changes', async () => {
+  let t = 1000;
+  const env = makeEnv({ audio: [[], [], []] });
+  const reads = countReads(env);
+  const bridge = createBridge(async () => env.resolve, { now: () => t });
+  await bridge.getContext();
+  const audioReads = () => reads.filter((r) => r.startsWith('audio:')).length;
+  const first = audioReads();
+  assert.equal(first, 2);
+  t += 2000;
+  await bridge.getContext();
+  assert.equal(audioReads(), first, 'served from the cache');
+  await env.tl.AddTrack('audio');
+  const ctx = await bridge.getContext();
+  assert.equal(audioReads(), first + 3, 'new audio track count');
+  assert.equal(ctx.timeline.plannedAudioTrack.trackIndex, 2);
 });
 
 test('getContext: plannedTrack asks for a new track when every video track is busy', async () => {

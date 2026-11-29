@@ -6,13 +6,14 @@
 // shouldLoadMore and loadMode; a Load more button when a page brought nothing new, R11)
 // and the attribution line some sources ask for ("Powered by GIPHY").
 //
-// OS.createSearchView(suite, hooks) -> {el, focus, focusCard(resultId), setPaused(bool), dispose}
+// OS.createSearchView(suite, hooks) -> {el, focus, category(), focusCard(resultId), setPaused(bool), dispose}
 //   hooks.sources     openshelf:sources (browse-only ones are left out here)
 //   hooks.onOpen(item) a card was opened
 //   hooks.scroller()  the element that scrolls the app
 //   hooks.fieldAside  an element beside the search field (optional)
 //   hooks.footLead    an element beside the footer line (optional)
 //   hooks.beforeResults an element between the filters and the results (optional)
+//   hooks.onCategory(id) the tab changed (optional)
 (function () {
   var Shell = globalThis.Shell;
   var L = globalThis.OpenShelfLogic;
@@ -365,6 +366,7 @@
     function setCategory(id) {
       if (id === category) return;
       category = id;
+      if (hk.onCategory) hk.onCategory(id);
       choice.length = 'any';
       choice.orientation = 'any';
       renderFilters();
@@ -391,6 +393,7 @@
     return {
       el: el,
       focus: function () { input.focus(); input.select(); },
+      category: function () { return category; },
       // Back from the detail: the card that was opened, else the field.
       focusCard: function (resultId) {
         var c = cardById.get(resultId);

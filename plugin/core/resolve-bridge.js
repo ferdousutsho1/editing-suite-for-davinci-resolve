@@ -117,7 +117,8 @@ async function tryOption(warnings, warning, fn) {
  * getContext is polled by the UI every 1.5 s, so it is kept cheap: callers
  * share one in-flight read, a read that takes longer than contextTimeoutMs
  * answers with the last context (stale: true), and the planned track is
- * cached for plannedTrackTtlMs per timeline, marks and video track count.
+ * cached for plannedTrackTtlMs per timeline, marks and track count. The timeline
+ * carries the planned video track (plannedTrack) and audio track (plannedAudioTrack).
  *
  * @param {() => Promise<object|null>} getResolve
  * @param {{contextTimeoutMs?: number, plannedTrackTtlMs?: number, abandonAfterMs?: number, now?: () => number}} [options]
@@ -144,15 +145,17 @@ function createBridge(getResolve, {
     }));
   }
 
-  // plannedTrack cache: {key, at, plannedTrack}.
-  let trackCache = null;
-  async function plannedTrackFor(tl, id, startFrame, marks) {
-    const count = await tl.GetTrackCount('video');
+  // The lowest free track (>= 2) of `type` for the marked range, cached per type:
+  // {video|audio: {key, at, plannedTrack}}. Audio is Open Shelf's music and SFX.
+  const trackCache = { video: null, audio: null };
+  async function plannedTrackFor(tl, id, startFrame, marks, type = 'video') {
+    const count = await tl.GetTrackCount(type);
     const key = JSON.stringify([id, startFrame, marks.in, marks.out, count]);
-    if (trackCache && trackCache.key === key && now() - trackCache.at < plannedTrackTtlMs) return trackCache.plannedTrack;
+    const cached = trackCache[type];
+    if (cached && cached.key === key && now() - cached.at < plannedTrackTtlMs) return cached.plannedTrack;
     const recStart = startFrame + marks.in;
-    const plannedTrack = pickTrack(await readTracks(tl, 'video', count), recStart, recStart + marks.durationFrames);
-    trackCache = { key, at: now(), plannedTrack };
+    const plannedTrack = pickTrack(await readTracks(tl, type, count), recStart, recStart + marks.durationFrames);
+    trackCache[type] = { key, at: now(), plannedTrack };
     return plannedTrack;
   }
 
@@ -226,9 +229,11 @@ function createBridge(getResolve, {
           // unreadable timecode: no playhead placement
         }
         const marks = markRange(markInOut);
-        const plannedTrack = marks ? await plannedTrackFor(tl, id, startFrame, marks) : null;
+        const [plannedTrack, plannedAudioTrack] = marks
+          ? await Promise.all([plannedTrackFor(tl, id, startFrame, marks, 'video'), plannedTrackFor(tl, id, startFrame, marks, 'audio')])
+          : [null, null];
         timeline = {
-          id, name, fps, startFrame, marks, plannedTrack,
+          id, name, fps, startFrame, marks, plannedTrack, plannedAudioTrack,
           playheadFrame, dropFrame, width: intOrNull(widthSetting), height: intOrNull(heightSetting),
         };
       }

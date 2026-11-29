@@ -86,15 +86,19 @@ function setup({ items, ctx, state = {}, waveform, creditsLines = [], fakeSource
   const sent = [];
   const win = { isDestroyed: () => false, webContents: { send: (...a) => sent.push(a) } };
   const auth = { logins: 0, loggedIn: () => false, login: async () => { auth.logins += 1; }, logout: async () => {} };
-  const library = { get: (id) => (Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null) };
+  const library = {
+    get: (id) => (Object.prototype.hasOwnProperty.call(entries, id) ? entries[id] : null),
+    entries: () => JSON.parse(JSON.stringify(Object.values(entries))),
+  };
+  const revealed = [];
   registerOpenShelfIpc(ipcMain, {
     bridge, settings, library, sources, aggregator, secrets, freesoundAuth: auth, queue, placer, credits, captures,
     capturesDir: path.join(dir, 'captures'), http, openBrowse,
-    browseWindow: { createWindow: () => {} }, shell: { openExternal: async (u) => { opened.push(u); } },
+    browseWindow: { createWindow: () => {} }, shell: { openExternal: async (u) => { opened.push(u); }, showItemInFolder: (p) => { revealed.push(p); } },
     getWindow: () => win, allowedSenderUrl: UI_URL,
   });
   const call = async (ch, ...args) => handlers[ch](SENDER, ...args);
-  return { call, handlers, secrets, added, cancelled, queue, held, placed, creditsAsked, browsed, opened, sent, searches, auth, settingsState };
+  return { call, handlers, secrets, added, cancelled, queue, held, placed, creditsAsked, browsed, opened, sent, searches, auth, settingsState, dir, revealed };
 }
 
 const search = (call, extra = {}) => call('openshelf:search', { query: 'ocean', category: 'video', sourceIds: ['fake'], filters: {}, ...extra });
@@ -141,7 +145,7 @@ test('secrets:set never echoes the value, and openshelf:sources then shows hasKe
 test('every channel rejects a sender other than index.html', async () => {
   const { handlers, added, secrets } = setup();
   const channels = Object.keys(handlers);
-  assert.equal(channels.length, 18);
+  assert.equal(channels.length, 20); // + openshelf:discard, openshelf:revealCredits (T18)
   for (const ch of channels) {
     for (const event of [{ senderFrame: { url: 'https://evil.example/' } }, { senderFrame: { url: pathToFileURL('C:/other/index.html').href } }, null]) {
       await assert.rejects(async () => handlers[ch](event, { sourceId: 'fake', field: 'apiKey', value: 'v' }),
@@ -370,6 +374,35 @@ test('openshelf:ingest takes the capture once and queues it with the user\'s nam
   await assert.rejects(call('openshelf:ingest', req), { message: 'The captured file is gone. Capture it again.' });
 });
 
+test('openshelf:discard takes the capture and deletes its file only inside the captures folder', async () => {
+  const { call, held, dir } = setup();
+  const capturesDir = path.join(dir, 'captures');
+  fs.mkdirSync(capturesDir, { recursive: true });
+  const inside = path.join(capturesDir, `${CAPTURE_ID}.gif`);
+  fs.writeFileSync(inside, 'gif');
+  held.set(CAPTURE_ID, { file: inside, suggested: {} });
+  assert.deepEqual(await call('openshelf:discard', CAPTURE_ID), { discarded: true });
+  assert.equal(fs.existsSync(inside), false);
+  assert.equal(held.has(CAPTURE_ID), false);
+  // Gone already: nothing to do.
+  assert.deepEqual(await call('openshelf:discard', CAPTURE_ID), { discarded: false });
+  // A file anywhere else is let go of but never deleted.
+  const outside = path.join(dir, 'keep.gif');
+  fs.writeFileSync(outside, 'gif');
+  held.set(CAPTURE_ID, { file: outside, suggested: {} });
+  assert.deepEqual(await call('openshelf:discard', CAPTURE_ID), { discarded: false });
+  assert.equal(fs.existsSync(outside), true);
+  const nested = path.join(capturesDir, 'sub', 'x.gif');
+  fs.mkdirSync(path.dirname(nested), { recursive: true });
+  fs.writeFileSync(nested, 'gif');
+  held.set(CAPTURE_ID, { file: nested, suggested: {} });
+  assert.deepEqual(await call('openshelf:discard', CAPTURE_ID), { discarded: false });
+  assert.equal(fs.existsSync(nested), true);
+  for (const bad of ['x', 42, null, { captureId: CAPTURE_ID }]) {
+    await assert.rejects(call('openshelf:discard', bad), { message: 'Invalid capture request' });
+  }
+});
+
 test('openshelf:ingest checks every field before it takes the capture', async () => {
   const { call, held, added } = setup();
   held.set(CAPTURE_ID, { file: 'C:/tmp/c.gif', suggested: {} });
@@ -456,10 +489,46 @@ test('openshelf:place cleans the request (shelf fields included) and passes it t
 
 test('openshelf:credits reads credits.txt from the current project\'s base folder', async () => {
   const { call, creditsAsked } = setup({ creditsLines: ['"Ocean" by Ann'], state: { projectFolders: {} } });
-  assert.deepEqual(await call('openshelf:credits'), { baseDir: path.join('E:/Media', 'My Proj'), lines: ['"Ocean" by Ann'] });
+  assert.deepEqual(await call('openshelf:credits'), {
+    baseDir: path.join('E:/Media', 'My Proj'), lines: [{ text: '"Ocean" by Ann', category: null }], nonCommercial: [],
+  });
   assert.deepEqual(creditsAsked, [path.join('E:/Media', 'My Proj')]);
   const none = setup({ ctx: { connected: true, projectName: null } });
-  assert.deepEqual(await none.call('openshelf:credits'), { baseDir: null, lines: [] });
+  assert.deepEqual(await none.call('openshelf:credits'), { baseDir: null, lines: [], nonCommercial: [] });
+});
+
+test('openshelf:credits: each line\'s category from the library entry with that credit line; placed non-commercial items of this project', async () => {
+  const NC = { code: 'giphy', name: 'GIPHY (non-commercial only)', url: '', creditRequired: false, commercialOk: false, derivativesOk: false };
+  const entries = {
+    m: { id: 'm', kind: 'music', project: 'My Proj', title: 'Morning', licence: { ...LICENCE, creditLine: 'Morning by Lena' } },
+    v: { id: 'v', kind: 'video', project: 'Other', location: 'global', title: 'Ocean 1', creator: 'Ann', source: 'fake', licence: { ...LICENCE, creditLine: '' } },
+    g: { id: 'g', kind: 'gif', project: 'My Proj', title: 'Thumbs up', source: 'giphy', licence: NC, lastUsedAt: '2026-11-29T10:00:00Z' },
+    g2: { id: 'g2', kind: 'gif', project: 'My Proj', title: 'Not placed', source: 'giphy', licence: NC, lastUsedAt: null },
+    g3: { id: 'g3', kind: 'gif', project: 'Other', title: 'Elsewhere', source: 'giphy', licence: NC, lastUsedAt: '2026-11-29T10:00:00Z' },
+    b: { id: 'b', kind: 'broll', project: 'My Proj', title: 'YouTube clip', lastUsedAt: '2026-11-29T10:00:00Z' },
+  };
+  const lines = ['Morning by Lena', '"Ocean 1" by Ann (fake) \u2014 CC BY 4.0 https://creativecommons.org/licenses/by/4.0/', 'Someone else'];
+  const { call } = setup({ creditsLines: lines, entries });
+  const r = await call('openshelf:credits');
+  assert.deepEqual(r.lines, [
+    { text: 'Morning by Lena', category: 'music' },
+    { text: lines[1], category: 'video' },
+    { text: 'Someone else', category: null },
+  ]);
+  assert.deepEqual(r.nonCommercial, [{ title: 'Thumbs up', source: 'GIPHY' }]);
+});
+
+test('openshelf:revealCredits shows this project\'s credits.txt, or says there is none', async () => {
+  const s = setup({ ctx: { connected: true, projectName: 'My Proj', projectMediaLocation: null, timeline: null } });
+  const base = path.join(s.dir, 'root');
+  s.settingsState.globalRoot = base;
+  await assert.rejects(s.call('openshelf:revealCredits'), { message: "There's no credits.txt for this project yet." });
+  fs.mkdirSync(path.join(base, 'My Proj'), { recursive: true });
+  fs.writeFileSync(path.join(base, 'My Proj', 'credits.txt'), 'x\r\n');
+  await s.call('openshelf:revealCredits', 'C:/Windows/evil.txt');
+  assert.deepEqual(s.revealed, [path.join(base, 'My Proj', 'credits.txt')]);
+  const none = setup({ ctx: { connected: true, projectName: null } });
+  await assert.rejects(none.call('openshelf:revealCredits'), { message: 'Open a project in Resolve first.' });
 });
 
 test('openshelf:openLink opens a result\'s https source or creator page and a source\'s key page, by id only', async () => {

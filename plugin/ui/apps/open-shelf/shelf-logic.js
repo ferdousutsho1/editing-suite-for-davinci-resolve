@@ -331,7 +331,7 @@
     var l = Lic.named(code);
     return l.code === code ? l : Lic.fromCc(code);
   }
-  var LICENCE_VALUES = ['pixabay', 'cc0', 'by', 'by-sa', 'by-nc', 'tenor'];
+  var LICENCE_VALUES = ['pixabay', 'pexels', 'cc0', 'by', 'by-sa', 'by-nc', 'tenor'];
   var BADGE_WORDS = { free: 'no credit needed', credit: 'credit required', nc: 'non-commercial' };
 
   // The capture dialog's licence list: [{value (what openshelf:ingest takes), code, label}],
@@ -349,8 +349,36 @@
     return out;
   }
 
+  // ---- Credits ------------------------------------------------------------------------------
+
+  // openshelf:credits' lines as the panel lists them and the Credits button counts them:
+  // [{text, category, label}], blank lines left out.
+  function creditItems(reply) {
+    var lines = reply && Array.isArray(reply.lines) ? reply.lines : [];
+    var out = [];
+    lines.forEach(function (l) {
+      var o = typeof l === 'string' ? { text: l } : l;
+      if (!o || typeof o.text !== 'string' || !o.text.trim()) return;
+      var row = categoryRow(o.category);
+      out.push({ text: o.text, category: row ? row[0] : null, label: row ? row[1] : '' });
+    });
+    return out;
+  }
+
+  // The red note under the credits: the non-commercial items placed in this project.
+  function ncWarning(items) {
+    var list = Array.isArray(items) ? items.filter(function (i) { return i && i.title; }) : [];
+    if (!list.length) return '';
+    var one = list.length === 1;
+    var names = list.map(function (i) { return '“' + i.title + '”' + (i.source ? ' from ' + i.source : ''); }).join(', ');
+    return list.length + (one ? ' non-commercial item is' : ' non-commercial items are') + ' also on the timeline ('
+      + (one ? 'red marker' : 'red markers') + '): ' + names + '. Swap ' + (one ? 'it' : 'them') + ' out before using this video commercially.';
+  }
+
   var api = {
     CATEGORIES: CATEGORIES,
+    creditItems: creditItems,
+    ncWarning: ncWarning,
     BROWSE_SITES: BROWSE_SITES,
     linkGuess: linkGuess,
     licenceChoices: licenceChoices,
