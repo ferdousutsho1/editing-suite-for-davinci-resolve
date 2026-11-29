@@ -629,6 +629,16 @@ test('library:list returns media ids, never paths, and passes only valid filters
   assert.deepEqual(listCalls[2], {});
 });
 
+test('library:list passes kind and badge only when valid', async () => {
+  const { call, listCalls } = setup({ entries: [LIB_ENTRY], existing: [FILMSTRIP] });
+  await call('library:list', { kind: 'sfx', badge: 'nc' });
+  assert.deepEqual(listCalls[0], { kind: 'sfx', badge: 'nc' });
+  await call('library:list', { kind: 'bogus', badge: 'maybe' });
+  assert.deepEqual(listCalls[1], {});
+  await call('library:list', { kind: 5, badge: null });
+  assert.deepEqual(listCalls[2], {});
+});
+
 test('library:list gives a null filmstrip id until the filmstrip exists', async () => {
   const { call } = setup({ entries: [LIB_ENTRY] });
   const [e] = await call('library:list', {});

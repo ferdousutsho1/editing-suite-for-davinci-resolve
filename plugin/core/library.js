@@ -3,15 +3,51 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { CATEGORIES } = require('./categories');
 
 const MAX_TAGS = 20;
 const MAX_TAG_LENGTH = 40;
+const MAX_SUITE_TAG_HISTORY = 100;
 
 // Persisted fields of a LibraryEntry. `missing` is computed on read, never stored.
 const FIELDS = [
   'videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'frames', 'codec',
   'path', 'project', 'tags', 'addedAt', 'lastUsedAt',
+  // Added for every suite app. Clip Grabber entries carry videoId/height; Open Shelf ones
+  // carry source/sourceId/rendition. `licence` is {code, name, url, creditRequired,
+  // commercialOk, derivativesOk, creditLine} or null; `location` is 'project' or 'global'.
+  'app', 'kind', 'source', 'sourceId', 'rendition', 'sourceUrl', 'creator', 'licence',
+  'hasAlpha', 'width', 'location', 'suiteTagHistory',
 ];
+
+// An entry saved before the suite had other apps is a Clip Grabber B-roll download
+// kept next to its project. Fills what's missing (in place) and returns the entry.
+function withDefaults(e) {
+  if (!e.app) {
+    e.app = 'clip-grabber';
+    e.kind = e.kind || 'broll';
+    e.location = e.location || 'project';
+  }
+  if (e.kind === undefined) e.kind = null;
+  if (e.location === undefined) e.location = null;
+  if (!Array.isArray(e.suiteTagHistory)) e.suiteTagHistory = [];
+  return e;
+}
+
+// The key an entry goes by in Resolve (marker custom data, credits): Clip Grabber's
+// video and height, or the source, its id and the rendition for everything else.
+function entryKey(entry) {
+  if (!entry) return '';
+  if (!entry.app || entry.app === 'clip-grabber') return `${entry.videoId}-${entry.height}`;
+  return `${entry.source}-${entry.sourceId}-${entry.rendition}`;
+}
+
+// The licence badge of an entry, for the Library's badge filter: 'free' | 'credit' | 'nc'
+// | 'unknown'. Until the licence classifier exists only "no licence" is known; any other
+// entry matches no badge.
+function badgeOf(entry) {
+  return entry.licence == null ? 'unknown' : null;
+}
 
 function clone(v) {
   return JSON.parse(JSON.stringify(v));
@@ -74,7 +110,7 @@ function createLibrary(dir, {
       if (kept.length !== parsed.entries.length) {
         try { fs.copyFileSync(file, bak); } catch (_) { /* best effort */ }
       }
-      return kept;
+      return kept.map(withDefaults);
     } catch (e) {
       try { fs.copyFileSync(file, bak); } catch (_) { /* best effort */ }
       return [];
@@ -114,6 +150,7 @@ function createLibrary(dir, {
       e[k] = v === undefined ? null : v;
     }
     e.tags = Array.isArray(fields.tags) ? normalizeTags(fields.tags) : [];
+    withDefaults(e);
     e.addedAt = fields.addedAt || addedAt;
     e.lastUsedAt = fields.lastUsedAt || null;
     return e;
@@ -121,7 +158,7 @@ function createLibrary(dir, {
 
   return {
     // Filters, sorts, applies `limit`, and only then checks the disk (once per returned entry).
-    list({ query, project, height, tag, limit } = {}) {
+    list({ query, project, height, tag, kind, badge, limit } = {}) {
       const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
       const t = typeof tag === 'string' ? tag.trim().toLowerCase() : '';
       const found = entries
@@ -130,6 +167,8 @@ function createLibrary(dir, {
           if (project !== undefined && e.project !== project) return false;
           if (height !== undefined && e.height !== height) return false;
           if (t && !(e.tags || []).some((x) => x.toLowerCase() === t)) return false;
+          if (typeof kind === 'string' && kind && e.kind !== kind) return false;
+          if (typeof badge === 'string' && badge && badgeOf(e) !== badge) return false;
           return true;
         });
       const n = Number.isInteger(limit) && limit >= 0 ? limit : found.length;
@@ -218,6 +257,48 @@ function createLibrary(dir, {
       return entries.filter((e) => e.videoId === videoId && e.height === height).map(view);
     },
 
+    findBySource(source, sourceId, rendition) {
+      const r = rendition === undefined ? null : rendition;
+      return entries
+        .filter((e) => e.source === source && e.sourceId === sourceId && (e.rendition === undefined ? null : e.rendition) === r)
+        .map(view);
+    },
+
+    // Adds the B-roll tag to every B-roll entry that lacks it. The caller runs this once
+    // (guarded by the `tagsMigrated` setting). Returns how many entries changed.
+    migrateBrollTag() {
+      const tag = CATEGORIES.broll.label;
+      let changed = 0;
+      for (const e of entries) {
+        if (e.kind !== 'broll') continue;
+        const tags = e.tags || [];
+        if (tags.some((x) => x.toLowerCase() === tag.toLowerCase())) continue;
+        e.tags = [...tags, tag];
+        changed++;
+      }
+      if (changed) save();
+      return changed;
+    },
+
+    // Remembers the tags the user gave this entry from the suite's shared tag list:
+    // de-duplicated, the newest 100 kept.
+    noteSuiteTags(id, tags) {
+      const cleaned = normalizeTags(tags, MAX_SUITE_TAG_HISTORY);
+      const e = entries.find((x) => x.id === id);
+      if (!e) return null;
+      const history = Array.isArray(e.suiteTagHistory) ? e.suiteTagHistory : [];
+      const have = new Set(history.map((x) => x.toLowerCase()));
+      const next = history.slice();
+      for (const t of cleaned) {
+        if (have.has(t.toLowerCase())) continue;
+        have.add(t.toLowerCase());
+        next.push(t);
+      }
+      e.suiteTagHistory = next.slice(-MAX_SUITE_TAG_HISTORY);
+      save();
+      return view(e);
+    },
+
     // One-time import of v1 settings.history. Runs only while library.json does
     // not exist; even an empty history writes the file, so it never runs twice.
     migrateHistory(history) {
@@ -266,4 +347,4 @@ function migrateSettingsHistory(library, status, settings) {
   }
 }
 
-module.exports = { createLibrary, openLibrary, migrateSettingsHistory, normalizeTags };
+module.exports = { createLibrary, openLibrary, migrateSettingsHistory, normalizeTags, entryKey };

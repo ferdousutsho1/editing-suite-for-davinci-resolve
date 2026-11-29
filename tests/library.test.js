@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createLibrary, openLibrary, migrateSettingsHistory, normalizeTags } = require('../plugin/core/library');
+const { createLibrary, openLibrary, migrateSettingsHistory, normalizeTags, entryKey } = require('../plugin/core/library');
 
 function withDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-lib-'));
@@ -400,4 +400,88 @@ test("frames is stored, and a merge with only {path, fps, frames} keeps everythi
   assert.equal(b.project, 'P');
   assert.deepEqual(b.tags, ['keep']);
   assert.equal(make(dir).get(a.id).frames, 1438, 'persisted');
+}));
+
+// ---- suite schema (Open Shelf) ----
+
+const shelf = (i, extra) => ({
+  app: 'open-shelf', kind: 'sfx', source: 'pexels', sourceId: String(i), rendition: 'hd',
+  title: 'Shelf ' + i, path: 'D:/shelf/' + i + '.wav', licence: null, ...extra,
+});
+
+test('an old entry without app reads back as a project B-roll of Clip Grabber', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'library.json'), JSON.stringify({
+    version: 1, entries: [{ id: 'old', videoId: 'abc', height: 1080, path: 'D:/old.mp4', tags: [], addedAt: '2025-01-01T00:00:00.000Z' }],
+  }));
+  const e = make(dir).get('old');
+  assert.equal(e.app, 'clip-grabber');
+  assert.equal(e.kind, 'broll');
+  assert.equal(e.location, 'project');
+  assert.deepEqual(e.suiteTagHistory, []);
+}));
+
+test('a new entry without app is a Clip Grabber B-roll too; Open Shelf fields persist', () => withDir((dir) => {
+  const lib = make(dir);
+  assert.equal(lib.add(fields(1)).kind, 'broll');
+  const e = lib.add(shelf(9, { location: 'global', licence: { code: 'cc0' }, hasAlpha: true, width: 640, creator: 'Ann', sourceUrl: 'https://x/y' }));
+  const again = make(dir).get(e.id);
+  assert.equal(again.app, 'open-shelf');
+  assert.equal(again.location, 'global');
+  assert.deepEqual(again.licence, { code: 'cc0' });
+  assert.equal(again.hasAlpha, true);
+  assert.equal(again.width, 640);
+  assert.equal(again.creator, 'Ann');
+}));
+
+test('entryKey: videoId-height for Clip Grabber, source-sourceId-rendition otherwise', () => {
+  assert.equal(entryKey({ app: 'clip-grabber', videoId: 'abc', height: 1080 }), 'abc-1080');
+  assert.equal(entryKey({ videoId: 'abc', height: 1080 }), 'abc-1080');
+  assert.equal(entryKey({ app: 'open-shelf', source: 'pexels', sourceId: '9', rendition: 'hd' }), 'pexels-9-hd');
+});
+
+test('list filters by kind and by badge (no licence is unknown)', () => withDir((dir) => {
+  const lib = make(dir);
+  lib.add(fields(1));
+  lib.add(shelf(2, { kind: 'sfx' }));
+  lib.add(shelf(3, { kind: 'music', licence: { code: 'cc0' } }));
+  assert.deepEqual(lib.list({ kind: 'sfx' }).map((e) => e.sourceId), ['2']);
+  assert.deepEqual(lib.list({ kind: 'broll' }).map((e) => e.videoId), ['v1']);
+  assert.deepEqual(lib.list({ badge: 'unknown' }).map((e) => e.title), ['Shelf 2', 'Title 1']);
+  assert.deepEqual(lib.list({ badge: 'free' }), []);
+}));
+
+test('findBySource matches source, id and rendition', () => withDir((dir) => {
+  const lib = make(dir);
+  lib.add(shelf(9));
+  lib.add(shelf(9, { rendition: 'sd', path: 'D:/shelf/9sd.wav' }));
+  lib.add(shelf(8));
+  assert.deepEqual(lib.findBySource('pexels', '9', 'hd').map((e) => e.path), ['D:/shelf/9.wav']);
+  assert.equal(lib.findBySource('pexels', '9', 'sd').length, 1);
+  assert.deepEqual(lib.findBySource('pixabay', '9', 'hd'), []);
+}));
+
+test('migrateBrollTag adds B-roll once to B-roll entries and keeps their tags', () => withDir((dir) => {
+  const lib = make(dir);
+  const a = lib.add(fields(1, { tags: ['rain'] }));
+  const b = lib.add(fields(2, { tags: ['b-roll', 'x'] }));
+  const c = lib.add(shelf(3, { tags: ['song'] }));
+  assert.equal(lib.migrateBrollTag(), 1);
+  assert.deepEqual(lib.get(a.id).tags, ['rain', 'B-roll']);
+  assert.deepEqual(lib.get(b.id).tags, ['b-roll', 'x']);
+  assert.deepEqual(lib.get(c.id).tags, ['song']);
+  assert.equal(lib.migrateBrollTag(), 0);
+  assert.deepEqual(make(dir).get(a.id).tags, ['rain', 'B-roll']);
+}));
+
+test('noteSuiteTags de-duplicates, keeps the newest 100, and reports an unknown id', () => withDir((dir) => {
+  const lib = make(dir);
+  const e = lib.add(shelf(1));
+  lib.noteSuiteTags(e.id, ['a', 'b']);
+  assert.deepEqual(lib.noteSuiteTags(e.id, ['A', 'c']).suiteTagHistory, ['a', 'b', 'c']);
+  assert.deepEqual(make(dir).get(e.id).suiteTagHistory, ['a', 'b', 'c']);
+  const many = Array.from({ length: 100 }, (_, i) => 't' + i);
+  assert.equal(lib.noteSuiteTags(e.id, many).suiteTagHistory.length, 100);
+  assert.equal(lib.get(e.id).suiteTagHistory[99], 't99');
+  assert.equal(lib.noteSuiteTags('nope', ['a']), null);
+  assert.throws(() => lib.noteSuiteTags(e.id, 'x'), /Invalid tags/);
 }));

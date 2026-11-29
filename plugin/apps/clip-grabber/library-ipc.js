@@ -8,12 +8,14 @@
 
 const path = require('path');
 const { cacheDirFor } = require('./analysis');
+const { CATEGORY_IDS } = require('../../core/categories');
 
 const FILMSTRIP_FILE = 'filmstrip.jpg';
 const PROXY_FILE = 'proxy.mp4';
 const CACHE_ROOT = '.editingsuite-cache';
 const MAX_ID_LENGTH = 200;
 const MAX_LIST_LIMIT = 1000;
+const BADGES = ['free', 'credit', 'nc', 'unknown'];
 
 const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
 
@@ -35,6 +37,8 @@ function cleanFilters(f) {
   if (typeof f.project === 'string' || f.project === null) out.project = f.project;
   if (Number.isInteger(f.height)) out.height = f.height;
   if (typeof f.tag === 'string') out.tag = f.tag;
+  if (typeof f.kind === 'string' && CATEGORY_IDS.includes(f.kind)) out.kind = f.kind;
+  if (typeof f.badge === 'string' && BADGES.includes(f.badge)) out.badge = f.badge;
   if (typeof f.limit === 'number' && Number.isFinite(f.limit)) out.limit = Math.min(MAX_LIST_LIMIT, Math.max(0, Math.floor(f.limit)));
   return out;
 }
