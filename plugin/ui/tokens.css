@@ -151,6 +151,37 @@
   --dur-base: 180ms;
   --dur-slow: 260ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Open Shelf screens (approved 2026-11-29): licence badges, source chips,
+     waveforms, credits, category clip colours */
+  --badge-free-bg: #172219;
+  --badge-free-line: #24402c;
+  --badge-free-text: #8fdcab;
+  --badge-credit-bg: #2e2814;
+  --badge-credit-line: #4a3f1a;
+  --badge-credit-text: #f3d27a;
+  --badge-nc-bg: #3a1f1f;
+  --badge-nc-line: #5a2c2c;
+  --badge-nc-text: #f3b4ae;
+  --chip-ok: #5cc98b;               /* source chip status dot */
+  --chip-warn: #f0a24a;             /* rate limited */
+  --chip-off: #4a4d54;              /* switched off / needs a key */
+  --chip-off-line: #3a3d44;         /* dashed border when off */
+  --wave: #f0a24a;                  /* waveform bars */
+  --wave-dim: rgba(10, 11, 12, 0.6);/* outside the slot window */
+  --fade-shade: rgba(10, 11, 12, 0.7); /* fade-in/out ramps */
+  --slot-ok-bg: #172219;            /* timeline slot readout */
+  --slot-ok-line: #24402c;
+  --slot-ok-text: #bfe8cd;
+  --slot-ok-label: #8fdcab;
+  --browse-sheet: #f4f5f7;          /* browser panel page backdrop */
+  --sheet-w-wide: 600px;            /* Settings sections, credits */
+  --cat-orange: #e8833a;            /* Resolve clip colour swatches */
+  --cat-teal: #3aa6a0;
+  --cat-blue: #4a7fd6;
+  --cat-purple: #8d5bd1;
+  --cat-lime: #9bc53d;
+  --cat-pink: #d96aa7;
 }
 
 @media (prefers-reduced-motion: reduce) {
