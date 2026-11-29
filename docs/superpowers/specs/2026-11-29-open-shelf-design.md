@@ -1,6 +1,6 @@
 # Open Shelf, and the suite's shared bins and tags: design
 
-Date: 2026-11-29 · Status: draft, waiting for your approval (builder check done) · Builds on Clip Grabber v2 (`2026-11-17-clip-grabber-v2-design.md`, built and committed)
+Date: 2026-11-29 · Status: approved 2026-11-29 · Builds on Clip Grabber v2 (`2026-11-17-clip-grabber-v2-design.md`, built and committed)
 
 ## Intent
 
