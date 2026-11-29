@@ -123,4 +123,12 @@ module.exports = {
     const items = (data.results || []).map((r) => toResult(r, category)).filter(Boolean);
     return { items, hasMore: page < (num(data.page_count) || 0) };
   },
+
+  // The peaks (0..1) of one sound, for a card's `lazy` waveform: GET /v1/audio/{id}/waveform/
+  // answers {len, points}. Anonymous; cached by URL like the searches.
+  async waveform({ sourceId, http }) {
+    const data = await http.getJson(`${API}/audio/${encodeURIComponent(String(sourceId))}/waveform/`);
+    const points = data && Array.isArray(data.points) ? data.points : [];
+    return points.filter((p) => typeof p === 'number' && Number.isFinite(p));
+  },
 };

@@ -116,6 +116,7 @@ module.exports = {
   name: 'Wikimedia Commons',
   categories: ['video', 'image', 'gif', 'music', 'sfx'],
   keyFields: [],
+  requiredKeys: [],
   keyUrl: '',
   previewHosts: PREVIEW_HOSTS,
   attribution: null,

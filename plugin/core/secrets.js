@@ -10,11 +10,20 @@ function createSecrets({ safeStorage, file }) {
   const tmp = file + '.tmp';
 
   // {sourceId: {field: base64}}, with null prototypes so ids like "__proto__" are plain keys.
+  // Only a missing file or one that isn't JSON reads as empty. Any other read error (a
+  // transient EBUSY, say) is thrown: answering "empty" would let the next write drop every key.
   function read() {
     const out = Object.create(null);
+    let raw;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      if (e && e.code === 'ENOENT') return out;
+      throw e;
+    }
     let parsed;
     try {
-      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      parsed = JSON.parse(raw);
     } catch (e) {
       return out;
     }
@@ -42,18 +51,18 @@ function createSecrets({ safeStorage, file }) {
   }
 
   return {
-    // An empty value removes the field.
+    // An empty value removes the field (which needs no encryption).
     set(sourceId, field, value) {
       check(sourceId, field);
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('Encryption unavailable');
+      const removing = value == null || value === '';
+      if (!removing && typeof value !== 'string') throw new Error('Invalid value');
+      if (!removing && !safeStorage.isEncryptionAvailable()) throw new Error('Encryption unavailable');
       const data = read();
-      if (value == null || value === '') {
-        if (data[sourceId]) {
-          delete data[sourceId][field];
-          if (!Object.keys(data[sourceId]).length) delete data[sourceId];
-        }
+      if (removing) {
+        if (!data[sourceId] || !(field in data[sourceId])) return;
+        delete data[sourceId][field];
+        if (!Object.keys(data[sourceId]).length) delete data[sourceId];
       } else {
-        if (typeof value !== 'string') throw new Error('Invalid value');
         const cipher = safeStorage.encryptString(value);
         data[sourceId] = data[sourceId] || Object.create(null);
         data[sourceId][field] = Buffer.from(cipher).toString('base64');

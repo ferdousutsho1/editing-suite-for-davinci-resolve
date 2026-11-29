@@ -134,10 +134,12 @@ test('categoryColors: the 6 Open Shelf ids, each a clip colour', () => {
   bad('categoryColors', 'Teal');
 });
 
-test('sources: {id: {enabled: boolean}}', () => {
+test('sources: {id: {enabled: boolean}}, ids from the adapter registry only', () => {
   assert.deepEqual(ok({ sources: {} }), { sources: {} });
-  assert.deepEqual(ok({ sources: { freesound: { enabled: true }, 'pixabay-2': { enabled: false } } }),
-    { sources: { freesound: { enabled: true }, 'pixabay-2': { enabled: false } } });
+  assert.deepEqual(ok({ sources: { freesound: { enabled: true }, pixabay: { enabled: false }, lottiefiles: { enabled: true } } }),
+    { sources: { freesound: { enabled: true }, pixabay: { enabled: false }, lottiefiles: { enabled: true } } });
+  bad('sources', { 'pixabay-2': { enabled: false } });
+  bad('sources', { __proto__: null, constructor: { enabled: true } });
   bad('sources', { freesound: { enabled: 'yes' } });
   bad('sources', { freesound: true });
   bad('sources', { 'Bad Id': { enabled: true } });

@@ -1,6 +1,8 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, protocol } = require('electron');
+const {
+  app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, protocol, net, safeStorage, Menu,
+} = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
@@ -18,6 +20,14 @@ const { createAnalyzer } = require('./apps/clip-grabber/analysis');
 const { registerClipGrabberIpc } = require('./apps/clip-grabber/ipc');
 const { isAllowedUrl } = require('./core/ipc-guard');
 const { createKeywordSync } = require('./core/keyword-sync');
+const { createSecrets } = require('./core/secrets');
+const sources = require('./apps/open-shelf/sources');
+const { createHttp } = require('./apps/open-shelf/http');
+const { createAggregator } = require('./apps/open-shelf/aggregator');
+const { createFreesoundAuth } = require('./apps/open-shelf/freesound-auth');
+const { createCaptures, CAPTURES_DIR } = require('./apps/open-shelf/capture');
+const { createShelfService } = require('./apps/open-shelf/service');
+const { registerOpenShelfIpc, createShelfJobRunner } = require('./apps/open-shelf/ipc');
 
 const PLUGIN_ID = 'com.editingsuite.resolve';
 const CLOSE_WAIT_MS = 5000;
@@ -60,14 +70,17 @@ async function refreshTools() {
   Object.assign(tools, await locateTools({ localBinDir }));
 }
 
-let queue = null;
+let queue = null; // Clip Grabber downloads
+let shelfQueue = null; // Open Shelf downloads
+let captures = null;
 let analyzer = null;
 let closing = false;
 let guardOpen = false;
 
 function confirmClose(event) {
   if (closing) return;
-  const n = queue ? queue.activeCount() : 0;
+  const queues = [queue, shelfQueue].filter(Boolean);
+  const n = queues.reduce((sum, q) => sum + q.activeCount(), 0);
   if (n === 0) {
     app.quit();
     return;
@@ -91,8 +104,9 @@ function confirmClose(event) {
       let timer;
       try {
         disposeAnalyzer();
-        queue.cancelAll();
-        await Promise.race([queue.whenIdle(), new Promise((r) => { timer = setTimeout(r, CLOSE_WAIT_MS); })]);
+        for (const q of queues) q.cancelAll();
+        const idle = Promise.all(queues.map((q) => q.whenIdle()));
+        await Promise.race([idle, new Promise((r) => { timer = setTimeout(r, CLOSE_WAIT_MS); })]);
       } catch (err) {
         console.error('Editing Suite: cancelling downloads on close failed', err);
       } finally {
@@ -128,6 +142,44 @@ function createWindow() {
   mainWindow.loadFile(UI_FILE);
   if (process.env.EDITING_SUITE_DEV === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
+
+// ---- Open Shelf's other windows
+
+const denyAll = (sess) => {
+  sess.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
+  sess.setPermissionCheckHandler(() => false);
+};
+
+// The Freesound login: a sandboxed window with no preload, on its own in-memory session.
+// freesound-auth.js watches the URLs it visits for the authorisation code.
+function openFreesoundLogin(url) {
+  const partition = 'openshelf-freesound-login';
+  denyAll(session.fromPartition(partition));
+  const win = new BrowserWindow({
+    width: 560, height: 760, title: 'Log in to Freesound', autoHideMenuBar: true,
+    webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, spellcheck: false },
+  });
+  win.removeMenu();
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const onNavigate = [];
+  const onClosed = [];
+  // Electron passes the URL on the event (newer) and as the 2nd argument (older).
+  const report = (event, u) => {
+    const target = typeof u === 'string' ? u : (event && event.url) || '';
+    for (const cb of onNavigate) cb(target);
+  };
+  for (const name of ['will-navigate', 'will-redirect', 'did-navigate']) win.webContents.on(name, report);
+  win.on('closed', () => { for (const cb of onClosed) cb(); });
+  win.loadURL(url).catch(() => { /* the window shows its own error page */ });
+  return {
+    onNavigate: (cb) => onNavigate.push(cb),
+    onClosed: (cb) => onClosed.push(cb),
+    close: () => { if (!win.isDestroyed()) win.close(); },
+  };
+}
+
+// The Lottie renderer's hidden offscreen window (its options come from lottie-render.js).
+const createOffscreenWindow = (options) => new BrowserWindow(options);
 
 // Deny every permission (camera, notifications, ...). The one exception is
 // clipboard writes from our own page: the setup card's Copy button uses
@@ -194,6 +246,53 @@ app.whenReady().then(async () => {
 
   const keywordSync = createKeywordSync({ bridge, library, getProjectName: bridge.getProjectName });
 
+  // ---- Open Shelf
+  // Keys: encrypted with safeStorage in secrets.json, never in settings.json.
+  const secrets = createSecrets({ safeStorage, file: path.join(dataDir, 'secrets.json') });
+  // Electron's net.fetch: ccMixter answers with a ~186 KB X-JSON header that Node's fetch refuses.
+  const http = createHttp({ fetch: (url, init) => net.fetch(url, init) });
+  const aggregator = createAggregator({ sources, http, secrets, settings });
+  const freesoundAuth = createFreesoundAuth({ secrets, http, openWindow: openFreesoundLogin });
+  // One set of held captures and one folder (%TEMP%\EditingSuite\captures) for the browser
+  // panel, paste-a-link and the service, which deletes a capture's file only from there.
+  captures = createCaptures();
+  const capturesDir = CAPTURES_DIR;
+  const shelfService = createShelfService({
+    settings,
+    library,
+    analyzer,
+    aggregator,
+    freesoundAuth,
+    tools,
+    encoder: async () => detectEncoder(tools.ffmpeg),
+    createWindow: createOffscreenWindow,
+    capturesDir,
+  });
+  shelfQueue = createQueue(createShelfJobRunner({ service: shelfService, captures, capturesDir }));
+
+  registerOpenShelfIpc(ipcMain, {
+    bridge,
+    settings,
+    library,
+    sources,
+    aggregator,
+    secrets,
+    freesoundAuth,
+    queue: shelfQueue,
+    captures,
+    capturesDir,
+    http,
+    shell,
+    getWindow: () => mainWindow,
+    browseWindow: {
+      createWindow: (options) => new BrowserWindow(options),
+      getSession: (partition) => session.fromPartition(partition),
+      openExternal: (url) => { shell.openExternal(url).catch(() => {}); },
+      showContextMenu: (win, items) => Menu.buildFromTemplate(items).popup({ window: win }),
+    },
+    allowedSenderUrl: UI_URL,
+  });
+
   registerClipGrabberIpc(ipcMain, {
     bridge,
     keywordSync,
@@ -220,6 +319,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
+  if (captures) captures.close();
   disposeAnalyzer();
   cleanupResolveInterface();
 });

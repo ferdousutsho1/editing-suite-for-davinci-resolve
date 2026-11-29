@@ -308,6 +308,13 @@ test('openverse: hasMore is false on the last page', async () => {
   assert.equal(r.hasMore, false);
 });
 
+test('openverse waveform: the lazy waveform reads /audio/{id}/waveform/ and keeps only numeric points', async () => {
+  const http = fakeHttp({ len: 4, points: [0.1, 'x', 0.5, null, 1] });
+  assert.deepEqual(await openverse.waveform({ sourceId: 'a b/1', http }), [0.1, 0.5, 1]);
+  assert.equal(http.gets[0].url, 'https://api.openverse.org/v1/audio/a%20b%2F1/waveform/');
+  assert.deepEqual(await openverse.waveform({ sourceId: 'x', http: fakeHttp({}) }), []);
+});
+
 test('openverse audio: music and sfx use the audio endpoint, a lazy waveform and seconds', async () => {
   const http = fakeHttp(fixture('openverse-audio.json'));
   const sfx = await openverse.search({ query: 'rain', category: 'sfx', page: 1, filters: {}, secrets: fakeSecrets(), http });

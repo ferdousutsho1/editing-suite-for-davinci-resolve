@@ -61,4 +61,33 @@ contextBridge.exposeInMainWorld('suite', {
   clipboard: {
     read: invoke('clipboard:read'),
   },
+  // Open Shelf. Results, renditions and captures are named by the ids main hands out.
+  shelf: {
+    sources: invoke('openshelf:sources'),
+    search: invoke('openshelf:search'),
+    detail: invoke('openshelf:detail'),
+    waveform: invoke('openshelf:waveform'),
+    download: invoke('openshelf:download'),
+    cancel: invoke('openshelf:cancel'),
+    list: invoke('openshelf:list'),
+    browse: invoke('openshelf:browse'),
+    ingest: invoke('openshelf:ingest'),
+    pasteLink: invoke('openshelf:pasteLink'),
+    place: invoke('openshelf:place'),
+    credits: invoke('openshelf:credits'),
+    openLink: invoke('openshelf:openLink'),
+    onJobs: subscribe('openshelf:jobs'),
+    onCaptured: subscribe('openshelf:captured'),
+    onToast: subscribe('openshelf:toast'),
+  },
+  // API keys go in and never come back: replies say only hasKey.
+  secrets: {
+    set: invoke('secrets:set'),
+    clear: invoke('secrets:clear'),
+    test: invoke('secrets:test'),
+  },
+  freesound: {
+    login: invoke('freesound:login'),
+    logout: invoke('freesound:logout'),
+  },
 });

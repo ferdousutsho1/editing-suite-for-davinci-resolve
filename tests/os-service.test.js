@@ -349,6 +349,18 @@ test('a capture skips the download, is named by its content, and its file is not
   assert.equal(e.sourceUrl, 'https://pixabay.com/music/x/');
 });
 
+test('a capture named with a Creative Commons code keeps that licence (not unknown)', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'os-capture-'));
+  const file = path.join(tmp, 'c2.mp3');
+  fs.writeFileSync(file, 'MP3DATA-2');
+  const { run, library } = setup({ capturesDir: tmp });
+  await run({ capture: { file, suggested: { siteId: 'link' } }, category: 'music', meta: { title: 'Song', creator: 'Ann', licenceCode: 'by' } });
+  const e = library.added[0];
+  assert.equal(e.licence.code, 'cc-by');
+  assert.equal(e.licence.creditRequired, true);
+  assert.match(e.licence.creditLine, /^"Song" by Ann \(link\) — CC BY 4\.0 /);
+});
+
 test('a captured file outside the captures folder is never deleted', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'os-capture-'));
   const file = path.join(tmp, 'mine.mp3');

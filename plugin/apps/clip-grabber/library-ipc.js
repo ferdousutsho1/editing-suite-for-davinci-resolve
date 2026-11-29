@@ -3,8 +3,8 @@
 // Library, analysis and media IPC for Clip Grabber. The renderer never sees a
 // file path here: library files, filmstrips and proxies go out as es-media ids
 // (core/media-protocol.js), registered only when they are handed out. Scenes and
-// filmstrip frame counts travel over IPC, so es-media serves only the video, the
-// proxy and filmstrip.jpg.
+// filmstrip frame counts travel over IPC, so es-media serves only the media file, the
+// proxy, filmstrip.jpg and (for music and SFX) waveform.png.
 
 const path = require('path');
 const { cacheDirFor } = require('./analysis');
@@ -13,6 +13,7 @@ const { entryKey } = require('../../core/library');
 
 const FILMSTRIP_FILE = 'filmstrip.jpg';
 const PROXY_FILE = 'proxy.mp4';
+const WAVEFORM_FILE = 'waveform.png';
 const CACHE_ROOT = '.editingsuite-cache';
 const MAX_ID_LENGTH = 200;
 const MAX_LIST_LIMIT = 1000;
@@ -58,13 +59,16 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
   function mediaView(entry) {
     if (!entry) return null;
     const { path: file, ...rest } = entry;
-    const strip = path.join(cacheDirFor(entry), FILMSTRIP_FILE);
-    let hasStrip = false;
-    try { hasStrip = fs.existsSync(strip); } catch { /* treat as absent */ }
+    const dir = cacheDirFor(entry);
+    // A cache file's id, once the file exists.
+    const cached = (name) => {
+      const p = path.join(dir, name);
+      try { return fs.existsSync(p) ? mediaRegistry.register(p) : null; } catch { return null; }
+    };
     return {
       ...rest,
       mediaId: mediaRegistry.register(file),
-      cache: { filmstrip: hasStrip ? mediaRegistry.register(strip) : null },
+      cache: { filmstrip: cached(FILMSTRIP_FILE), waveform: cached(WAVEFORM_FILE) },
     };
   }
 
@@ -74,6 +78,8 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
     const out = {
       status: s.status,
       filmstripId: ready && s.filmstrip ? mediaRegistry.register(s.filmstrip) : null,
+      // Music and SFX: the waveform picture instead of a filmstrip.
+      waveformId: ready && s.waveform ? mediaRegistry.register(s.waveform) : null,
       frames: ready && Number.isFinite(s.frames) ? s.frames : null,
       scenes: ready && Array.isArray(s.scenes) ? s.scenes.slice() : null,
       // The clip's own rate and frame count (from its video stream), for the player's
@@ -148,7 +154,8 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
     library.remove(id);
     // The file is gone: its ids must not resolve again, even if a file reappears there.
     const dir = cacheDirFor(entry);
-    for (const p of [entry.path, path.join(dir, FILMSTRIP_FILE), path.join(dir, PROXY_FILE)]) mediaRegistry.unregister(p);
+    for (const name of [FILMSTRIP_FILE, PROXY_FILE, WAVEFORM_FILE]) mediaRegistry.unregister(path.join(dir, name));
+    mediaRegistry.unregister(entry.path);
     return true;
   });
 

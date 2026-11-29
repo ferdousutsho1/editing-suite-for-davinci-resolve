@@ -405,4 +405,4 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, libraryStatus: deps.libraryStatus, getWindow, fs, keywordSync });
 }
 
-module.exports = { registerClipGrabberIpc, stripInfo, CLIP_COLORS, MARKER_COLORS };
+module.exports = { registerClipGrabberIpc, stripInfo, cleanPlaceRequest, CLIP_COLORS, MARKER_COLORS };

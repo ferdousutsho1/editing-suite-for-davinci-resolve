@@ -725,7 +725,7 @@ test('analysis:get returns media ids, frames and scenes for a ready entry', asyn
     analysis: { e1: { status: 'ready', filmstrip: FILMSTRIP, frames: 20, scenes: [1.5, 4] } },
   });
   const r = await call('analysis:get', 'e1');
-  assert.deepEqual(Object.keys(r).sort(), ['filmstripId', 'frames', 'scenes', 'status', 'video']);
+  assert.deepEqual(Object.keys(r).sort(), ['filmstripId', 'frames', 'scenes', 'status', 'video', 'waveformId']);
   assert.equal(r.status, 'ready');
   assert.match(r.filmstripId, HEX32);
   assert.equal(mediaRegistry.resolve(r.filmstripId), FILMSTRIP);
@@ -736,7 +736,7 @@ test('analysis:get returns media ids, frames and scenes for a ready entry', asyn
 test('analysis:get on a never-analysed entry queues it and answers queued', async () => {
   const { call, enqueued } = setup({ entries: [LIB_ENTRY] });
   const r = await call('analysis:get', 'e1');
-  assert.deepEqual(r, { status: 'queued', filmstripId: null, frames: null, scenes: null, video: null });
+  assert.deepEqual(r, { status: 'queued', filmstripId: null, waveformId: null, frames: null, scenes: null, video: null });
   assert.equal(enqueued.length, 1);
   assert.equal(enqueued[0].id, 'e1');
   assert.equal(enqueued[0].path, LIB_FILE, 'the analyzer gets the real entry');
@@ -745,7 +745,7 @@ test('analysis:get on a never-analysed entry queues it and answers queued', asyn
 test('analysis:get passes a failure on with its error, and rejects unknown entries', async () => {
   const { call } = setup({ entries: [LIB_ENTRY], analysis: { e1: { status: 'failed', error: 'ANALYSIS_FAILED: filmstrip' } } });
   assert.deepEqual(await call('analysis:get', 'e1'),
-    { status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'ANALYSIS_FAILED: filmstrip' });
+    { status: 'failed', filmstripId: null, waveformId: null, frames: null, scenes: null, video: null, error: 'ANALYSIS_FAILED: filmstrip' });
   await assert.rejects(call('analysis:get', 'nope'), { message: 'Unknown library entry' });
 });
 
@@ -767,7 +767,7 @@ test('the analyzer ready event is forwarded as analysis:ready with media ids, un
   assert.equal(mediaRegistry.resolve(payload.filmstripId), FILMSTRIP);
   assert.equal(JSON.stringify(payload).includes('filmstrip.jpg'), false, 'no paths cross IPC');
   analyzer.emit('ready', 'e2', { status: 'failed', error: 'boom' });
-  assert.deepEqual(sent[1], ['analysis:ready', { entryId: 'e2', status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'boom' }]);
+  assert.deepEqual(sent[1], ['analysis:ready', { entryId: 'e2', status: 'failed', filmstripId: null, waveformId: null, frames: null, scenes: null, video: null, error: 'boom' }]);
   win.isDestroyed = () => true;
   analyzer.emit('ready', 'e3', { status: 'failed', error: 'x' });
   assert.equal(sent.length, 2);
@@ -823,7 +823,8 @@ test('settings:update rejects bad v2 values', async () => {
 test('every invoke channel preload.js exposes is registered, and it exposes no removed channel', () => {
   const fs = require('fs');
   const src = fs.readFileSync(path.join(__dirname, '..', 'plugin', 'preload.js'), 'utf8');
-  const invoked = [...src.matchAll(/invoke\('([^']+)'\)/g)].map((m) => m[1]);
+  // Open Shelf's channels (openshelf:, secrets:, freesound:) are checked in os-ipc.test.js.
+  const invoked = [...src.matchAll(/invoke\('([^']+)'\)/g)].map((m) => m[1]).filter((ch) => !/^(openshelf|secrets|freesound):/.test(ch));
   const { handlers } = setup();
   assert.ok(invoked.length >= 25);
   for (const ch of invoked) assert.equal(typeof handlers[ch], 'function', ch);
@@ -831,17 +832,7 @@ test('every invoke channel preload.js exposes is registered, and it exposes no r
   assert.match(src, /subscribe\('analysis:ready'\)/);
 });
 
-test('the UI pages carry exactly the v2 CSP', () => {
-  const fs = require('fs');
-  const CSP = "default-src 'self'; img-src 'self' https://*.ytimg.com https://*.ggpht.com data: es-media:; media-src es-media:; style-src 'self'; script-src 'self'";
-  // The dev preview (never loaded by main.js) also plays dev/sample.mp4 from 'self'.
-  const PREVIEW_CSP = CSP.replace('media-src es-media:', "media-src 'self' es-media:");
-  for (const [page, want] of [['index.html', CSP], ['preview.html', PREVIEW_CSP]]) {
-    const html = fs.readFileSync(path.join(__dirname, '..', 'plugin', 'ui', page), 'utf8');
-    const m = /http-equiv="Content-Security-Policy" content="([^"]*)"/.exec(html);
-    assert.equal(m && m[1], want, page);
-  }
-});
+// The UI pages' CSP (the v2 policy plus Open Shelf's preview hosts) is checked in csp.test.js.
 
 test('index.html and preview.html load the same app scripts, in the same order', () => {
   const fs = require('fs');
@@ -868,7 +859,7 @@ test('index.html and preview.html load the same app scripts, in the same order',
 test('analysis:get on an entry whose file is missing reports FILE_MISSING and queues nothing', async () => {
   const { call, enqueued } = setup({ entries: [{ ...LIB_ENTRY, missing: true }] });
   assert.deepEqual(await call('analysis:get', 'e1'),
-    { status: 'failed', filmstripId: null, frames: null, scenes: null, video: null, error: 'FILE_MISSING' });
+    { status: 'failed', filmstripId: null, waveformId: null, frames: null, scenes: null, video: null, error: 'FILE_MISSING' });
   assert.equal(enqueued.length, 0);
 });
 
@@ -881,6 +872,41 @@ test('library:delete unregisters the media ids of the file, its filmstrip and it
   assert.equal(mediaRegistry.resolve(view.mediaId), null);
   assert.equal(mediaRegistry.resolve(view.cache.filmstrip), null);
   assert.equal(mediaRegistry.resolve(proxyId), null);
+});
+
+// R18: a downloaded sound's waveform.png (its analysis) reaches the renderer as an es-media id.
+const SOUND_FILE = path.resolve('D:/proj/Open Shelf/SFX/Boom [freesound-42].mp3');
+const SOUND_ENTRY = {
+  id: 's1', app: 'open-shelf', kind: 'sfx', source: 'freesound', sourceId: '42', rendition: 'preview-hq',
+  title: 'Boom', path: SOUND_FILE, project: 'P', tags: ['SFX'], addedAt: '2026-11-01T00:00:00Z', lastUsedAt: null,
+};
+const SOUND_WAVE = path.join(require('../plugin/apps/clip-grabber/analysis').cacheDirFor(SOUND_ENTRY), 'waveform.png');
+
+test('library:list and analysis:get give an audio entry its waveform as a media id, never a path', async () => {
+  const { call, mediaRegistry, analyzer, sent } = setup({
+    entries: [SOUND_ENTRY], existing: [SOUND_WAVE],
+    analysis: { s1: { status: 'ready', filmstrip: null, waveform: SOUND_WAVE, frames: 0, scenes: [], video: null } },
+  });
+  const [e] = await call('library:list', {});
+  assert.match(e.cache.waveform, HEX32);
+  assert.equal(mediaRegistry.resolve(e.cache.waveform), SOUND_WAVE);
+  assert.equal(e.cache.filmstrip, null);
+  const r = await call('analysis:get', 's1');
+  assert.equal(r.status, 'ready');
+  assert.equal(r.filmstripId, null);
+  assert.equal(mediaRegistry.resolve(r.waveformId), SOUND_WAVE);
+  analyzer.emit('ready', 's1', { status: 'ready', filmstrip: null, waveform: SOUND_WAVE, frames: 0, scenes: [] });
+  assert.equal(mediaRegistry.resolve(sent[0][1].waveformId), SOUND_WAVE);
+  assert.equal(JSON.stringify([e, r, sent]).includes('waveform.png'), false, 'no paths cross IPC');
+});
+
+test('a video entry has no waveform id; library:delete unregisters the waveform', async () => {
+  const { call, mediaRegistry } = setup({ entries: [LIB_ENTRY, SOUND_ENTRY], existing: [SOUND_FILE, SOUND_WAVE] });
+  const views = await call('library:list', {});
+  assert.equal(views.find((v) => v.id === 'e1').cache.waveform, null);
+  const sound = views.find((v) => v.id === 's1');
+  assert.equal(await call('library:delete', 's1'), true);
+  assert.equal(mediaRegistry.resolve(sound.cache.waveform), null);
 });
 
 test('a library:delete that fails keeps the media ids', async () => {

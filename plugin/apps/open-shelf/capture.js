@@ -230,5 +230,5 @@ async function pasteLink({
 
 module.exports = {
   MEDIA_EXTS, MAX_BYTES, CAPTURES_DIR, MESSAGES,
-  createCaptures, captureFileName, mediaExt, isPrivateAddress, isPrivateHost, pasteLink,
+  createCaptures, captureFileName, mediaExt, isPrivateAddress, isPrivateHost, pasteLink, titleFromUrl,
 };

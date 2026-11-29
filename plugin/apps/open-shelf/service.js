@@ -16,7 +16,7 @@ const { copyNoOverwrite } = require('../../core/safe-copy');
 const { buildShelfFilename, ensureDir, sanitizeFilename } = require('../../core/paths');
 const { OPEN_SHELF_IDS } = require('../../core/categories');
 const { videoInfo, parseProbeDuration } = require('../clip-grabber/analysis');
-const { named, creditLine } = require('./licence');
+const { named, fromCc, creditLine } = require('./licence');
 const { planConversion, buildConvertArgs, detectAlpha, parseDimensions } = require('./convert');
 const lottieRender = require('./lottie-render');
 
@@ -81,6 +81,12 @@ function assertDirectlyIn(file, dir) {
 }
 const httpsOrNull = (url) => (typeof url === 'string' && url.startsWith('https://') ? url : null);
 const text = (v) => (typeof v === 'string' ? v.trim().slice(0, 200) : '');
+// A capture's licence code: one of licence.js's named licences (pexels, tenor, unknown...)
+// or a Creative Commons code (cc0, pdm, by, by-sa, by-nc...). Anything else is unknown.
+function licenceFor(code) {
+  const l = named(code);
+  return l.code === code ? l : fromCc(code);
+}
 
 // Fields an entry copied from another folder takes from the original.
 const COPY_FIELDS = [
@@ -144,7 +150,7 @@ function createShelfService({
     const site = /^[a-z0-9-]{1,40}$/.test(suggested.siteId || '') ? suggested.siteId : 'link';
     const title = text(meta.title) || text(suggested.title) || 'Untitled';
     const creator = text(meta.creator) || text(suggested.creator);
-    const licence = named(meta.licenceCode || suggested.licenceCode || 'unknown');
+    const licence = licenceFor(meta.licenceCode || suggested.licenceCode || 'unknown');
     const line = text(meta.creditLine) || creditLine({ title, creator, sourceName: site, licence });
     return {
       category: job.category || suggested.category,
@@ -367,4 +373,4 @@ function createShelfService({
   return { runJob };
 }
 
-module.exports = { createShelfService, MAX_BYTES };
+module.exports = { createShelfService, licenceFor, MAX_BYTES };

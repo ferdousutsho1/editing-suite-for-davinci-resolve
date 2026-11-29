@@ -111,3 +111,39 @@ test('ids such as __proto__ are plain keys and do not pollute anything', () => {
   assert.equal({}.polluted, undefined);
   assert.equal(secrets.get('__proto__', 'polluted'), 'x');
 });
+
+// R11b: only a missing file or one that isn't JSON counts as empty. Any other read error
+// (a transient EBUSY from a virus scanner, say) must not lead to a write that drops keys.
+test('a read error other than a missing file is thrown, and nothing is written', (t) => {
+  const { secrets, file } = fixture();
+  secrets.set('pexels', 'apiKey', 'k1');
+  secrets.set('giphy', 'apiKey', 'k2');
+  const before = fs.readFileSync(file, 'utf8');
+  const realRead = fs.readFileSync;
+  t.after(() => { fs.readFileSync = realRead; });
+  fs.readFileSync = (p, ...rest) => {
+    if (path.resolve(String(p)) === path.resolve(file)) throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    return realRead(p, ...rest);
+  };
+  assert.throws(() => secrets.set('pixabay', 'apiKey', 'k3'), { code: 'EBUSY' });
+  assert.throws(() => secrets.set('pexels', 'apiKey', ''), { code: 'EBUSY' });
+  assert.throws(() => secrets.clear('giphy'), { code: 'EBUSY' });
+  fs.readFileSync = realRead;
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.equal(secrets.get('pexels', 'apiKey'), 'k1');
+  assert.equal(secrets.get('giphy', 'apiKey'), 'k2');
+});
+
+test('clearing works without encryption: an empty value and clear()', () => {
+  const { file, secrets } = fixture();
+  secrets.set('pexels', 'apiKey', 'k1');
+  secrets.set('freesound', 'clientId', 'id');
+  secrets.set('giphy', 'apiKey', 'k2');
+  const locked = createSecrets({ safeStorage: fakeSafeStorage(false), file });
+  locked.set('pexels', 'apiKey', '');
+  locked.clear('freesound');
+  assert.equal(locked.has('pexels', 'apiKey'), false);
+  assert.equal(locked.has('freesound', 'clientId'), false);
+  assert.equal(secrets.get('giphy', 'apiKey'), 'k2');
+  assert.throws(() => locked.set('pexels', 'apiKey', 'new'), /^Error: Encryption unavailable$/);
+});
