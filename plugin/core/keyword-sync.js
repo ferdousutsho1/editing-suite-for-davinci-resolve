@@ -22,7 +22,7 @@ function createKeywordSync({ bridge, library, getProjectName }) {
   async function syncClip(item, entry) {
     const owned = [...(entry.suiteTagHistory || []), ...(entry.tags || [])];
     const ok = await bridge.syncKeywords(item, { add: entry.tags || [], owned });
-    library.noteSuiteTags(entry.id, entry.tags || []);
+    if (ok === true) library.noteSuiteTags(entry.id, entry.tags || []); // only keywords Resolve took count as written
     return ok === true;
   }
 

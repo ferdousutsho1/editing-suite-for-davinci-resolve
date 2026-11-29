@@ -343,6 +343,30 @@ test('Keywords that could not be written are a warning, in the timeline and the 
   }
 });
 
+test('a rejected Keywords write is not recorded as written (no noteSuiteTags)', async () => {
+  const { placer, calls } = setup({ keywordsResult: false });
+  await placer.place(req());
+  assert.equal(calls.syncKeywords.length, 1);
+  assert.deepEqual(calls.noteSuiteTags, []);
+});
+
+test('the copy of another project clip keeps its licence: the comment and the marker note still end with it', async () => {
+  const cc = {
+    code: 'youtube-cc-by', name: 'Creative Commons Attribution (YouTube)', creditRequired: true, commercialOk: true, derivativesOk: true,
+  };
+  const other = { ...ENTRY, id: 'e9', path: OTHER_FILE, project: 'Old Proj', location: 'project', licence: cc, suiteTagHistory: ['old'] };
+  const { placer, calls } = setup({ entries: [other], existing: [OTHER_FILE] });
+  const r = await placer.place(req({ entryId: 'e9' }));
+  assert.equal(r.copied, true);
+  const added = calls.add[0];
+  assert.deepEqual(added.licence, cc);
+  assert.deepEqual(added.suiteTagHistory, ['old']);
+  assert.equal(calls.importFile[0][0], COPY);
+  assert.equal(calls.importFile[0][1].comment, 'https://youtu.be/abc\nCreative Commons Attribution (YouTube)');
+  const note = calls.placeRange[0][2].marker.note;
+  assert.equal(note.split('\n').pop(), 'Creative Commons Attribution (YouTube)');
+});
+
 test('a global clip is used in place: never copied, imported from the shared folder', async () => {
   const shared = path.join('D:', 'shared', 'Clip Grabber', 'Clip [abc] 1080p.mp4');
   const entry = { ...ENTRY, id: 'g1', path: shared, project: 'Old Proj', location: 'global' };

@@ -16,7 +16,7 @@ const MARKS_WARNING = 'Could not set the In/Out marks';
 const AUDIO_WARNING = 'Could not place the audio';
 const KEYWORDS_WARNING = 'Could not write the Keywords';
 // Copied onto the entry made for a copy in another project's folder.
-const COPY_FIELDS = ['videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'frames', 'codec', 'tags'];
+const COPY_FIELDS = ['videoId', 'url', 'title', 'channel', 'thumbnail', 'duration', 'height', 'fps', 'frames', 'codec', 'tags', 'licence', 'suiteTagHistory'];
 
 // The licence name, '' for an entry made before licences were recorded (no line is written then).
 const licenceName = (entry) => (entry.licence && entry.licence.name) || '';
@@ -195,7 +195,7 @@ function createPlacer({ bridge, library, settings, fs, destinationFor, getContex
     const tags = entry.tags || [];
     try {
       const ok = await bridge.syncKeywords(item, { add: tags, owned: [...(entry.suiteTagHistory || []), ...tags] });
-      library.noteSuiteTags(entry.id, tags);
+      if (ok === true) library.noteSuiteTags(entry.id, tags); // only keywords Resolve took count as written
       return ok === true;
     } catch (err) {
       console.error('Editing Suite: writing the Keywords after the import failed', err);

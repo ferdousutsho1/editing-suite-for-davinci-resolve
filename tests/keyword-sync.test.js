@@ -55,8 +55,9 @@ test('one clip failing does not stop the rest, and only written clips count', as
 });
 
 test('a clip whose Keywords could not be written is not counted', async () => {
-  const { sync } = setup({ clips: [{ item: 'i-a', filePath: A.path }], syncImpl: () => false });
+  const { sync, calls } = setup({ clips: [{ item: 'i-a', filePath: A.path }], syncImpl: () => false });
   assert.deepEqual(await sync.syncOpenProject(), { updated: 0 });
+  assert.deepEqual(calls.note, [], 'tags Resolve rejected are not recorded as written');
 });
 
 test('no open project: nothing is read or written', async () => {
