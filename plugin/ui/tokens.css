@@ -182,6 +182,16 @@
   --cat-purple: #8d5bd1;
   --cat-lime: #9bc53d;
   --cat-pink: #d96aa7;
+  --cat-apricot: #f0a46a;           /* the other Resolve clip colours (Settings swatches) */
+  --cat-yellow: #e2c53b;
+  --cat-olive: #8a8f3a;
+  --cat-green: #4fa35a;
+  --cat-navy: #34508f;
+  --cat-violet: #b06fd6;
+  --cat-tan: #c49a6c;
+  --cat-beige: #d8c7a3;
+  --cat-brown: #8b5a3c;
+  --cat-chocolate: #6b4430;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -506,3 +506,148 @@ test('hasLibraryFilters counts the duration filter, and libraryFilters leaves it
   assert.equal(F.hasLibraryFilters({ duration: '' }), false);
   assert.deepEqual(F.libraryFilters({ duration: 'long' }), {});
 });
+
+// ---- Task 19: Library types and licences, suite settings, the old bin
+
+const S = require('../plugin/ui/settings/settings-logic');
+const LB = require('../plugin/ui/apps/clip-grabber/legacy-bin');
+
+test('LIBRARY_TYPES: the 7 categories in the Global Constraints order, B-roll for Clip Grabber', () => {
+  const { CATEGORY_IDS } = require('../plugin/core/categories');
+  assert.deepEqual(F.LIBRARY_TYPES.map((t) => t[0]), CATEGORY_IDS.slice());
+  assert.deepEqual(F.LIBRARY_TYPES, [
+    ['broll', 'B-roll'], ['music', 'Music'], ['sfx', 'SFX'], ['video', 'Videos'], ['image', 'Images'], ['gif', 'GIFs'], ['sticker', 'Stickers'],
+  ]);
+});
+
+test('LIBRARY_LICENCES: the badges library:list filters on, unknown shown as Unknown', () => {
+  assert.deepEqual(F.LIBRARY_LICENCES, [['free', 'No credit needed'], ['credit', 'Credit required'], ['nc', 'Non-commercial'], ['unknown', 'Unknown']]);
+});
+
+test('libraryFilters passes the Type and Licence filters as kind and badge, known values only', () => {
+  assert.deepEqual(F.libraryFilters({ type: 'music', licence: 'credit' }), { kind: 'music', badge: 'credit' });
+  assert.deepEqual(F.libraryFilters({ type: 'unknown' }), {});
+  assert.deepEqual(F.libraryFilters({ type: 'podcast', licence: 'cheap' }), {});
+  assert.deepEqual(F.libraryFilters({ licence: 'unknown' }), { badge: 'unknown' });
+  assert.equal(F.hasLibraryFilters({ type: 'gif' }), true);
+  assert.equal(F.hasLibraryFilters({ licence: 'nc' }), true);
+});
+
+test('libraryBadge: an entry without a licence is unknown, others follow licence.js classify', () => {
+  assert.deepEqual(F.libraryBadge({ licence: null }), { badge: 'unknown', short: 'Unknown', label: 'Licence unknown' });
+  assert.deepEqual(F.libraryBadge({}), { badge: 'unknown', short: 'Unknown', label: 'Licence unknown' });
+  const by = { code: 'cc-by', name: 'CC BY 4.0', creditRequired: true, commercialOk: true, derivativesOk: true };
+  assert.deepEqual(F.libraryBadge({ licence: by }), { badge: 'credit', short: 'Credit', label: 'Credit required' });
+  const cc0 = { code: 'cc0', name: 'CC0', creditRequired: false, commercialOk: true, derivativesOk: true };
+  assert.deepEqual(F.libraryBadge({ licence: cc0 }), { badge: 'free', short: 'No credit', label: 'No credit needed' });
+  assert.equal(F.libraryBadge({ licence: { code: 'unknown' } }).badge, 'nc', 'a recorded unclear licence is non-commercial');
+});
+
+test('libraryTypeLabel: the Type filter label of an entry kind', () => {
+  assert.equal(F.libraryTypeLabel('broll'), 'B-roll');
+  assert.equal(F.libraryTypeLabel('sticker'), 'Stickers');
+  assert.equal(F.libraryTypeLabel(null), 'B-roll', 'entries from before the suite are Clip Grabber B-roll');
+  assert.equal(F.libraryTypeLabel('nope'), '');
+});
+
+test('settings CATEGORIES: the per-category rows, Clip Grabber named as in bins and folders', () => {
+  assert.deepEqual(S.CATEGORIES, [
+    ['broll', 'Clip Grabber'], ['music', 'Music'], ['sfx', 'SFX'], ['video', 'Videos'], ['image', 'Images'], ['gif', 'GIFs'], ['sticker', 'Stickers'],
+  ]);
+});
+
+const SRC = (o) => Object.assign({ id: 'x', name: 'X', categories: ['image'], keyFields: [], hasKey: {}, enabled: true, keyUrl: null, browseOnly: false }, o);
+
+test('sourceGroups: keyed rows, no-key rows and browse-only names, registry order kept', () => {
+  const list = [
+    SRC({ id: 'pexels', name: 'Pexels', keyFields: ['apiKey'] }),
+    SRC({ id: 'wikimedia', name: 'Wikimedia Commons' }),
+    SRC({ id: 'lottiefiles', name: 'LottieFiles', browseOnly: true }),
+    SRC({ id: 'giphy', name: 'GIPHY', keyFields: ['apiKey'] }),
+    null,
+  ];
+  const g = S.sourceGroups(list);
+  assert.deepEqual(g.keyed.map((s) => s.id), ['pexels', 'giphy']);
+  assert.deepEqual(g.open.map((s) => s.id), ['wikimedia']);
+  assert.deepEqual(g.browseOnly.map((s) => s.id), ['lottiefiles']);
+  assert.deepEqual(S.sourceGroups(null), { keyed: [], open: [], browseOnly: [] });
+});
+
+test('keyStatus: saved, missing, optional and tested keys', () => {
+  const pexels = SRC({ id: 'pexels', keyFields: ['apiKey'], requiredKeys: ['apiKey'] });
+  assert.deepEqual(S.keyStatus(Object.assign({}, pexels, { hasKey: { apiKey: true } })), { text: 'Key saved', tone: 'ok' });
+  assert.deepEqual(S.keyStatus(Object.assign({}, pexels, { hasKey: { apiKey: false } })), { text: 'Add a key', tone: 'warn' });
+  const fs = SRC({ id: 'freesound', keyFields: ['clientId', 'clientSecret'], requiredKeys: ['clientSecret'] });
+  assert.equal(S.keyStatus(Object.assign({}, fs, { hasKey: { clientId: false, clientSecret: true } })).text, 'Key saved');
+  const ov = SRC({ id: 'openverse', keyFields: ['clientId', 'clientSecret'], requiredKeys: [] });
+  assert.deepEqual(S.keyStatus(Object.assign({}, ov, { hasKey: {} })), { text: 'Works without a key', tone: 'ok' });
+  assert.deepEqual(S.keyStatus(Object.assign({}, ov, { hasKey: { clientId: true, clientSecret: true } })), { text: 'Key saved', tone: 'ok' });
+  // Without requiredKeys every key field counts.
+  assert.equal(S.keyStatus(SRC({ keyFields: ['a', 'b'], hasKey: { a: true } })).text, 'Add a key');
+  assert.deepEqual(S.keyStatus(pexels, { ok: true, message: 'Works.' }), { text: 'Key works', tone: 'ok' });
+  assert.deepEqual(S.keyStatus(pexels, { ok: false, message: 'That key was refused' }), { text: 'That key was refused', tone: 'bad' });
+  assert.deepEqual(S.keyStatus(SRC({})), { text: 'No key needed', tone: 'ok' });
+});
+
+test('keyFieldLabel and keyPlaceholder: never the key, only whether one is saved', () => {
+  assert.equal(S.keyFieldLabel('apiKey'), 'API key');
+  assert.equal(S.keyFieldLabel('clientId'), 'Client id');
+  assert.equal(S.keyFieldLabel('clientSecret'), 'Client secret');
+  assert.equal(S.keyFieldLabel('token'), 'token');
+  const ov = SRC({ id: 'openverse', keyFields: ['clientId'], requiredKeys: [] });
+  assert.equal(S.keyPlaceholder(ov, 'clientId'), 'Client id (optional — raises the rate limit)');
+  assert.equal(S.keyPlaceholder(SRC({ keyFields: ['apiKey'], hasKey: { apiKey: true } }), 'apiKey'), '•••••••• (saved — type to replace)');
+  assert.equal(S.keyPlaceholder(SRC({ keyFields: ['apiKey'], hasKey: { apiKey: false } }), 'apiKey'), 'API key');
+  assert.equal(S.keyPlaceholder(SRC({ keyFields: ['clientId', 'clientSecret'], hasKey: { clientSecret: true } }), 'clientSecret'),
+    'Client secret: •••••••• (saved — type to replace)');
+});
+
+test('categoryText: a source\'s categories as the tabs name them', () => {
+  assert.equal(S.categoryText(['video', 'image']), 'Videos · Images');
+  assert.equal(S.categoryText(['sfx', 'music', 'nope']), 'SFX · Music');
+  assert.equal(S.categoryText(null), '');
+});
+
+test('parseSeconds: a number of seconds within the bounds, or null', () => {
+  assert.equal(S.parseSeconds('5', 0.1, 3600), 5);
+  assert.equal(S.parseSeconds(' 2.5 ', 0, 30), 2.5);
+  assert.equal(S.parseSeconds('2,5', 0, 30), 2.5);
+  assert.equal(S.parseSeconds('0', 0.1, 3600), null);
+  assert.equal(S.parseSeconds('31', 0, 30), null);
+  assert.equal(S.parseSeconds('', 0, 30), null);
+  assert.equal(S.parseSeconds('abc', 0, 30), null);
+  assert.equal(S.parseSeconds('1e2', 0, 3600), null, 'plain decimals only');
+});
+
+test('sharedTagsProblem: the shared tag list rules (40 characters, 200 tags)', () => {
+  assert.equal(S.sharedTagsProblem(['ok']), null);
+  assert.equal(S.sharedTagsProblem(['x'.repeat(41)]), 'Keep each tag to 40 characters or fewer.');
+  assert.equal(S.sharedTagsProblem(Array.from({ length: 201 }, (_, i) => 't' + i)), 'Up to 200 tags.');
+});
+
+test('withCategory: one category changed in the categoryTags / categoryColors object, the rest kept', () => {
+  const tags = { broll: ['B-roll'], music: ['BGM'] };
+  assert.deepEqual(S.withCategory(tags, 'music', ['BGM', 'Chill']), { broll: ['B-roll'], music: ['BGM', 'Chill'] });
+  assert.deepEqual(tags.music, ['BGM'], 'the input is not changed');
+  assert.deepEqual(S.withCategory(null, 'gif', 'Pink'), { gif: 'Pink' });
+});
+
+test('legacyPrompt: only when the old bin exists, has clips and this project was not asked', () => {
+  assert.equal(LB.legacyPrompt(null), null);
+  assert.equal(LB.legacyPrompt({ name: 'YouTube B-Roll', exists: false, clipCount: 3, asked: false }), null);
+  assert.equal(LB.legacyPrompt({ name: 'YouTube B-Roll', exists: true, clipCount: 0, asked: false }), null);
+  assert.equal(LB.legacyPrompt({ name: 'YouTube B-Roll', exists: true, clipCount: 3, asked: true }), null);
+  assert.deepEqual(LB.legacyPrompt({ name: 'YouTube B-Roll', exists: true, clipCount: 7, asked: false }), {
+    name: 'YouTube B-Roll', count: 7,
+    message: 'Move the 7 clips in “YouTube B-Roll” into Editing Suite › Clip Grabber?',
+  });
+  assert.equal(LB.legacyPrompt({ name: 'Old', exists: true, clipCount: 1, asked: false }).message,
+    'Move the 1 clip in “Old” into Editing Suite › Clip Grabber?');
+  assert.equal(LB.legacyPrompt({ exists: true, clipCount: 2, asked: false }).name, 'YouTube B-Roll');
+});
+
+test('legacyMoved: the toast after a move, from what Resolve moved', () => {
+  assert.equal(LB.legacyMoved(7), 'Moved 7 clips into Editing Suite › Clip Grabber.');
+  assert.equal(LB.legacyMoved(1), 'Moved 1 clip into Editing Suite › Clip Grabber.');
+  assert.equal(LB.legacyMoved(0), 'Nothing to move: the bin is already empty.');
+});

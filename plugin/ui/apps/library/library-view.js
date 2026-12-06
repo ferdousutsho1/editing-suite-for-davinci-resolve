@@ -1,10 +1,12 @@
 'use strict';
 
-// Library: the second rail app. Every B-roll clip from every project, with a
-// toolbar (search, project, quality, length, tag), a grid of cards and a detail drawer
+// Library: a rail app. Everything the suite saved (Clip Grabber's B-roll and Open
+// Shelf's media) from every project, with a toolbar (search, project, type, licence,
+// quality, length, tag), a grid of cards with a licence badge each, and a detail drawer
 // (library-drawer.js). A card click opens the drawer; double-click (or "Open in
-// player") switches to Clip Grabber and opens the clip there. The ⋯ menu offers
-// Edit tags, Reveal file, Download again (missing files) and Delete.
+// player") switches to the app that saved it (Clip Grabber or Open Shelf) and opens it
+// in that app's player. The ⋯ menu offers Edit tags, Reveal file, Download again
+// (missing Clip Grabber files) and Delete.
 // After a delete, a tag change or a finished download it emits Shell's
 // 'library:changed' (Clip Grabber's Recent listens) and reloads on it.
 (function () {
@@ -17,9 +19,13 @@
   var SEARCH_DEBOUNCE_MS = 200;
   var CLICK_HOLD_MS = 700;
 
+  var KIND_ICONS = { music: 'wave', sfx: 'wave', image: 'image', gif: 'image', sticker: 'image' };
+  var isShelf = function (e) { return !!e && e.app === 'open-shelf'; };
+  LIB.isShelf = isShelf;
+
   function thumbEl(entry, cls) {
-    var t = h('div', { class: cls, 'aria-hidden': 'true' }, h('span', { class: 'thumb-icon' }, Shell.icon('film', 22, 1.5)));
-    // Main hands out YouTube thumbnails only; the CSP allows only those hosts.
+    var t = h('div', { class: cls, 'aria-hidden': 'true' }, h('span', { class: 'thumb-icon' }, Shell.icon(KIND_ICONS[entry.kind] || 'film', 22, 1.5)));
+    // Main hands out https thumbnails of the hosts the CSP allows (YouTube, Open Shelf's previews).
     if (entry.thumbnail && /^https:\/\//.test(entry.thumbnail)) {
       var img = h('img', { alt: '', referrerpolicy: 'no-referrer', draggable: 'false', loading: 'lazy' });
       img.addEventListener('error', function () { img.remove(); });
@@ -55,11 +61,18 @@
     var selProject = sel('lib-project', 'Project');
     var selHeight = sel('lib-height', 'Quality');
     var selTag = sel('lib-tag', 'Tag');
+    // Type (the suite's categories) and Licence (the badges): fixed options.
+    var selType = sel('lib-type', 'Type');
+    selType.appendChild(h('option', { value: '', text: 'All types' }));
+    F.LIBRARY_TYPES.forEach(function (t) { selType.appendChild(h('option', { value: t[0], text: t[1] })); });
+    var selLicence = sel('lib-licence', 'Licence');
+    selLicence.appendChild(h('option', { value: '', text: 'Any licence' }));
+    F.LIBRARY_LICENCES.forEach(function (l) { selLicence.appendChild(h('option', { value: l[0], text: l[1] })); });
     // Fixed options (the same buckets as Search); filtered here, not by library:list.
     var selDuration = sel('lib-duration', 'Length');
     F.LENGTHS.forEach(function (l) { selDuration.appendChild(h('option', { value: l[0] === 'any' ? '' : l[0], text: l[1] })); });
     var toolbar = h('div', { class: 'lib-toolbar' }, searchBox,
-      h('div', { class: 'lib-filters' }, selProject, selHeight, selDuration, selTag));
+      h('div', { class: 'lib-filters' }, selProject, selType, selLicence, selHeight, selDuration, selTag));
 
     var grid = h('div', { class: 'lib-grid', role: 'list', 'aria-label': 'Clips' });
     var empty = h('div', { class: 'lib-empty', hidden: true });
@@ -71,6 +84,7 @@
       downloadAgain: downloadAgain,
       remove: remove,
       saveTags: saveTags,
+      openLicence: openLicence,
       onClose: function () { selectedId = null; syncSelection(); focusCard(focusId); },
     };
     var drawer = LIB.createDrawer(actions);
@@ -79,7 +93,8 @@
     root.appendChild(wrap);
 
     function values() {
-      return { query: search.value, project: selProject.value, height: selHeight.value, tag: selTag.value, duration: selDuration.value };
+      return { query: search.value, project: selProject.value, type: selType.value, licence: selLicence.value,
+        height: selHeight.value, tag: selTag.value, duration: selDuration.value };
     }
 
     // ---- Data -------------------------------------------------------------
@@ -140,7 +155,7 @@
       empty.hidden = true;
       Shell.clear(empty);
       if (!all.length) {
-        showMessage('No clips yet — download something in Clip Grabber', false);
+        showMessage('Nothing here yet — download something in Clip Grabber or Open Shelf', false);
       } else if (!shown.length) {
         var clearBtn = h('button', { class: 'link-btn', type: 'button', text: 'Clear filters' });
         clearBtn.addEventListener('click', clearFilters);
@@ -176,20 +191,25 @@
     function card(e) {
       var title = e.title || 'Untitled video';
       var thumb = thumbEl(e, 'lib-thumb' + (e.missing ? ' is-missing' : ''));
-      if (e.height) thumb.appendChild(h('span', { class: 'lib-q', text: e.height + 'p' }));
+      if (e.height && !isShelf(e)) thumb.appendChild(h('span', { class: 'lib-q', text: e.height + 'p' }));
       if (e.missing) thumb.appendChild(h('span', { class: 'lib-missing', text: 'Missing' }));
       var meta = F.libraryMeta(e);
       var tags = (e.tags || []).join(' · ');
+      var who = e.channel || e.creator || '';
+      var badge = F.libraryBadge(e);
+      var type = F.libraryTypeLabel(e.kind);
       var mainBtn = h('button', {
         class: 'lib-card-main', type: 'button', tabindex: e.id === focusId ? '0' : '-1',
         title: title + '\nClick for details · double-click to open in the player',
-        'aria-label': title + ', ' + [e.channel, meta, e.height ? e.height + 'p' : null, e.missing ? 'file missing' : null,
-          tags ? 'tags ' + tags : null].filter(Boolean).join(', '),
+        'aria-label': title + ', ' + [type, who, meta, e.height && !isShelf(e) ? e.height + 'p' : null, badge.label,
+          e.missing ? 'file missing' : null, tags ? 'tags ' + tags : null].filter(Boolean).join(', '),
       },
       thumb,
       h('span', { class: 'lib-card-title', text: title }),
-      e.channel ? h('span', { class: 'lib-card-channel', text: e.channel }) : null,
-      h('span', { class: 'lib-card-meta', text: meta }),
+      who ? h('span', { class: 'lib-card-channel', text: who }) : null,
+      h('span', { class: 'lib-card-row' },
+        h('span', { class: 'lib-card-meta', text: [type, meta].filter(Boolean).join(' · ') }),
+        h('span', { class: 'os-badge os-badge--' + badge.badge, title: badge.label, 'aria-hidden': 'true', text: badge.short })),
       tags ? h('span', { class: 'lib-card-tags', text: tags }) : null);
       mainBtn.addEventListener('click', function () { focusId = e.id; select(e); });
       mainBtn.addEventListener('dblclick', function () { openInPlayer(e); });
@@ -255,7 +275,7 @@
       var items = [
         ['Edit tags', function () { focusId = entry.id; select(entry, { focusTags: true }); }],
         ['Open in player', function () { openInPlayer(entry); }],
-        entry.missing ? ['Download again', function () { downloadAgain(entry); }] : null,
+        entry.missing && !isShelf(entry) ? ['Download again', function () { downloadAgain(entry); }] : null,
         ['Reveal file', function () { reveal(entry); }],
         ['Delete…', function () { remove(entry); }, 'lib-menu-danger'],
       ].filter(Boolean);
@@ -302,8 +322,21 @@
         Shell.toast('“' + (entry.title || 'That clip') + '” is being deleted.', { kind: 'info', timeoutMs: 3000 });
         return;
       }
+      // Open Shelf's items open in its player (OpenShelf.openPlayer waits for its mount).
+      if (isShelf(entry)) {
+        Shell.activate('open-shelf');
+        if (globalThis.OpenShelf && globalThis.OpenShelf.openPlayer) globalThis.OpenShelf.openPlayer(entry.id);
+        return;
+      }
       Shell.activate('clip-grabber');
       if (CG.openPlayer) CG.openPlayer(entry.id);
+    }
+
+    // The licence page of an entry, by its id (main resolves the https URL).
+    function openLicence(entry) {
+      suite.shelf.openLink({ link: 'licence', entryId: entry.id }).catch(function (err) {
+        Shell.toast("Couldn't open the licence: " + Shell.errorText(err), { kind: 'error' });
+      });
     }
 
     function reveal(entry) {
@@ -376,6 +409,8 @@
       selHeight.value = '';
       selTag.value = '';
       selDuration.value = '';
+      selType.value = '';
+      selLicence.value = '';
       refreshShown();
       search.focus();
     }
@@ -390,7 +425,7 @@
       if (ev.key === 'Escape' && search.value) { ev.preventDefault(); search.value = ''; refreshShown(); }
     });
     disposers.push(function () { clearTimeout(debounce); });
-    [selProject, selHeight, selDuration, selTag].forEach(function (s) { s.addEventListener('change', refreshShown); });
+    [selProject, selType, selLicence, selHeight, selDuration, selTag].forEach(function (s) { s.addEventListener('change', refreshShown); });
 
     disposers.push(Shell.on('library:changed', function () { load(); }));
     // Esc closes the drawer from anywhere in the Library (a focused card, the toolbar),
@@ -442,7 +477,5 @@
     name: 'Library',
     icon: 'library',
     mount: mount,
-    // The same settings sheet as Clip Grabber's.
-    settings: function (el, suite) { return CG.mountSettings(el, suite, CG.createStore(suite)); },
   });
 })();

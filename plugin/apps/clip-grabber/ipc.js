@@ -9,6 +9,7 @@ const { registerLibraryIpc } = require('./library-ipc');
 const { projectBase, suiteFolder, ensureDir } = require('../../core/paths');
 const { guardIpcMain } = require('../../core/ipc-guard');
 const { validateSettingsPatch, CLIP_COLORS, MARKER_COLORS } = require('../../core/settings-validators');
+const { renameTag } = require('../../core/tags');
 
 const PROBE_CACHE_SIZE = 20;
 const INVALID_URL = "That doesn't look like a video link.";
@@ -19,6 +20,7 @@ const VERSION_TIMEOUT_MS = 5000;
 const DOWNLOAD_HEIGHTS = QUALITIES.filter((q) => typeof q === 'number');
 const PLACE_MODES = new Set(['slot', 'playhead', 'pool']);
 const LOCATIONS = ['project', 'global'];
+const MAX_TAG_ARG = 200; // settings:renameTag's names (the tag rules then apply)
 
 // search.js error codes (thrown as the message, or as .code for the timeout) as sentences.
 const SEARCH_MESSAGES = {
@@ -286,13 +288,15 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   });
 
   // Where a download would go right now, and whether it is this project's override.
-  async function currentDestination() {
+  // `location` ('project' | 'global', the card's toggle); anything else follows saveTo.
+  async function currentDestination(location) {
     const ctx = await bridge.getContext();
     const state = settings.get();
-    const global = state.saveTo === 'global';
-    return { path: destinationFor(ctx, state), overridden: !global && !!overrideFor(ctx, state) };
+    const where = LOCATIONS.includes(location) ? location : (LOCATIONS.includes(state.saveTo) ? state.saveTo : 'project');
+    const global = where === 'global';
+    return { path: destinationFor(ctx, state, where), overridden: !global && !!overrideFor(ctx, state) };
   }
-  ipcMain.handle('grabber:destination', () => currentDestination());
+  ipcMain.handle('grabber:destination', (_e, location) => currentDestination(location));
 
   // The stored settings, minus the v1 history (the library replaced it; Recent
   // reads library:list).
@@ -302,6 +306,20 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
   }
   ipcMain.handle('settings:get', () => settingsForRenderer(settings.get()));
   ipcMain.handle('settings:update', (_e, patch) => settingsForRenderer(settings.update(validateSettingsPatch(patch))));
+  // Renames a tag everywhere (core/tags.js): the shared list, the category defaults and
+  // every library entry with it; the open project's Keywords follow (fire and forget).
+  ipcMain.handle('settings:renameTag', (_e, from, to) => {
+    const ok = (v) => typeof v === 'string' && v.length <= MAX_TAG_ARG;
+    if (!ok(from) || !from.trim() || !ok(to)) throw new Error('Invalid tags');
+    const next = renameTag(settings.get(), library, from, to);
+    const saved = settings.update({ tags: next.tags, categoryTags: next.categoryTags });
+    if (keywordSync) {
+      Promise.resolve()
+        .then(() => keywordSync.syncOpenProject())
+        .catch((err) => console.error('Editing Suite: syncing the Keywords after a tag rename failed', err));
+    }
+    return settingsForRenderer(saved);
+  });
   ipcMain.handle('settings:pickFolder', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { properties: ['openDirectory'] });
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
@@ -352,8 +370,8 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     shell.showItemInFolder(path.resolve(p));
   });
   // Opens the current destination folder, creating it first so it always opens.
-  ipcMain.handle('shell:revealFolder', async () => {
-    const { path: dir } = await currentDestination();
+  ipcMain.handle('shell:revealFolder', async (_e, location) => {
+    const { path: dir } = await currentDestination(location);
     ensureDir(dir, fs);
     const err = await shell.openPath(dir);
     if (err) throw new Error(err);

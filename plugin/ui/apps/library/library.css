@@ -23,8 +23,8 @@
   font: inherit;
 }
 .lib-search-input::placeholder { color: var(--text-placeholder); }
-.lib-filters { display: flex; gap: var(--sp-4); }
-.lib-filter { flex: 1 1 0; min-width: 0; height: 32px; padding: 0 var(--sp-4); }
+.lib-filters { display: flex; flex-wrap: wrap; gap: var(--sp-4); }
+.lib-filter { flex: 1 1 130px; min-width: 0; height: 32px; padding: 0 var(--sp-4); }
 
 /* ---- Grid ------------------------------------------------------------ */
 
@@ -92,6 +92,12 @@
 .lib-card-channel,
 .lib-card-meta { color: var(--text-muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-card-channel { color: var(--text-faint); }
+.lib-card-row { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.lib-card-row .lib-card-meta { flex: 1 1 auto; min-width: 0; }
+.os-badge--unknown { background: var(--surface-hover); border-color: var(--line-strong); color: var(--text-muted); }
+.os-licence--unknown { background: var(--field); border-color: var(--line); }
+.os-licence--unknown .os-licence-badge { background: var(--surface-hover); color: var(--text-muted); }
+.lib-drawer-licence { display: flex; flex-direction: column; }
 .lib-card-tags { color: var(--accent-soft-text); font-size: var(--fs-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ⋯ sits on the thumbnail's top-left corner (Missing has the top-right). */

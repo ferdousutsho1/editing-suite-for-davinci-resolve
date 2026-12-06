@@ -10,6 +10,9 @@
 //
 // The player hook: OpenShelf.registerPlayer(fn) -> unregister. The coordinator registers
 // its own player; fn(entryId, {auto, resultId, category}) opens a library entry in it.
+// OpenShelf.openPlayer(entryId) opens a library entry in that player (for the Library,
+// which switches the rail to Open Shelf first): called before the main screen is mounted,
+// it waits for the mount, up to PENDING_MS.
 // R25: the downloads started from the detail view are watched; only the newest of them
 // opens the player by itself when it finishes, the others offer Open.
 (function () {
@@ -22,12 +25,25 @@
   var h = Shell.h;
   var CTX_POLL_MS = 3000;
   var CTX_TIMEOUT_MS = 5000;
+  var PENDING_MS = 10000;
   var player = null;
+  var pendingOpen = null; // {entryId, at} waiting for the main screen
 
   OS.registerPlayer = function (fn) {
     player = typeof fn === 'function' ? fn : null;
     return function () { if (player === fn) player = null; };
   };
+
+  OS.openPlayer = function (entryId) {
+    if (player) { player(entryId, { auto: false }); return; }
+    pendingOpen = { entryId: entryId, at: Date.now() };
+  };
+
+  function takePendingOpen() {
+    var p = pendingOpen;
+    pendingOpen = null;
+    return p && Date.now() - p.at <= PENDING_MS ? p : null;
+  }
 
   // "Browse sites ▾": a menu of the sites the browser panel opens.
   function createBrowseMenu(suite) {
@@ -204,6 +220,9 @@
       });
     }
     disposers.push(OS.registerPlayer(openPlayer));
+    // The settings sheet saved something, or a source changed (a key, a switch, the login).
+    disposers.push(Shell.on('settings:changed', function (s) { settings = s; store.set({ settings: s }); }));
+    disposers.push(Shell.on('sources:changed', function () { refreshData(); }));
 
     // ---- Downloads
     function onDownloadStarted(jobId, item) {
@@ -362,6 +381,8 @@
     disposers.push(function () { window.removeEventListener('focus', refreshCtx); });
     refreshCtx();
     search.focus();
+    var pending = takePendingOpen();
+    if (pending) openPlayer(pending.entryId);
 
     return function unmount() {
       disposed = true;

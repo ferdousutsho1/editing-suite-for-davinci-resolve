@@ -9,10 +9,11 @@
 //   Shell.activate(appId)                                  switch apps from code
 //   Shell.confirm({title, message, confirmLabel, danger}) -> Promise<boolean>
 //
-//   registerApp({ id, name, icon, mount(el, suite) -> unmount, settings?(el, suite) -> cleanup })
+//   registerApp({ id, name, icon, mount(el, suite) -> unmount })
+//   registerSettings(fill(el, suite, {appId}) -> cleanup)   the suite's one settings sheet
 //
-// `icon` is a name from Shell.icon's set. `settings` is optional: when the
-// active app has one, the rail's gear opens the sheet and lets the app fill it.
+// `icon` is a name from Shell.icon's set. The rail's gear opens the settings sheet
+// (whichever app is active) and lets the registered settings fill it.
 (function () {
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -141,22 +142,28 @@
       toast('Could not open ' + app.name + ': ' + err.message, { kind: 'error' });
     }
     active = { app: app, unmount: unmount };
-    els.gear.disabled = typeof app.settings !== 'function';
+    els.gear.disabled = typeof settingsFill !== 'function';
+  }
+
+  function registerSettings(fill) {
+    settingsFill = typeof fill === 'function' ? fill : null;
+    if (els.gear) els.gear.disabled = !settingsFill;
   }
 
   // ---- Settings sheet -----------------------------------------------------
 
+  var settingsFill = null;
   var sheetCleanup = null;
   var sheetReturnFocus = null;
 
   function openSettings() {
-    if (!active || typeof active.app.settings !== 'function' || !els.sheetLayer.hidden) return;
+    if (typeof settingsFill !== 'function' || !els.sheetLayer || !els.sheetLayer.hidden) return;
     sheetReturnFocus = document.activeElement;
     clear(els.sheetBody);
     els.sheetLayer.hidden = false;
     els.gear.setAttribute('aria-expanded', 'true');
     try {
-      sheetCleanup = active.app.settings(els.sheetBody, window.suite);
+      sheetCleanup = settingsFill(els.sheetBody, window.suite, { appId: active ? active.app.id : null });
     } catch (err) {
       console.error('settings failed', err);
     }
@@ -378,6 +385,7 @@
 
   globalThis.Shell = {
     registerApp: registerApp,
+    registerSettings: registerSettings,
     toast: toast,
     errorText: errorText,
     openSettings: openSettings,

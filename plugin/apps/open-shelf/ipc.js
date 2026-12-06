@@ -319,6 +319,7 @@ function registerOpenShelfIpc(rawIpcMain, deps) {
     const keyFields = Array.isArray(a.keyFields) ? a.keyFields.slice() : [];
     const out = {
       id: a.id, name: a.name, categories: (a.categories || []).slice(), keyFields,
+      requiredKeys: Array.isArray(a.requiredKeys) ? a.requiredKeys.slice() : keyFields.slice(),
       hasKey: Object.fromEntries(keyFields.map((f) => [f, !!secrets.has(a.id, f)])),
       enabled: !(state && state.enabled === false), keyUrl: https(a.keyUrl), browseOnly: !!a.browseOnly, attribution: a.attribution || null,
     };

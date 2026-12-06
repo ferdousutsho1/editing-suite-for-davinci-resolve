@@ -6,8 +6,9 @@
 // (player-view.js), which replaces the card or the results while it is open.
 // It decides what is on screen, which download opens by itself, and the
 // Ctrl+F / "/" and Ctrl+V (outside text fields: paste a link) keys. The
-// queue/recent lists, settings sheet and setup card live in queue-view.js,
-// settings-view.js and setup-view.js. Registers the app.
+// queue/recent lists and setup card live in queue-view.js and setup-view.js (the
+// settings sheet is the suite's, in ui/settings/). The first time a project shows up
+// it may ask to move the old bin's clips (legacy-bin.js). Registers the app.
 // ClipGrabber.openPlayer(entryId) opens a library clip in the player (for the
 // Library app). Called while the main screen is not mounted yet (the Library
 // just switched to Clip Grabber), it waits for the mount, up to PENDING_MS.
@@ -305,7 +306,10 @@
     }
 
     disposers.push(store.subscribe(function (state, patch) {
-      if ('ctx' in patch) renderCtx(state.ctx);
+      if (!('ctx' in patch)) return;
+      renderCtx(state.ctx);
+      var c = state.ctx;
+      if (c && c.connected && !c.stale && c.projectName != null) CG.checkLegacyBin(suite, c.projectName);
     }));
 
     var timer = setInterval(function () { if (document.hasFocus()) refreshCtx(); }, POLL_MS);
@@ -339,13 +343,12 @@
     };
   }
 
-  var activeStore = null;
-
   function mount(el, suite) {
     var store = CG.createStore(suite);
-    activeStore = store;
     var unmountInner = null;
     var disposed = false;
+    // The settings sheet saved something: the link card follows (Save to, quality).
+    var offSettings = Shell.on('settings:changed', function (s) { store.set({ settings: s }); });
 
     function showMain() {
       Shell.clear(el);
@@ -365,8 +368,8 @@
 
     return function () {
       disposed = true;
+      offSettings();
       if (typeof unmountInner === 'function') unmountInner();
-      if (activeStore === store) activeStore = null;
     };
   }
 
@@ -375,8 +378,5 @@
     name: 'Clip Grabber',
     icon: 'grab',
     mount: mount,
-    settings: function (el, suite) {
-      return CG.mountSettings(el, suite, activeStore || CG.createStore(suite));
-    },
   });
 })();

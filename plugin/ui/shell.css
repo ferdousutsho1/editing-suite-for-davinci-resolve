@@ -270,7 +270,7 @@ code, pre { font-family: var(--font-mono); }
   top: 0;
   right: 0;
   bottom: 0;
-  width: var(--sheet-w);
+  width: var(--sheet-w-wide); /* the suite's settings, with sections */
   max-width: calc(100vw - var(--rail-w));
   padding: var(--sp-12) 26px;
   display: flex;

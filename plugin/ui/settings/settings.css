@@ -1,0 +1,126 @@
+/* The suite's settings sheet (approved Settings-Sources and Settings-Tags mockups).
+   The General section's rows (.toggle-row, .set-folder, .seg, .tool-box) are styled in
+   apps/clip-grabber/view.css, where they started. */
+
+/* ---- Section tabs ---------------------------------------------------- */
+
+.set-tabs { display: flex; gap: var(--sp-2); border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.set-tab {
+  height: 34px;
+  padding: 0 var(--sp-6);
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.set-tab:hover { color: var(--text); }
+.set-tab[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent-soft-text); font-weight: var(--fw-semibold); }
+.set-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent-ring); border-radius: var(--r-sm) var(--r-sm) 0 0; }
+
+.set-panel { display: flex; flex-direction: column; gap: var(--sp-8); }
+.set-panel[hidden] { display: none; }
+
+.set-section { display: flex; flex-direction: column; gap: var(--sp-3); }
+.set-section-title {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+.set-intro { margin: 0; color: var(--text-muted); font-size: var(--fs-md); line-height: 1.45; }
+
+.set-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.toggle-row.set-card { flex-direction: row; min-height: 0; }
+
+/* ---- Tags & folders --------------------------------------------------- */
+
+.set-cat-grid {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 150px;
+  gap: var(--sp-3) var(--sp-5);
+  align-items: center;
+}
+.set-cat-head { color: var(--text-faint); font-size: var(--fs-label); }
+.set-cat-name { font-weight: var(--fw-semibold); }
+.set-cat-grid .tags-box { min-height: 32px; padding: 3px var(--sp-3); }
+.set-cat-grid .field-error:empty { display: none; }
+.set-cat-color { display: flex; align-items: center; gap: var(--sp-4); }
+.sheet-body select.field.set-color { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 var(--sp-3); }
+.set-color:disabled { opacity: 0.45; }
+
+.swatch { width: 12px; height: 12px; border-radius: 3px; flex-shrink: 0; background: var(--thumb); }
+.swatch--orange { background: var(--cat-orange); }
+.swatch--apricot { background: var(--cat-apricot); }
+.swatch--yellow { background: var(--cat-yellow); }
+.swatch--lime { background: var(--cat-lime); }
+.swatch--olive { background: var(--cat-olive); }
+.swatch--green { background: var(--cat-green); }
+.swatch--teal { background: var(--cat-teal); }
+.swatch--navy { background: var(--cat-navy); }
+.swatch--blue { background: var(--cat-blue); }
+.swatch--purple { background: var(--cat-purple); }
+.swatch--violet { background: var(--cat-violet); }
+.swatch--pink { background: var(--cat-pink); }
+.swatch--tan { background: var(--cat-tan); }
+.swatch--beige { background: var(--cat-beige); }
+.swatch--brown { background: var(--cat-brown); }
+.swatch--chocolate { background: var(--cat-chocolate); }
+
+.tag-rename { flex: 0 1 140px; min-width: 60px; padding: 1px var(--sp-3); border-radius: var(--r-pill); background: var(--accent-soft); }
+
+.set-line { display: flex; align-items: center; gap: var(--sp-5); }
+.set-line-label { width: 120px; flex-shrink: 0; color: var(--text-2); }
+.sheet-body select.field.set-save-to { width: auto; min-width: 160px; height: 32px; }
+.set-folder-label { flex-shrink: 0; color: var(--text-faint); font-size: var(--fs-sm); }
+
+.set-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-5); }
+.set-sec-wrap { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--text-muted); }
+.sheet-body input.field.set-sec { width: 50px; height: 28px; padding: 0 var(--sp-2); text-align: center; font-variant-numeric: tabular-nums; }
+.set-fades { display: grid; grid-template-columns: 44px auto auto auto; align-items: center; justify-content: start; gap: var(--sp-3) var(--sp-3); }
+.set-fade-name { color: var(--text-2); font-size: var(--fs-sm); }
+.set-dot { color: var(--text-faint); }
+
+/* ---- Sources ----------------------------------------------------------- */
+
+.set-sources { display: flex; flex-direction: column; gap: var(--sp-4); }
+.set-src {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.set-src-head { display: flex; align-items: center; gap: var(--sp-5); min-width: 0; }
+.set-src-name { width: 130px; flex-shrink: 0; font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.set-src-cats { flex: 1 1 auto; min-width: 0; color: var(--text-muted); font-size: var(--fs-sm); }
+.set-src-on { display: flex; align-items: center; gap: var(--sp-3); color: var(--text-2); font-size: var(--fs-sm); cursor: pointer; }
+.set-src-on .check { width: 16px; height: 16px; }
+
+.set-pill { padding: 1px var(--sp-4); border-radius: var(--r-pill); font-size: var(--fs-xs); font-weight: var(--fw-bold); white-space: nowrap; }
+.set-pill--ok { background: var(--badge-free-bg); color: var(--badge-free-text); }
+.set-pill--warn { background: var(--badge-credit-bg); color: var(--badge-credit-text); }
+.set-pill--bad { background: var(--badge-nc-bg); color: var(--badge-nc-text); }
+
+.set-key-line { display: flex; align-items: center; gap: var(--sp-4); }
+.sheet-body input.field.set-key { flex: 1 1 auto; min-width: 0; height: 30px; }
+.set-key-line .btn--sm { height: 30px; flex-shrink: 0; }
+.set-getkey { flex-shrink: 0; font-size: var(--fs-sm); white-space: nowrap; }
+.set-login { display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-sm); }
+.set-login-text { flex: 1 1 auto; min-width: 0; }
+.set-login .btn--sm { height: 30px; flex-shrink: 0; }

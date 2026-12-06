@@ -9,7 +9,10 @@
 // Loads as CommonJS (node tests) or as a plain <script>, where it attaches
 // globalThis.ClipGrabberFormat. Same pattern as apps/clip-grabber/url.js.
 (function () {
-  var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
+  var isNode = typeof module !== 'undefined' && module.exports;
+  // licence.js loads before this file in the pages.
+  var Lic = isNode ? require('../../../apps/open-shelf/licence.js') : globalThis.OpenShelfLicence;
+  var pad2 =function (n) { return (n < 10 ? '0' : '') + n; };
   var validFps = function (fps) { return typeof fps === 'number' && isFinite(fps) && fps > 0; };
 
   // Frames -> HH:MM:SS:FF, non-drop-frame. Fractional rates (23.976, 29.97,
@@ -394,7 +397,34 @@
     var hgt = typeof o.height === 'string' && /^\d+$/.test(o.height) ? Number(o.height) : null;
     if (hgt) out.height = hgt;
     if (typeof o.tag === 'string' && o.tag) out.tag = o.tag;
+    if (optionValue(LIBRARY_TYPES, o.type)) out.kind = o.type;
+    if (optionValue(LIBRARY_LICENCES, o.licence)) out.badge = o.licence;
     return out;
+  }
+
+  // The Library's Type filter: the suite's categories (core/categories.js) in order, as
+  // the Library names them; and its Licence filter: library:list's badges.
+  var LIBRARY_TYPES = [['broll', 'B-roll'], ['music', 'Music'], ['sfx', 'SFX'], ['video', 'Videos'], ['image', 'Images'], ['gif', 'GIFs'], ['sticker', 'Stickers']];
+  var LIBRARY_LICENCES = [['free', 'No credit needed'], ['credit', 'Credit required'], ['nc', 'Non-commercial'], ['unknown', 'Unknown']];
+  var BADGE_SHORT = { free: 'No credit', credit: 'Credit', nc: 'Non-commercial', unknown: 'Unknown' };
+  function optionValue(list, v) {
+    return typeof v === 'string' && list.some(function (o) { return o[0] === v; });
+  }
+
+  // An entry's Type label; an entry saved before the suite had other apps is B-roll.
+  function libraryTypeLabel(kind) {
+    var k = kind == null ? 'broll' : kind;
+    var row = LIBRARY_TYPES.filter(function (t) { return t[0] === k; })[0];
+    return row ? row[1] : '';
+  }
+
+  // An entry's licence badge {badge, short, label}: 'unknown' when no licence was recorded
+  // (Clip Grabber clips), else licence.js classify (core/library.js badgeOf).
+  function libraryBadge(entry) {
+    var lic = entry && entry.licence;
+    if (lic == null) return { badge: 'unknown', short: BADGE_SHORT.unknown, label: 'Licence unknown' };
+    var c = Lic.classify(lic);
+    return { badge: c.badge, short: BADGE_SHORT[c.badge], label: c.label };
   }
 
   // The duration filter options, shared by Search and the Library toolbar.
@@ -497,6 +527,10 @@
     hasLibraryFilters: hasLibraryFilters,
     filterLibrary: filterLibrary,
     LENGTHS: LENGTHS,
+    LIBRARY_TYPES: LIBRARY_TYPES,
+    LIBRARY_LICENCES: LIBRARY_LICENCES,
+    libraryTypeLabel: libraryTypeLabel,
+    libraryBadge: libraryBadge,
     librarySummary: librarySummary,
     libraryMeta: libraryMeta,
     addedDate: addedDate,

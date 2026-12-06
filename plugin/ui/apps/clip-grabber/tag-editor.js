@@ -7,8 +7,10 @@
 // shows the last stored chips again, puts the typed text back and shows the
 // reason under the editor.
 //
-// CG.createTagEditor({id, label, placeholder, save, describeError(err, tags)?})
-//   -> {el, set(tags, {force}), focus(), setDisabled(bool), dispose()}
+// CG.createTagEditor({id, label, labelHidden?, placeholder, save, describeError(err, tags)?,
+//   rename(from, to)? -> Promise<tags>}) -> {el, set(tags, {force}), focus(), setDisabled(bool), dispose()}
+// With `rename`, double-clicking a chip (or F2 on its ×) edits it in place: Enter renames,
+// Esc or leaving the field cancels.
 //
 // The chips' state is a small pure model (createTagModel, also loaded by the
 // node tests): what is shown, what was last stored, and which save is the latest.
@@ -95,7 +97,7 @@
     var box = h('div', { class: 'tags-box' }, chips, input);
     var err = h('span', { id: id + '-err', class: 'field-error', 'aria-live': 'polite' });
     var el = h('div', { class: 'tags-editor' },
-      o.label ? h('label', { for: id, class: 'field-label', text: o.label }) : null, box, err);
+      o.label ? h('label', { for: id, class: o.labelHidden ? 'visually-hidden' : 'field-label', text: o.label }) : null, box, err);
     box.addEventListener('click', function (e) { if (e.target === box) input.focus(); });
 
     function setError(text) {
@@ -109,7 +111,13 @@
       model.shown().forEach(function (t, i) {
         var x = h('button', { class: 'tag-chip-x', type: 'button', 'aria-label': 'Remove tag ' + t, title: 'Remove' }, Shell.icon('x', 11, 2.4));
         x.addEventListener('click', function () { remove(i, true); });
-        chips.appendChild(h('span', { class: 'tag-chip' }, h('span', { class: 'tag-chip-text', text: t }), x));
+        var chip = h('span', { class: 'tag-chip' }, h('span', { class: 'tag-chip-text', text: t }), x);
+        if (typeof o.rename === 'function') {
+          chip.title = 'Double-click to rename';
+          chip.addEventListener('dblclick', function () { startRename(chip, t); });
+          x.addEventListener('keydown', function (e) { if (e.key === 'F2') { e.preventDefault(); startRename(chip, t); } });
+        }
+        chips.appendChild(chip);
       });
     }
 
@@ -140,6 +148,39 @@
         setError(describe(e, next));
         if (typed && !input.value) input.value = typed;
       });
+    }
+
+    // In-place rename of one chip: the chip becomes a small field.
+    function startRename(chip, from) {
+      var field = h('input', { class: 'tags-input tag-rename', type: 'text', value: from, maxlength: '200',
+        autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Rename tag ' + from });
+      var done = false;
+      function finish(commit) {
+        if (done) return;
+        done = true;
+        var to = field.value.trim();
+        if (!commit || !to || to === from) { render(); input.focus(); return; }
+        field.disabled = true;
+        Promise.resolve().then(function () { return o.rename(from, to); }).then(function (stored) {
+          if (disposed) return;
+          model.set(Array.isArray(stored) ? stored : model.shown(), { force: true });
+          render();
+          setError('');
+          input.focus();
+        }, function (e) {
+          if (disposed) return;
+          render();
+          setError(describe(e, [to]));
+          input.focus();
+        });
+      }
+      field.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+      });
+      field.addEventListener('blur', function () { finish(false); });
+      chips.replaceChild(field, chip);
+      field.focus();
+      field.select();
     }
 
     function add() {

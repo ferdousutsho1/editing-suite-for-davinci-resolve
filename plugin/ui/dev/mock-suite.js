@@ -9,6 +9,8 @@
 // ?hdr=0 (2160p is not HDR-only; by default it is, as in the mockup),
 // ?lib=down or ?library=unavailable (library:status not ok), ?delete=busy (library.delete fails: file in use),
 // ?reset=1 (forget the settings saved in localStorage; they survive reloads otherwise),
+// ?legacy=1 (the old "YouTube B-Roll" bin has 7 clips: Clip Grabber asks to move them once;
+// ?legacy=fail makes the move fail), ?keytest=fail (secrets.test refuses the key),
 // ?place=<reason> (grabber.place answers {ok: false, reason}; ?place=throw rejects),
 // ?copy=1 (a placement reports copied: true, so Recent reloads),
 // ?short=<sec> (the clip is that much shorter for a slot placement: "Clip ran out"),
@@ -69,6 +71,7 @@
       thumbnail: 'https://i.ytimg.com/vi/' + l[0] + '/hqdefault.jpg', duration: DURATIONS[i], height: l[3], fps: 30, codec: i === 2 ? 'hevc' : 'avc1',
       project: l[4], tags: l[6], addedAt: l[5], lastUsedAt: null, missing: !!l[7],
       mediaId: hexId(i + 1), cache: { filmstrip: l[7] ? null : FILMSTRIP_ID },
+      app: 'clip-grabber', kind: 'broll', licence: null, location: 'project',
     };
   });
   var libraryUnavailable = q.get('library') === 'unavailable' || q.get('lib') === 'down';
@@ -94,14 +97,24 @@
   var SETTINGS_KEY = 'editing-suite-mock-settings';
   var settings = {
     quality: 1080, globalRoot: 'C:\\Users\\USER\\Documents\\Editing Suite\\Downloads', projectFolders: {},
-    importAudio: false, binName: 'YouTube B-Roll', watchClipboard: true,
+    importAudio: false, watchClipboard: true,
     scaling: 'fill', clipColor: { enabled: true, color: 'Orange' }, creditMarker: { enabled: true, color: 'Blue' },
-    sceneDetection: { enabled: true, sensitivity: 'medium' }, defaultTags: [],
+    sceneDetection: { enabled: true, sensitivity: 'medium' },
+    // core/settings.js defaults for the suite.
+    saveTo: 'project', sharedRoot: 'C:\\Users\\USER\\Documents\\Editing Suite\\Shared', imageDurationSec: 5,
+    audioFades: { music: { in: 0, out: 1 }, sfx: { in: 0, out: 0 } }, hideNonCommercial: false,
+    tags: ['B-roll', 'BGM', 'SFX', 'Stock Video', 'Stock Image', 'GIF', 'Sticker'],
+    categoryTags: { broll: ['B-roll'], music: ['BGM'], sfx: ['SFX'], video: ['Stock Video'], image: ['Stock Image'], gif: ['GIF'], sticker: ['Sticker'] },
+    categoryColors: { music: 'Teal', sfx: 'Blue', video: 'Purple', image: 'Lime', gif: 'Pink', sticker: 'Pink' },
+    sources: {}, legacyBin: { name: 'YouTube B-Roll', declined: [], done: [] },
   };
   try {
     if (q.get('reset')) localStorage.removeItem(SETTINGS_KEY);
     var saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
     if (saved && typeof saved === 'object') Object.assign(settings, saved);
+    // Retired settings (core/settings.js migrates them away).
+    delete settings.binName;
+    delete settings.defaultTags;
   } catch (err) { /* private mode: defaults */ }
   function persistSettings() {
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (err) { /* ignore */ }
@@ -241,6 +254,7 @@
   var hdr = q.get('hdr') !== '0';
   var probes = [];
   var places = [];
+  var downloads = [];
   var jobs = [];
   var listeners = [];
   var emit = function () { var j = clone(jobs); listeners.forEach(function (fn) { fn(j); }); };
@@ -263,7 +277,8 @@
         library.unshift(Object.assign(clone(like), {
           id: job.entryId, title: job.title, height: job.height, addedAt: new Date().toISOString(),
           project: projectName, missing: false, cache: { filmstrip: FILMSTRIP_ID },
-          tags: (settings.defaultTags || []).slice(), mediaId: hexId(jobs.length + 10),
+          app: 'clip-grabber', kind: 'broll', licence: null,
+          tags: (settings.categoryTags.broll || []).slice(), mediaId: hexId(jobs.length + 10),
         }));
         // Download again (service.js replaceMissing): the new entry takes the missing one's tags and replaces it.
         var replaced = job.replacesEntryId ? findEntry(job.replacesEntryId) : null;
@@ -344,6 +359,8 @@
       },
       download: function (a) {
         if (!a || typeof a.height !== 'number') return Promise.reject(new Error('Invalid download request'));
+        console.log('[mock] grabber.download', JSON.stringify(a));
+        downloads.push(clone(a));
         var known = library.find(function (e) { return e.url === a.url; });
         var title = probedTitles[a.url] || (known && known.title) || 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film';
         var jobId = addJob(title, downloadSteps(a.height === 1440), a.height, a.url);
@@ -381,15 +398,17 @@
         if (placedEntry) { placedEntry.fps = 30; placedEntry.frames = 360; }
         return wait(400, out);
       },
-      destination: function () {
+      // location: 'project' | 'global' (the card's toggle); else the saveTo setting.
+      destination: function (location) {
+        var where = location === 'global' || location === 'project' ? location : settings.saveTo;
+        if (where === 'global') return wait(10, { path: settings.sharedRoot + '\\Clip Grabber', overridden: false });
         var c = context();
         var over = settings.projectFolders[c.projectName];
-        // Same rule as core/paths.js resolveDestination (names roughly sanitized).
+        // Same rule as core/paths.js projectBase (names roughly sanitized).
         var name = function (n) { return String(n).replace(/[<>:"/\\|?*]/g, ' ').replace(/\s+/g, ' ').trim() || 'clip'; };
         var project = c.projectName == null ? 'No Project' : name(c.projectName);
-        var path = over || (c.projectMediaLocation ? c.projectMediaLocation + '\\' + project + '\\' + name(settings.binName)
-          : settings.globalRoot + '\\' + project);
-        return wait(10, { path: path, overridden: !!over });
+        var base = over || (c.projectMediaLocation ? c.projectMediaLocation + '\\' + project : settings.globalRoot + '\\' + project);
+        return wait(10, { path: base + '\\Clip Grabber', overridden: !!over });
       },
       onJobs: function (cb) { listeners.push(cb); return function () { listeners = listeners.filter(function (f) { return f !== cb; }); }; },
     },
@@ -402,6 +421,8 @@
           if (f && 'project' in f && e.project !== f.project) return false;
           if (f && typeof f.height === 'number' && e.height !== f.height) return false;
           if (tag && !e.tags.some(function (t) { return t.toLowerCase() === tag; })) return false;
+          if (f && f.kind && (e.kind || 'broll') !== f.kind) return false;
+          if (f && f.badge && window.ClipGrabberFormat.libraryBadge(e).badge !== f.badge) return false;
           return true;
         });
         if (f && typeof f.limit === 'number') found = found.slice(0, Math.max(0, Math.min(1000, Math.floor(f.limit))));
@@ -441,15 +462,25 @@
     settings: {
       get: function () { return wait(10, clone(settings)); },
       update: function (p) {
-        if ('binName' in p && /[\\/:*?"<>|]/.test(p.binName)) return Promise.reject(new Error('Invalid setting: binName'));
-        if ('defaultTags' in p) {
-          var tags = normalizeTags(p.defaultTags);
-          if (!tags) return Promise.reject(remoteError('settings:update', 'Invalid setting: defaultTags'));
-          p = Object.assign({}, p, { defaultTags: tags });
+        // settings:update's rules for the shared tag list (40 characters each, 200 tags).
+        if ('tags' in p && (!Array.isArray(p.tags) || p.tags.length > 200 || p.tags.some(function (t) { return String(t).trim().length > 40; }))) {
+          return Promise.reject(remoteError('settings:update', 'Invalid setting: tags'));
         }
-        Object.assign(settings, p);
+        Object.assign(settings, clone(p));
         persistSettings();
         return wait(10, clone(settings));
+      },
+      // core/tags.js renameTag: the shared list, the category defaults and every library entry.
+      renameTag: function (from, to) {
+        var name = typeof to === 'string' ? to.trim() : '';
+        if (!name || name.length > 40) return wait(10).then(function () { throw remoteError('settings:renameTag', 'Invalid tags'); });
+        var key = String(from).trim().toLowerCase();
+        var rewrite = function (tags) { return normalizeTags(tags.map(function (t) { return t.toLowerCase() === key ? name : t; })) || tags; };
+        settings.tags = rewrite(settings.tags);
+        Object.keys(settings.categoryTags).forEach(function (k) { settings.categoryTags[k] = rewrite(settings.categoryTags[k]); });
+        library.forEach(function (e) { e.tags = rewrite(e.tags || []); });
+        persistSettings();
+        return wait(30, clone(settings));
       },
       pickFolder: function () { return wait(200, 'D:\\Footage\\B-Roll'); },
       setProjectFolder: function (f) {
@@ -465,7 +496,7 @@
     },
     shell: {
       reveal: function (p) { console.log('[mock] reveal', p); return wait(10); },
-      revealFolder: function () { return window.suite.grabber.destination().then(function (d) { console.log('[mock] open folder', d.path); }); },
+      revealFolder: function (location) { return window.suite.grabber.destination(location).then(function (d) { console.log('[mock] open folder', d.path); }); },
     },
     // {explicit: true} (Ctrl+V) reads whatever the watchClipboard setting says, as main does.
     clipboard: { read: function (o) {
@@ -498,6 +529,13 @@
     return { id: s[0], name: s[1], categories: s[2], keyFields: s[3], hasKey: s[4], enabled: true, keyUrl: '', browseOnly: false, attribution: s[5] };
   });
   SHELF_SOURCES[4].loggedIn = false;
+  // Which keys a search needs (openshelf:sources requiredKeys) and the key pages.
+  var REQUIRED = { pexels: ['apiKey'], pixabay: ['apiKey'], openverse: [], freesound: ['clientSecret'], jamendo: ['clientId'], giphy: ['apiKey'] };
+  SHELF_SOURCES.forEach(function (s) {
+    s.requiredKeys = REQUIRED[s.id] || s.keyFields.slice();
+    if (s.keyFields.length) s.keyUrl = 'https://example.invalid/' + s.id + '/key';
+    if (settings.sources[s.id]) s.enabled = settings.sources[s.id].enabled !== false;
+  });
   SHELF_SOURCES.push({ id: 'lottiefiles', name: 'LottieFiles', categories: ['sticker'], keyFields: [], hasKey: {}, enabled: true, keyUrl: '', browseOnly: true, attribution: null });
 
   var LICENCES = {
@@ -855,11 +893,67 @@
     onCaptured: function (cb) { captureListeners.push(cb); return function () { captureListeners = captureListeners.filter(function (f) { return f !== cb; }); }; },
     onToast: function (cb) { toastListeners.push(cb); return function () { toastListeners = toastListeners.filter(function (f) { return f !== cb; }); }; },
   };
+  var shelfSource = function (id) { return SHELF_SOURCES.filter(function (s) { return s.id === id; })[0] || null; };
   window.suite.secrets = {
-    set: function () { return wait(20, { hasKey: true }); },
-    clear: function () { return wait(20); },
-    test: function () { return wait(400, { ok: true, message: 'Works.' }); },
+    set: function (req) {
+      var s = shelfSource(req && req.sourceId);
+      if (!s || s.keyFields.indexOf(req.field) === -1 || !req.value) return shelfError('secrets:set', 'That key can’t be saved.');
+      s.hasKey[req.field] = true;
+      return wait(20, { hasKey: true });
+    },
+    clear: function (id) { var s = shelfSource(id); if (s) Object.keys(s.hasKey).forEach(function (k) { s.hasKey[k] = false; }); return wait(20); },
+    test: function (id) {
+      var s = shelfSource(id);
+      if (!s || !s.requiredKeys.every(function (f) { return s.hasKey[f]; })) return wait(300, { ok: false, message: 'Add a key first.' });
+      return wait(400, q.get('keytest') === 'fail' ? { ok: false, message: 'That key was refused' } : { ok: true, message: 'Works.' });
+    },
   };
+  // The settings sheet's source switches change what openshelf:sources says.
+  var updateSettings = window.suite.settings.update;
+  window.suite.settings.update = function (p) {
+    return updateSettings(p).then(function (out) {
+      if (p && p.sources) SHELF_SOURCES.forEach(function (s) { s.enabled = !(p.sources[s.id] && p.sources[s.id].enabled === false); });
+      return out;
+    });
+  };
+
+  // The old "YouTube B-Roll" bin (?legacy=1|fail): asked once per project.
+  var legacyClips = q.get('legacy') ? 7 : 0;
+  window.suite.bins = {
+    legacyState: function () {
+      var lb = settings.legacyBin;
+      var asked = lb.declined.indexOf(projectName) !== -1 || lb.done.indexOf(projectName) !== -1;
+      return wait(80, { name: lb.name, exists: legacyClips > 0, clipCount: legacyClips, asked: asked });
+    },
+    moveLegacy: function () {
+      if (q.get('legacy') === 'fail') return shelfError('bins:moveLegacy', 'Resolve could not move the clips.');
+      var moved = legacyClips;
+      legacyClips = 0;
+      settings.legacyBin.done.push(projectName);
+      persistSettings();
+      return wait(600, { moved: moved });
+    },
+    declineLegacy: function () {
+      settings.legacyBin.declined.push(projectName);
+      persistSettings();
+      return wait(50);
+    },
+  };
+
+  // Two Open Shelf items already in the library (a credit-required track and a GIPHY GIF).
+  [['music', 'Morning Light', 'Lena Orsa', 'jamendo', 'by', 134], ['gif', 'Dancing cat', 'catclub', 'giphy', 'giphy', 4]].forEach(function (d, i) {
+    var lic = Object.assign({}, LICENCES[d[4]]);
+    lic.url = LICENCE_URLS[lic.code] || '';
+    if (lic.creditRequired) lic.creditLine = '"' + d[1] + '" by ' + d[2] + ' (Jamendo) — ' + lic.name + ' ' + lic.url;
+    library.push({
+      id: 'mock-shelf-seed-' + i, app: 'open-shelf', kind: d[0], title: d[1], creator: d[2], source: d[3], sourceId: String(900 + i),
+      licence: lic, duration: d[5], width: d[0] === 'gif' ? 480 : null, height: d[0] === 'gif' ? 270 : null, fps: null,
+      project: 'Editing Suite', location: 'project', tags: [d[0] === 'gif' ? 'GIF' : 'BGM'], addedAt: '2026-11-20T10:00:00Z', lastUsedAt: null,
+      missing: false, mediaId: 'shelf-media-' + d[0] + '-' + (900 + i), cache: { filmstrip: null, waveform: null },
+    });
+  });
+  library.sort(function (a, b) { return a.addedAt < b.addedAt ? 1 : a.addedAt > b.addedAt ? -1 : 0; });
+
   window.suite.freesound = {
     login: function () { SHELF_SOURCES[4].loggedIn = true; return wait(600, { loggedIn: true }); },
     logout: function () { SHELF_SOURCES[4].loggedIn = false; return wait(100, { loggedIn: false }); },
@@ -892,6 +986,7 @@
     moveMarks: function (inF, outF) { ctxMode = null; marksIn = inF; marksOut = outF; },
     probes: probes,
     places: places,
+    downloads: downloads,
     searches: searches,
     // Open Shelf: the log, a capture from the browser panel (__mock.shelf.capture('tenor')).
     shelf: { log: shelfLog, waveformMax: function () { return shelfLog.waveformMax; }, capture: function (siteId) { return emitCapture(siteId); },

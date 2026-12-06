@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('suite', {
     update: invoke('settings:update'),
     pickFolder: invoke('settings:pickFolder'),
     setProjectFolder: invoke('settings:setProjectFolder'),
+    renameTag: invoke('settings:renameTag'),
   },
   tools: {
     status: invoke('tools:status'),

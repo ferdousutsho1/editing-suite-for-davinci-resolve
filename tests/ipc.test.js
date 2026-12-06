@@ -54,6 +54,7 @@ function setup({
     get: (id) => { const e = lib.find((x) => x.id === id); return e ? { ...e, missing: !!e.missing } : null; },
     findByPath: (p) => { const e = lib.find((x) => samePath(x.path, p)); return e ? { ...e } : null; },
     findByVideo: (videoId, height) => lib.filter((e) => e.videoId === videoId && e.height === height),
+    entries: () => lib.map((e) => ({ ...e })),
     setTags: (id, tags) => {
       if (!Array.isArray(tags) || tags.some((t) => typeof t !== 'string')) throw new Error('Invalid tags');
       const e = lib.find((x) => x.id === id);
@@ -850,7 +851,11 @@ test('index.html and preview.html load the same app scripts, in the same order',
   before('apps/clip-grabber/player-view.js', 'apps/clip-grabber/view.js');
   // Clip Grabber is the rail's first app, the Library its second.
   before('apps/clip-grabber/view.js', 'apps/library/library-view.js');
-  before('apps/clip-grabber/tag-editor.js', 'apps/clip-grabber/settings-view.js');
+  before('apps/clip-grabber/tag-editor.js', 'settings/tags-panel.js');
+  before('apps/clip-grabber/legacy-bin.js', 'apps/clip-grabber/view.js');
+  before('apps/open-shelf/shelf-logic.js', 'settings/sources-panel.js');
+  before('settings/settings-logic.js', 'settings/general-panel.js');
+  for (const panel of ['settings/general-panel.js', 'settings/tags-panel.js', 'settings/sources-panel.js']) before(panel, 'settings/settings-sheet.js');
   before('apps/clip-grabber/format.js', 'apps/clip-grabber/link-view.js');
   before('apps/clip-grabber/link-view.js', 'apps/clip-grabber/view.js');
   before('apps/clip-grabber/search-view.js', 'apps/clip-grabber/view.js');
@@ -1134,4 +1139,40 @@ test('a failing Keywords sync after setTags does not fail it', async () => {
   } finally {
     console.error = orig;
   }
+});
+
+// ---- Task 19: renaming a tag, the destination of a Project/Global choice
+
+test('settings:renameTag renames the tag in the settings and the library, then syncs the Keywords', async () => {
+  const synced = [];
+  const { call, updates, lib } = setup({
+    state: { tags: ['B-roll', 'SFX'], categoryTags: { broll: ['B-roll'], music: ['BGM'], sfx: ['SFX'], video: [], image: [], gif: [], sticker: [] } },
+    entries: [{ id: 'e1', path: 'D:/a.mp4', tags: ['sfx', 'x'] }, { id: 'e2', path: 'D:/b.mp4', tags: ['y'] }],
+    keywordSync: { syncOpenProject: async () => { synced.push('project'); }, syncEntry: async () => {} },
+  });
+  const out = await call('settings:renameTag', 'SFX', 'Sound FX');
+  assert.deepEqual(updates, [{ tags: ['B-roll', 'Sound FX'], categoryTags: { broll: ['B-roll'], music: ['BGM'], sfx: ['Sound FX'], video: [], image: [], gif: [], sticker: [] } }]);
+  assert.deepEqual(out.tags, ['B-roll', 'Sound FX']);
+  assert.equal('history' in out, false);
+  assert.deepEqual(lib.find((e) => e.id === 'e1').tags, ['Sound FX', 'x']);
+  assert.deepEqual(lib.find((e) => e.id === 'e2').tags, ['y']);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(synced, ['project']);
+});
+
+test('settings:renameTag rejects bad names and changes nothing', async () => {
+  const { call, updates } = setup({ state: { tags: ['SFX'], categoryTags: {} } });
+  for (const [from, to] of [['SFX', '  '], ['SFX', 'x'.repeat(41)], [5, 'a'], ['', 'a'], ['SFX', null], ['x'.repeat(201), 'a']]) {
+    await assert.rejects(call('settings:renameTag', from, to), { message: 'Invalid tags' }, JSON.stringify([from, to]));
+  }
+  assert.deepEqual(updates, []);
+});
+
+test('grabber:destination and shell:revealFolder take the Project/Global choice; anything else follows saveTo', async () => {
+  const { call, opened } = setup({ state: { sharedRoot: 'D:\\Shared', saveTo: 'project' } });
+  assert.deepEqual(await call('grabber:destination', 'global'), { path: path.join('D:\\Shared', 'Clip Grabber'), overridden: false });
+  assert.equal((await call('grabber:destination', 'project')).path, path.join('E:/Media', 'My Proj', 'Clip Grabber'));
+  assert.equal((await call('grabber:destination', 'cloud')).path, path.join('E:/Media', 'My Proj', 'Clip Grabber'));
+  await call('shell:revealFolder', 'global');
+  assert.deepEqual(opened, [path.join('D:\\Shared', 'Clip Grabber')]);
 });

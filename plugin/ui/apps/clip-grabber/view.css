@@ -367,6 +367,18 @@
 .pick-dest > svg { flex-shrink: 0; }
 .pick-dest-label { flex-shrink: 0; }
 .pick-foot .btn--primary { height: 42px; padding: 0 var(--sp-11); font-size: var(--fs-input); }
+.pick-go { display: flex; align-items: center; gap: var(--sp-4); }
+.pick-loc .seg-btn { height: 34px; padding: 0 var(--sp-5); }
+
+/* The old bin's one-time question (approved LegacyBin mockup) */
+.confirm.lb { width: 520px; gap: var(--sp-8); padding: var(--sp-12) 26px; border-radius: var(--r-3xl); background: var(--surface); border-color: var(--line-strong); }
+.lb .confirm-title { font-size: var(--fs-xl); }
+.lb-trees { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-6); }
+.lb-tree { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-6); border-radius: var(--r-lg); background: var(--field); border: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere; }
+.lb-tree-label { color: var(--text-faint); font-size: var(--fs-label); font-weight: var(--fw-semibold); }
+.lb-faint { color: var(--text-faint); }
+.lb-in { padding-left: var(--sp-8); }
+.lb-note { margin: 0; color: var(--text-faint); font-size: var(--fs-sm); line-height: 1.45; }
 
 .q-tag {
   padding: 1px 6px;

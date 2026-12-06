@@ -2,7 +2,8 @@
 
 // Clip Grabber link field and video card: the URL field with its paste chip and
 // link drops, the probe, and the card with the quality list (only the qualities
-// the video really has), Save to and the Download button. view.js places it and
+// the video really has), Save to, the Project/Global toggle (where this download goes;
+// it starts at the saveTo setting) and the Download button. view.js places it and
 // decides what happens around it (player, search results, auto-open).
 //
 // CG.createLinkView(suite, store, hooks) -> {fieldEl, el, probe, openLink, focus,
@@ -29,6 +30,7 @@
     var destSeq = 0;
     var clipboard = null; // {url, startSec} offered by the paste chip
     var inflight = F.createInFlight(CLICK_HOLD_MS);
+    var location = null; // 'project' | 'global': the card's toggle (null: the saveTo setting)
 
     // ---- URL field ------------------------------------------------------
     var urlInput = h('input', {
@@ -57,13 +59,16 @@
     var btnDownload = null;
     var btnLabel = null;
     var radios = [];
+    var destChange = null;
+    var locBtns = [];
 
     function setCard(kind, data) {
       Shell.clear(card);
       card.className = 'card card--' + kind;
       card.setAttribute('aria-busy', kind === 'loading' ? 'true' : 'false');
-      destText = destReset = btnDownload = btnLabel = null;
+      destText = destReset = btnDownload = btnLabel = destChange = null;
       radios = [];
+      locBtns = [];
       selected = null;
       note.hidden = kind !== 'ready';
       if (kind === 'empty') {
@@ -159,9 +164,11 @@
       });
 
       destText = h('span', { class: 'dest-path' });
-      var change = h('button', { class: 'btn btn--sm', type: 'button', text: 'Change',
+      var change = destChange = h('button', { class: 'btn btn--sm', type: 'button', text: 'Change',
         title: 'Choose a folder for this project' });
       change.addEventListener('click', changeFolder);
+      location = defaultLocation();
+      var toggle = locationToggle();
       var reveal = h('button', { class: 'icon-btn icon-btn--sm', type: 'button', 'aria-label': 'Reveal folder',
         title: 'Open in File Explorer' }, Shell.icon('external', 14));
       reveal.addEventListener('click', revealFolder);
@@ -187,9 +194,48 @@
         h('div', { class: 'pick-foot' },
           h('div', { class: 'pick-dest', role: 'group', 'aria-label': 'Save to' },
             Shell.icon('folder', 14), h('span', { class: 'pick-dest-label', text: 'Saves to' }), destText, change, reveal, destReset),
-          btnDownload)));
+          h('div', { class: 'pick-go' }, toggle, btnDownload))));
       syncRadios();
       renderDest();
+    }
+
+    // ---- Project / Global ------------------------------------------------------
+    function defaultLocation() {
+      var s = store.state.settings || {};
+      return s.saveTo === 'global' ? 'global' : 'project';
+    }
+    function locationToggle() {
+      locBtns = [['project', 'Project', 'Save into this project’s folder'], ['global', 'Global', 'Save into the global library, shared by every project']]
+        .map(function (o) {
+          var b = h('button', { class: 'seg-btn', type: 'button', role: 'radio', text: o[1], title: o[2] });
+          b._value = o[0];
+          b.addEventListener('click', function () { setLocation(o[0]); });
+          return b;
+        });
+      var group = h('div', { class: 'seg pick-loc', role: 'radiogroup', 'aria-label': 'Save to' }, locBtns);
+      group.addEventListener('keydown', function (e) {
+        var d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+        if (!d) return;
+        e.preventDefault();
+        var next = locBtns[(locBtns.findIndex(function (b) { return b._value === location; }) + d + locBtns.length) % locBtns.length];
+        setLocation(next._value);
+        next.focus();
+      });
+      syncLocation();
+      return group;
+    }
+    function syncLocation() {
+      locBtns.forEach(function (b) {
+        var on = b._value === location;
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+        b.tabIndex = on ? 0 : -1;
+      });
+    }
+    function setLocation(v) {
+      if (v === location) return;
+      location = v;
+      syncLocation();
+      refreshDest();
     }
 
     // ---- Quality list (radio group, roving tabindex) --------------------------
@@ -252,7 +298,7 @@
       var height = selected;
       var label = selectedLabel();
       var p = inflight.run('grab', function () {
-        return suite.grabber.download({ url: res.normalized.url, height: height });
+        return suite.grabber.download({ url: res.normalized.url, height: height, location: location || defaultLocation() });
       });
       if (!p) return;
       updateButton();
@@ -273,7 +319,7 @@
     // The main process resolves the folder (grabber:destination); this only shows it.
     function refreshDest() {
       var seq = ++destSeq;
-      return suite.grabber.destination().then(function (d) {
+      return suite.grabber.destination(location || defaultLocation()).then(function (d) {
         if (seq === destSeq && !disposed) store.set({ dest: d });
       }, function (err) {
         console.error('grabber.destination failed', err);
@@ -285,7 +331,10 @@
       var d = store.state.dest;
       destText.textContent = d ? d.path : '…';
       destText.title = d ? d.path : '';
-      destReset.hidden = !(d && d.overridden);
+      var global = (location || defaultLocation()) === 'global';
+      destReset.hidden = global || !(d && d.overridden);
+      // The per-project folder (Change, Reset) is for Project only.
+      destChange.hidden = global;
     }
 
     function changeFolder() {
@@ -308,13 +357,14 @@
     }
 
     function revealFolder() {
-      suite.shell.revealFolder().catch(function (err) {
+      suite.shell.revealFolder(location || defaultLocation()).catch(function (err) {
         Shell.toast("Couldn't open the folder: " + Shell.errorText(err), { kind: 'error' });
       });
     }
 
     var destKey = null;
     var settingsKey = null;
+    var lastSaveTo = (store.state.settings || {}).saveTo;
     disposers.push(store.subscribe(function (state, patch) {
       if ('ctx' in patch) {
         // A project switch (or a new media location) changes where files go.
@@ -324,7 +374,12 @@
       }
       if ('settings' in patch) {
         var s = state.settings || {};
-        var skey = JSON.stringify([s.globalRoot, s.binName, s.projectFolders]);
+        var skey = JSON.stringify([s.globalRoot, s.sharedRoot, s.saveTo, s.projectFolders]);
+        if (s.saveTo !== lastSaveTo) {
+          // A new default in Settings: the card's toggle follows it.
+          lastSaveTo = s.saveTo;
+          if (locBtns.length) { location = defaultLocation(); syncLocation(); }
+        }
         if (skey !== settingsKey) { settingsKey = skey; refreshDest(); }
       }
       if ('dest' in patch) renderDest();

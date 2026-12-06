@@ -230,7 +230,7 @@
     function refreshRecent() {
       if (!libraryOk) return;
       var seq = ++recentSeq;
-      suite.library.list({ limit: RECENT_COUNT }).then(function (entries) {
+      suite.library.list({ kind: 'broll', limit: RECENT_COUNT }).then(function (entries) {
         if (!disposed && seq === recentSeq) renderRecent(Array.isArray(entries) ? entries : []);
       }, function (err) { console.error('library.list failed', err); });
     }

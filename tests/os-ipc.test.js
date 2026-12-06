@@ -581,9 +581,13 @@ test('openshelf:sources lists every registry entry, browse-only ones included, w
   assert.deepEqual(pexels.hasKey, { apiKey: false });
   const lottie = list.find((s) => s.id === 'lottiefiles');
   assert.deepEqual(lottie, {
-    id: 'lottiefiles', name: 'LottieFiles', categories: ['sticker'], keyFields: [], hasKey: {}, enabled: true,
+    id: 'lottiefiles', name: 'LottieFiles', categories: ['sticker'], keyFields: [], requiredKeys: [], hasKey: {}, enabled: true,
     keyUrl: '', browseOnly: true, attribution: null,
   });
+  // Which keys a search needs: Openverse's are optional, Freesound needs only the secret.
+  assert.deepEqual(list.find((s) => s.id === 'openverse').requiredKeys, []);
+  assert.deepEqual(list.find((s) => s.id === 'freesound').requiredKeys, ['clientSecret']);
+  assert.deepEqual(pexels.requiredKeys, ['apiKey']);
   assert.equal(list.find((s) => s.id === 'freesound').loggedIn, false);
   assert.equal('loggedIn' in pexels, false);
 });
