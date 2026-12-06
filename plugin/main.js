@@ -205,11 +205,14 @@ app.whenReady().then(async () => {
   // An unreadable library.json must not block the window: the app runs on an empty
   // in-memory library and library:status tells the UI why.
   const { library, status: libraryStatus } = openLibrary(dataDir);
+  // The one-time migrations below write settings.json; an unreadable one (EBUSY...) runs
+  // on in-memory defaults this session, so they wait for a start that can read it.
+  const settingsReadable = settings.status.ok;
   // One-time: v1 history -> library, then settings.history is cleared. Failures are logged.
-  migrateSettingsHistory(library, libraryStatus, settings);
+  if (settingsReadable) migrateSettingsHistory(library, libraryStatus, settings);
   // One-time: the entries made before Open Shelf get the B-roll tag. Skipped for an
   // unavailable library, and a failure is tried again next start.
-  if (libraryStatus.ok && !settings.get().tagsMigrated) {
+  if (settingsReadable && libraryStatus.ok && !settings.get().tagsMigrated) {
     try {
       library.migrateBrollTag();
       settings.update({ tagsMigrated: true });

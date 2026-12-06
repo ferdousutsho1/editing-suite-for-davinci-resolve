@@ -59,7 +59,11 @@ function dedupeTags(tags) {
 
 const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
 
-function createSettings(dir, defaults) {
+// A settings.json that exists but can't be read (EBUSY, EACCES...) must not be
+// replaced by defaults: the app then runs on in-memory defaults for the session,
+// saves are skipped, and `status` says why (like openLibrary's).
+function createSettings(dir, defaults, { readFileSync = fs.readFileSync } = {}) {
+  const status = { ok: true, error: null };
   const file = path.join(dir, 'settings.json');
   const tmp = file + '.tmp';
   const bak = file + '.bak';
@@ -116,8 +120,14 @@ function createSettings(dir, defaults) {
   function load() {
     let raw;
     try {
-      raw = fs.readFileSync(file, 'utf8');
+      raw = readFileSync(file, 'utf8');
     } catch (e) {
+      // Only a missing file means defaults.
+      if (!(e && e.code === 'ENOENT')) {
+        status.ok = false;
+        status.error = `Settings could not be read: ${(e && e.code) || (e && e.message) || e}`;
+        console.error('Editing Suite: settings.json could not be read; changes this session are not saved', e);
+      }
       return normalize({});
     }
     try {
@@ -131,6 +141,7 @@ function createSettings(dir, defaults) {
   }
 
   function save() {
+    if (!status.ok) return;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, file);
@@ -139,6 +150,7 @@ function createSettings(dir, defaults) {
   let state = load();
 
   return {
+    status,
     get() {
       return clone(state);
     },

@@ -185,3 +185,34 @@ test('a partial categoryTags/categoryColors/audioFades from disk is filled from 
   assert.equal(got.categoryColors.sfx, 'Blue');
   assert.deepEqual(got.audioFades, { music: { in: 2, out: 3 }, sfx: { in: 0, out: 0 } });
 }));
+
+test('a settings.json that cannot be read (EBUSY) is never overwritten: in-memory defaults, save is a no-op, status says why', (t) => withDir((dir) => {
+  t.mock.method(console, 'error', () => {});
+  const file = path.join(dir, 'settings.json');
+  const original = JSON.stringify({ quality: 720, tagsMigrated: false, legacyBin: { name: 'Mine', declined: [], done: [] } });
+  fs.writeFileSync(file, original);
+  const busy = () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); };
+  const s = createSettings(dir, defaults, { readFileSync: busy });
+  assert.equal(s.status.ok, false);
+  assert.match(s.status.error, /EBUSY/);
+  assert.equal(s.get().quality, 1080, 'in-memory defaults for this session');
+  const after = s.update({ tagsMigrated: true });
+  assert.equal(after.tagsMigrated, true, 'the change holds in memory');
+  s.setProjectFolder('P', 'D:/proj');
+  assert.equal(fs.readFileSync(file, 'utf8'), original, 'the real file is byte-for-byte unchanged');
+  assert.equal(fs.existsSync(file + '.bak'), false);
+  assert.equal(fs.existsSync(file + '.tmp'), false);
+}));
+
+test('a missing settings.json means defaults and status ok; saves create it', () => withDir((dir) => {
+  const s = createSettings(dir, defaults);
+  assert.deepEqual(s.status, { ok: true, error: null });
+  s.update({ quality: 720 });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')).quality, 720);
+}));
+
+test('a corrupt settings.json still counts as available (defaults + .bak), status ok', () => withDir((dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{not json');
+  const s = createSettings(dir, defaults);
+  assert.deepEqual(s.status, { ok: true, error: null });
+}));
