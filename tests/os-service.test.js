@@ -64,6 +64,17 @@ const RESULTS = {
     source: 'evil', sourceId: '../../x', category: 'video', title: 'Climb', licence: null,
     renditions: [rendition('a', 'https://cdn.example/a.mp4', 'mp4')],
   },
+  'arch:long': {
+    source: 'arch', sourceId: 'long', category: 'video', title: 'Reel', licence: null,
+    renditions: [
+      rendition(`${'A'.repeat(64)}.mp4`, 'https://cdn.example/a.mp4', 'mp4'),
+      rendition(`${'A'.repeat(64)}_512kb.mp4`, 'https://cdn.example/a_512kb.mp4', 'mp4'),
+    ],
+  },
+  'odd:1': {
+    source: 'odd', sourceId: '1', category: 'video', title: 'Odd', licence: null,
+    renditions: [rendition('a:b', 'https://cdn.example/ab1.mp4', 'mp4'), rendition('a?b', 'https://cdn.example/ab2.mp4', 'mp4')],
+  },
   'jam:1': {
     source: 'jam', sourceId: '1', category: 'music', title: 'Song', licence: null,
     renditions: [rendition('ogg', 'https://cdn.example/song.ogg', 'ogg')],
@@ -313,6 +324,27 @@ test('two renditions of one item with the same ext land as two files and two ent
   assert.deepEqual(library.added.map((e) => [e.rendition, path.basename(e.path)]), [
     ['hd', 'Ocean [pexels-9-hd].mp4'], ['uhd', 'Ocean [pexels-9-uhd].mp4'],
   ]);
+});
+
+test('long or unsafe rendition ids never share a file name; safe ids are unchanged', async () => {
+  const long = setup();
+  const a = await long.run({ resultId: 'arch:long', renditionId: `${'A'.repeat(64)}.mp4` });
+  const b = await long.run({ resultId: 'arch:long', renditionId: `${'A'.repeat(64)}_512kb.mp4` });
+  assert.notEqual(a.path, b.path);
+  assert.equal(fs.readdirSync(long.dest).length, 2);
+  assert.equal(long.http.requests.length, 2);
+  assert.equal(long.library.added.length, 2);
+  for (const r of [a, b]) assert.match(path.basename(r.path), /^Reel \[arch-long-A{1,64}-[0-9a-f]{8}\]\.mp4$/);
+
+  const odd = setup();
+  const c = await odd.run({ resultId: 'odd:1', renditionId: 'a:b' });
+  const d = await odd.run({ resultId: 'odd:1', renditionId: 'a?b' });
+  assert.notEqual(c.path, d.path);
+  assert.equal(fs.readdirSync(odd.dest).length, 2);
+
+  const safe = setup();
+  const e = await safe.run({ resultId: 'pexels:9', renditionId: 'hd' });
+  assert.equal(path.basename(e.path), 'Ocean [pexels-9-hd].mp4', 'a SAFE_ID value is used as it is');
 });
 
 test('a file already at the final name counts as downloaded', async () => {

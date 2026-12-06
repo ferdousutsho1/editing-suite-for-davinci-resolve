@@ -68,11 +68,16 @@ function safeExt(ext, url) {
   for (const e of [normExt(ext), urlExt(url)]) if (SAFE_EXT.test(e)) return e;
   return 'bin';
 }
-// A source, source id or rendition id as it may appear in a file name.
+// A source, source id or rendition id as it may appear in a file name. A SAFE_ID value is
+// used as it is; anything else is sanitised, cut to 48 characters and followed by the first
+// 8 hex of the SHA-256 of the whole id, so two different ids never share a file name.
 function safeId(value) {
   const v = String(value == null ? '' : value);
   if (SAFE_ID.test(v)) return v;
-  return sanitizeFilename(v).slice(0, 64);
+  const hash = crypto.createHash('sha256').update(v).digest('hex').slice(0, 8);
+  // No half of a surrogate pair at the cut, no trailing dot or space.
+  const cut = sanitizeFilename(v).slice(0, 48).replace(/[\ud800-\udbff]$/, '').replace(/[. ]+$/, '');
+  return `${cut}-${hash}`;
 }
 const extOfFile = (file) => safeExt(path.extname(String(file)));
 // Fails unless `file` sits directly in `dir`.
