@@ -49,16 +49,27 @@
   function createBrowseMenu(suite) {
     var btn = h('button', { class: 'btn btn--md os-head-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
       Shell.icon('external', 14, 2), h('span', { text: 'Browse sites' }), h('span', { class: 'os-caret', 'aria-hidden': 'true', text: '▾' }));
-    var items = L.BROWSE_SITES.map(function (s) {
+    function itemFor(s) {
       var it = h('button', { class: 'os-menu-item', type: 'button', role: 'menuitem', tabindex: '-1', text: s[1] });
       it.addEventListener('click', function () {
         close(true);
         suite.shelf.browse(s[0]).catch(function (err) { Shell.toast("Couldn't open " + s[1] + ': ' + Shell.errorText(err), { kind: 'error' }); });
       });
       return it;
-    });
+    }
+    var items = L.browseMenuSites(null).map(itemFor);
     var menu = h('div', { class: 'os-menu', role: 'menu', 'aria-label': 'Browse sites', hidden: true }, items);
     var el = h('div', { class: 'os-menu-wrap' }, btn, menu);
+    // Main says which sites are available (LottieFiles only once its renderer is installed).
+    if (suite.shelf.browseSites) {
+      suite.shelf.browseSites().then(function (ids) {
+        var next = L.browseMenuSites(ids).map(itemFor);
+        if (!next.length) return;
+        items.forEach(function (it) { it.remove(); });
+        items = next;
+        items.forEach(function (it) { menu.appendChild(it); });
+      }, function () { /* keep the default list */ });
+    }
     function open() {
       menu.hidden = false;
       btn.setAttribute('aria-expanded', 'true');

@@ -100,7 +100,8 @@ const COPY_FIELDS = [
 //   freesoundAuth {accessToken}, tools {ffmpeg}, run (proc.run), fs (node fs),
 //   encoder: string or async () => string (tools.detectEncoder),
 //   createWindow(options) -> BrowserWindow, for the Lottie renderer;
-//   capturesDir: captured files are deleted after their job only when they are in it.
+//   capturesDir: a captured file is deleted after its job (filed or cancelled; a failed job
+//   keeps it for another try) only when it is in this folder.
 // job: {id, resultId | capture: {file, suggested}, renditionId, category, location, destDir,
 //   projectName, meta}. A capture (browser panel / paste-a-link) is a local file already
 //   downloaded; meta {title, creator, licenceCode, creditLine} names it.
@@ -300,74 +301,85 @@ function createShelfService({
   }
 
   async function runJob(job, { signal, onProgress } = {}) {
-    const emit = (p) => { if (onProgress) onProgress(p); };
     throwIfAborted(signal);
     const jobId = typeof job.id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(job.id) ? job.id : crypto.randomUUID();
     const tmpDir = path.join(job.destDir, TMP_ROOT, jobId);
+    // A capture's file is this job's download: once filed, or when the job is cancelled,
+    // it isn't kept. When the job fails it stays, so the capture can be tried again.
+    let dropCapture = false;
     try {
-      emit({ phase: 'downloading' });
-      const item = job.capture ? await fromCapture(job) : fromResult(job);
-      if (!OPEN_SHELF_IDS.includes(item.category)) throw codedError('BAD_CATEGORY');
-      throwIfAborted(signal);
-
-      const reused = await reuse(item, job);
-      if (reused) return reused;
-
-      let filed = existingFinal(item, job.destDir);
-      let hasAlpha;
-      if (filed) {
-        hasAlpha = filed.plan.outExt === 'mov' && ANIMATED.has(item.category);
-      } else {
-        ensureDir(job.destDir, fs);
-        fs.mkdirSync(tmpDir, { recursive: true });
-        let source = item.file;
-        if (!source) {
-          source = path.join(tmpDir, `source.${item.ext}`);
-          assertDirectlyIn(source, tmpDir);
-          await download(item, source, signal, emit);
-        }
-        throwIfAborted(signal);
-        hasAlpha = item.category === 'sticker';
-        if (item.category === 'gif' && ['gif', 'webp'].includes(item.ext)) {
-          hasAlpha = await detectAlpha(ffmpegOrThrow(), source, run, { signal });
-          throwIfAborted(signal);
-        }
-        const plan = planConversion({ category: item.category, ext: item.ext, hasAlpha });
-        if (plan.action === 'lottie-render') hasAlpha = true;
-        let ready = source;
-        if (plan.action !== 'keep') {
-          emit({ phase: 'converting' });
-          ready = path.join(tmpDir, `converted.${plan.outExt}`);
-          await convert(plan, item, source, ready, tmpDir, signal);
-        }
-        const target = path.join(job.destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), safeId(item.rendition), plan.outExt));
-        assertDirectlyIn(target, job.destDir);
-        await copyNoOverwrite(fs.promises, ready, target);
-        filed = { path: target, plan };
-      }
-      throwIfAborted(signal);
-
-      const info = await probe(filed.path, item, signal);
-      const cfg = (settings && settings.get()) || {};
-      const tags = (cfg.categoryTags && cfg.categoryTags[item.category]) || [];
-      const entry = library.add({
-        url: item.sourceUrl, title: item.title, thumbnail: item.thumbnail,
-        duration: info.duration, width: info.width, height: info.height, fps: info.fps, frames: info.frames, codec: null,
-        path: filed.path, project: job.projectName ?? null, tags,
-        app: 'open-shelf', kind: item.category, source: item.source, sourceId: item.sourceId, rendition: item.rendition,
-        sourceUrl: item.sourceUrl, creator: item.creator, licence: item.licence, hasAlpha: !!hasAlpha,
-        location: locationOf(job),
-      });
-      enqueueAnalysis(entry);
-      return { path: filed.path, entryId: entry.id };
+      const out = await fileJob(job, tmpDir, signal, onProgress);
+      dropCapture = true;
+      return out;
+    } catch (err) {
+      if ((err && err.message === 'CANCELLED') || (signal && signal.aborted)) dropCapture = true;
+      throw err;
     } finally {
       await removeTmp(tmpDir);
-      // A capture's file was this job's download: like the job's temp folder, it isn't kept.
       const captured = job.capture && job.capture.file;
-      if (captured && sameFolder(path.dirname(captured), capturesDir)) {
+      if (dropCapture && captured && sameFolder(path.dirname(captured), capturesDir)) {
         try { await fs.promises.rm(captured, { force: true }); } catch { /* best effort */ }
       }
     }
+  }
+
+  async function fileJob(job, tmpDir, signal, onProgress) {
+    const emit = (p) => { if (onProgress) onProgress(p); };
+    emit({ phase: 'downloading' });
+    const item = job.capture ? await fromCapture(job) : fromResult(job);
+    if (!OPEN_SHELF_IDS.includes(item.category)) throw codedError('BAD_CATEGORY');
+    throwIfAborted(signal);
+
+    const reused = await reuse(item, job);
+    if (reused) return reused;
+
+    let filed = existingFinal(item, job.destDir);
+    let hasAlpha;
+    if (filed) {
+      hasAlpha = filed.plan.outExt === 'mov' && ANIMATED.has(item.category);
+    } else {
+      ensureDir(job.destDir, fs);
+      fs.mkdirSync(tmpDir, { recursive: true });
+      let source = item.file;
+      if (!source) {
+        source = path.join(tmpDir, `source.${item.ext}`);
+        assertDirectlyIn(source, tmpDir);
+        await download(item, source, signal, emit);
+      }
+      throwIfAborted(signal);
+      hasAlpha = item.category === 'sticker';
+      if (item.category === 'gif' && ['gif', 'webp'].includes(item.ext)) {
+        hasAlpha = await detectAlpha(ffmpegOrThrow(), source, run, { signal });
+        throwIfAborted(signal);
+      }
+      const plan = planConversion({ category: item.category, ext: item.ext, hasAlpha });
+      if (plan.action === 'lottie-render') hasAlpha = true;
+      let ready = source;
+      if (plan.action !== 'keep') {
+        emit({ phase: 'converting' });
+        ready = path.join(tmpDir, `converted.${plan.outExt}`);
+        await convert(plan, item, source, ready, tmpDir, signal);
+      }
+      const target = path.join(job.destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), safeId(item.rendition), plan.outExt));
+      assertDirectlyIn(target, job.destDir);
+      await copyNoOverwrite(fs.promises, ready, target);
+      filed = { path: target, plan };
+    }
+    throwIfAborted(signal);
+
+    const info = await probe(filed.path, item, signal);
+    const cfg = (settings && settings.get()) || {};
+    const tags = (cfg.categoryTags && cfg.categoryTags[item.category]) || [];
+    const entry = library.add({
+      url: item.sourceUrl, title: item.title, thumbnail: item.thumbnail,
+      duration: info.duration, width: info.width, height: info.height, fps: info.fps, frames: info.frames, codec: null,
+      path: filed.path, project: job.projectName ?? null, tags,
+      app: 'open-shelf', kind: item.category, source: item.source, sourceId: item.sourceId, rendition: item.rendition,
+      sourceUrl: item.sourceUrl, creator: item.creator, licence: item.licence, hasAlpha: !!hasAlpha,
+      location: locationOf(job),
+    });
+    enqueueAnalysis(entry);
+    return { path: filed.path, entryId: entry.id };
   }
 
   return { runJob };

@@ -41,7 +41,7 @@ function item(n, extra = {}) {
   };
 }
 
-function setup({ items, ctx, state = {}, waveform, creditsLines = [], fakeSources, http = { getJson: async () => ({}) }, entries = {} } = {}) {
+function setup({ items, ctx, state = {}, waveform, creditsLines = [], fakeSources, http = { getJson: async () => ({}) }, entries = {}, extraDeps = {} } = {}) {
   const handlers = {};
   const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'os-ipc-'));
@@ -95,7 +95,7 @@ function setup({ items, ctx, state = {}, waveform, creditsLines = [], fakeSource
     bridge, settings, library, sources, aggregator, secrets, freesoundAuth: auth, queue, placer, credits, captures,
     capturesDir: path.join(dir, 'captures'), http, openBrowse,
     browseWindow: { createWindow: () => {} }, shell: { openExternal: async (u) => { opened.push(u); }, showItemInFolder: (p) => { revealed.push(p); } },
-    getWindow: () => win, allowedSenderUrl: UI_URL,
+    getWindow: () => win, allowedSenderUrl: UI_URL, ...extraDeps,
   });
   const call = async (ch, ...args) => handlers[ch](SENDER, ...args);
   return { call, handlers, secrets, added, cancelled, queue, held, placed, creditsAsked, browsed, opened, sent, searches, auth, settingsState, dir, revealed };
@@ -145,7 +145,7 @@ test('secrets:set never echoes the value, and openshelf:sources then shows hasKe
 test('every channel rejects a sender other than index.html', async () => {
   const { handlers, added, secrets } = setup();
   const channels = Object.keys(handlers);
-  assert.equal(channels.length, 20); // + openshelf:discard, openshelf:revealCredits (T18)
+  assert.equal(channels.length, 21); // + openshelf:discard, openshelf:revealCredits (T18), openshelf:browseSites
   for (const ch of channels) {
     for (const event of [{ senderFrame: { url: 'https://evil.example/' } }, { senderFrame: { url: pathToFileURL('C:/other/index.html').href } }, null]) {
       await assert.rejects(async () => handlers[ch](event, { sourceId: 'fake', field: 'apiKey', value: 'v' }),
@@ -359,6 +359,22 @@ test('openshelf:browse opens a known site with the shared captures and forwards 
   await assert.rejects(call('openshelf:browse', '__proto__'), { message: 'Unknown site.' });
 });
 
+test('openshelf:browseSites leaves LottieFiles out until the Lottie renderer is vendored, and browse refuses it', async () => {
+  const missing = setup({ extraDeps: { lottieLibPath: path.join(os.tmpdir(), 'no-such-dir', 'lottie_light.min.js') } });
+  assert.deepEqual(await missing.call('openshelf:browseSites'), ['pixabay-music', 'pixabay-sfx', 'pixabay-gifs', 'tenor']);
+  await assert.rejects(missing.call('openshelf:browse', 'lottiefiles'), { message: "LottieFiles isn't available yet: the Lottie renderer isn't installed." });
+  assert.equal(missing.browsed.length, 0);
+
+  const lib = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'os-lottie-')), 'lottie_light.min.js');
+  fs.writeFileSync(lib, '/* lottie */');
+  const present = setup({ extraDeps: { lottieLibPath: lib } });
+  const ids = await present.call('openshelf:browseSites');
+  assert.ok(ids.includes('lottiefiles'));
+  assert.ok(ids.every((id) => typeof id === 'string' && !id.includes('\\') && !id.includes('/')), 'ids only, never paths');
+  await present.call('openshelf:browse', 'lottiefiles');
+  assert.equal(present.browsed[0][0], 'lottiefiles');
+});
+
 const CAPTURE_ID = '0b5d1b6e-7c3e-4c0a-9a43-1f4f2b8d9e10';
 
 test('openshelf:ingest takes the capture once and queues it with the user\'s names', async () => {
@@ -466,6 +482,43 @@ test('the job runner downloads a pasted link into the shared captures, then hand
   await run({ id: 'j2', resultId: 'fake:1' }, {});
   assert.equal(ran[1][0].resultId, 'fake:1');
   assert.equal(pasted.length, 1);
+});
+
+test('the job runner re-holds a capture whose job failed and offers it again; a cancelled one is not', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'os-runner-'));
+  const file = path.join(dir, `${CAPTURE_ID}.json`);
+  fs.writeFileSync(file, '{}');
+  const added = [];
+  const captures = {
+    take: () => null,
+    add: (f, suggested) => { added.push([f, suggested]); return 'cap-2'; },
+  };
+  const offered = [];
+  let fail = Object.assign(new Error("The Lottie renderer isn't installed yet."), { code: 'LOTTIE_RENDERER_MISSING' });
+  const service = { runJob: async () => { throw fail; } };
+  const run = createShelfJobRunner({ service, captures, capturesDir: dir, onRecaptured: (p) => offered.push(p) });
+  const job = {
+    id: 'j1', capture: { file, suggested: { siteId: 'lottiefiles', pageUrl: 'https://lottiefiles.com/x', title: 'Old' } },
+    category: 'sticker', meta: { title: 'Wave', creator: 'Ann', licenceCode: 'lottie-simple', creditLine: '' }, destDir: 'D:/d',
+  };
+  await assert.rejects(run(job, {}), { code: 'LOTTIE_RENDERER_MISSING' });
+  assert.deepEqual(added, [[file, {
+    siteId: 'lottiefiles', pageUrl: 'https://lottiefiles.com/x', title: 'Wave', creator: 'Ann', category: 'sticker', licenceCode: 'lottie-simple',
+  }]]);
+  assert.deepEqual(offered, [{ captureId: 'cap-2', suggested: added[0][1], error: "The Lottie renderer isn't installed yet." }]);
+
+  // Cancelled: nothing re-held.
+  fail = new Error('CANCELLED');
+  await assert.rejects(run(job, {}), { message: 'CANCELLED' });
+  assert.equal(added.length, 1);
+  // A file that is gone, or not one of ours, is not re-held either.
+  fail = new Error('boom');
+  await assert.rejects(run({ ...job, capture: { file: path.join(dir, 'gone.mp3'), suggested: {} } }, {}), { message: 'boom' });
+  const outside = path.join(os.tmpdir(), `os-runner-outside-${process.pid}.mp3`);
+  fs.writeFileSync(outside, 'x');
+  await assert.rejects(run({ ...job, capture: { file: outside, suggested: {} } }, {}), { message: 'boom' });
+  fs.rmSync(outside, { force: true });
+  assert.equal(added.length, 1);
 });
 
 // ---- place, credits, links

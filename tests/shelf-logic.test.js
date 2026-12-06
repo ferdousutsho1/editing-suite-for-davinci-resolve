@@ -252,6 +252,22 @@ test('BROWSE_SITES lists exactly the sites browse.js opens, by id', () => {
   L.BROWSE_SITES.forEach((s) => assert.equal(s[1], BROWSE_SITES[s[0]].title));
 });
 
+test('browseMenuSites: the menu rows for the site ids main says are available, in menu order', () => {
+  assert.deepEqual(L.browseMenuSites(['tenor', 'pixabay-music', 'nope']), [['pixabay-music', 'Pixabay Music'], ['tenor', 'Tenor']]);
+  assert.deepEqual(L.browseMenuSites([]), []);
+  assert.deepEqual(L.browseMenuSites(null).map((s) => s[0]), L.BROWSE_SITES.filter((s) => s[0] !== 'lottiefiles').map((s) => s[0]),
+    'no answer from main: every site but LottieFiles');
+});
+
+test('captureDismissal: only Discard deletes a capture; Esc keeps it for later; the scrim does nothing', () => {
+  assert.equal(L.captureDismissal('scrim', 'capture'), 'none');
+  assert.equal(L.captureDismissal('scrim', 'paste'), 'none');
+  assert.equal(L.captureDismissal('escape', 'capture'), 'keep');
+  assert.equal(L.captureDismissal('escape', 'paste'), 'close');
+  assert.equal(L.captureDismissal('discard', 'capture'), 'discard');
+  assert.equal(L.captureDismissal('discard', 'paste'), 'close');
+});
+
 test('linkGuess: an https media link gives a category and a title from its file name', () => {
   assert.deepEqual(L.linkGuess('https://cdn.example.com/a/summer-vibes.mp3'), { https: true, ext: 'mp3', category: 'music', title: 'summer-vibes', fileName: 'summer-vibes.mp3' });
   assert.equal(L.linkGuess(' https://x.example/clip.MP4?x=1 ').category, 'video');

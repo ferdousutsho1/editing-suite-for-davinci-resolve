@@ -378,6 +378,22 @@ test('a capture named with a Creative Commons code keeps that licence (not unkno
   assert.match(e.licence.creditLine, /^"Song" by Ann \(link\) — CC BY 4\.0 /);
 });
 
+test('a capture that fails is kept for another try; one that is cancelled is deleted', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'os-capture-'));
+  const file = path.join(tmp, 'c3.gif');
+  fs.writeFileSync(file, 'GIF89a');
+  const failing = setup({ capturesDir: tmp, runOpts: { convertCode: 1 } });
+  const job = { capture: { file, suggested: { siteId: 'tenor' } }, category: 'sticker', meta: { title: 'Wave' } };
+  await assert.rejects(failing.run(job), { code: 'CONVERT_FAILED' });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'GIF89a', 'the capture is still there to retry');
+  assert.ok(tmpGone(failing.dest));
+
+  const ac = new AbortController();
+  const cancelling = setup({ capturesDir: tmp, runOpts: { onConvert: async () => { ac.abort(); } } });
+  await assert.rejects(cancelling.run(job, { signal: ac.signal }), { message: 'CANCELLED' });
+  assert.equal(fs.existsSync(file), false, 'a cancelled capture is let go of');
+});
+
 test('a captured file outside the captures folder is never deleted', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'os-capture-'));
   const file = path.join(tmp, 'mine.mp3');
@@ -400,6 +416,7 @@ test('a Lottie capture fails with LOTTIE_RENDERER_MISSING until the renderer is 
     run: fakeRun([]),
     createWindow: () => { throw new Error('no window may open'); },
     lottieLibPath: path.join(tmp, 'missing', 'lottie_light.min.js'),
+    capturesDir: tmp,
   });
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'os-service-'));
   await assert.rejects(
@@ -407,6 +424,7 @@ test('a Lottie capture fails with LOTTIE_RENDERER_MISSING until the renderer is 
     { code: 'LOTTIE_RENDERER_MISSING', message: "The Lottie renderer isn't installed yet." },
   );
   assert.deepEqual(fs.readdirSync(dest), []);
+  assert.equal(fs.existsSync(file), true, 'the failed capture is kept, not deleted');
 });
 
 test('remote ext and ids never steer a file out of destDir', async () => {

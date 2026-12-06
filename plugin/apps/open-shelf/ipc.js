@@ -19,6 +19,7 @@ const { classify } = require('./licence');
 const { BROWSE_SITES, openBrowse: realOpenBrowse } = require('./browse');
 const capture = require('./capture');
 const { licenceFor } = require('./service');
+const { LIB_PATH: LOTTIE_LIB_PATH } = require('./lottie-render');
 
 const MAX_QUERY = 200;
 const MAX_ID = 200;
@@ -56,6 +57,7 @@ const MSG = {
   RENDITION_UNKNOWN: "That version of the file isn't offered any more — search again.",
   CAPTURE_MISSING: 'The captured file is gone. Capture it again.',
   UNKNOWN_SITE: 'Unknown site.',
+  LOTTIE_UNAVAILABLE: "LottieFiles isn't available yet: the Lottie renderer isn't installed.",
   NO_WAVEFORM: 'No waveform for this result.',
   WAVEFORM_FAILED: "Couldn't load the waveform.",
   NO_LINK: 'No link to open.',
@@ -236,9 +238,39 @@ function cleanShelfPlaceRequest(req) {
 
 // The shelf queue's runJob. A pasted link is downloaded into the shared captures first
 // (inside the job, so it can be cancelled and shows progress), then filed like a capture.
-function createShelfJobRunner({ service, captures, capturesDir, pasteLink = capture.pasteLink }) {
+// A capture whose job fails (not cancelled) keeps its file: it is held again, with what
+// the user typed, and offered again through onRecaptured({captureId, suggested, error}).
+function createShelfJobRunner({ service, captures, capturesDir, pasteLink = capture.pasteLink, onRecaptured, fs = nodeFs }) {
+  function holdAgain(job, err, signal) {
+    if ((err && err.message === 'CANCELLED') || (signal && signal.aborted)) return;
+    const file = job.capture && job.capture.file;
+    if (typeof file !== 'string' || !capturesDir) return;
+    if (path.dirname(path.resolve(file)).toLowerCase() !== path.resolve(capturesDir).toLowerCase() || !fs.existsSync(file)) return;
+    const meta = job.meta || {};
+    const suggested = { ...(job.capture.suggested || {}) };
+    if (meta.title) suggested.title = meta.title;
+    if (meta.creator) suggested.creator = meta.creator;
+    if (job.category) suggested.category = job.category;
+    if (meta.licenceCode) suggested.licenceCode = meta.licenceCode;
+    try {
+      const captureId = captures.add(file, suggested);
+      if (onRecaptured) onRecaptured({ captureId, suggested, error: String((err && err.message) || err) });
+    } catch (e) {
+      console.error('Editing Suite: holding a failed capture again failed', e);
+    }
+  }
+
+  async function fileCapture(job, opts) {
+    try {
+      return await service.runJob(job, opts);
+    } catch (err) {
+      holdAgain(job, err, opts.signal);
+      throw err;
+    }
+  }
+
   return async function runJob(job, opts = {}) {
-    if (!job.paste) return service.runJob(job, opts);
+    if (!job.paste) return job.capture ? fileCapture(job, opts) : service.runJob(job, opts);
     const { signal, onProgress } = opts;
     const started = Date.now();
     const meta = job.meta || {};
@@ -259,7 +291,7 @@ function createShelfJobRunner({ service, captures, capturesDir, pasteLink = capt
     const taken = captures.take(captureId);
     if (!taken) throw Object.assign(new Error(MSG.CAPTURE_MISSING), { code: 'CAPTURE_MISSING' });
     const { paste, ...rest } = job;
-    return service.runJob({ ...rest, capture: taken }, opts);
+    return fileCapture({ ...rest, capture: taken }, opts);
   };
 }
 
@@ -372,8 +404,15 @@ function registerOpenShelfIpc(rawIpcMain, deps) {
 
   // ---- the browser panel, captures and paste-a-link
 
+  // A site the browser panel can't use yet: LottieFiles needs the vendored Lottie renderer.
+  const lottieLibPath = deps.lottieLibPath || LOTTIE_LIB_PATH;
+  const siteAvailable = (id) => id !== 'lottiefiles' || fs.existsSync(lottieLibPath);
+  // The ids of the sites the Browse menu offers (ids only, never paths).
+  ipcMain.handle('openshelf:browseSites', () => Object.keys(BROWSE_SITES).filter(siteAvailable));
+
   ipcMain.handle('openshelf:browse', (_e, siteId) => {
     if (typeof siteId !== 'string' || !has(BROWSE_SITES, siteId)) fail(MSG.UNKNOWN_SITE);
+    if (!siteAvailable(siteId)) fail(MSG.LOTTIE_UNAVAILABLE);
     openBrowse(siteId, {
       ...(deps.browseWindow || {}), captures, capturesDir,
       toast: (message) => send('openshelf:toast', { message: String(message) }),

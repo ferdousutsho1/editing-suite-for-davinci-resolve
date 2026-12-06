@@ -301,6 +301,24 @@
     ['tenor', 'Tenor'],
     ['lottiefiles', 'LottieFiles'],
   ];
+  // The Browse menu's rows: the sites whose ids main says are available (openshelf:browseSites),
+  // in menu order. Without an answer, every site but LottieFiles (which needs the vendored
+  // Lottie renderer, and main refuses it while that is missing).
+  function browseMenuSites(availableIds) {
+    if (!Array.isArray(availableIds)) return BROWSE_SITES.filter(function (s) { return s[0] !== 'lottiefiles'; });
+    return BROWSE_SITES.filter(function (s) { return availableIds.indexOf(s[0]) !== -1; });
+  }
+
+  // What closing the capture dialog does, by how it was closed ('scrim' | 'escape' | 'discard')
+  // and what it holds ('capture' | 'paste'): 'none' (stay open), 'close' (just close),
+  // 'keep' (close, the capture stays held and is offered again later) or 'discard' (close
+  // and delete the captured file). Only the Discard button deletes.
+  function captureDismissal(how, kind) {
+    if (how === 'scrim') return 'none';
+    if (kind !== 'capture') return 'close';
+    return how === 'discard' ? 'discard' : 'keep';
+  }
+
   // A pasted file's category, by extension (capture.js MEDIA_EXTS).
   var EXT_CATEGORY = {
     mp3: 'music', wav: 'music', ogg: 'music', flac: 'music', m4a: 'music',
@@ -380,6 +398,8 @@
     creditItems: creditItems,
     ncWarning: ncWarning,
     BROWSE_SITES: BROWSE_SITES,
+    browseMenuSites: browseMenuSites,
+    captureDismissal: captureDismissal,
     linkGuess: linkGuess,
     licenceChoices: licenceChoices,
     BADGE_SHORT: BADGE_SHORT,

@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('suite', {
     cancel: invoke('openshelf:cancel'),
     list: invoke('openshelf:list'),
     browse: invoke('openshelf:browse'),
+    browseSites: invoke('openshelf:browseSites'),
     ingest: invoke('openshelf:ingest'),
     discard: invoke('openshelf:discard'),
     pasteLink: invoke('openshelf:pasteLink'),

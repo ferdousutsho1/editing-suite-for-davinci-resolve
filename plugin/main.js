@@ -271,7 +271,13 @@ app.whenReady().then(async () => {
     createWindow: createOffscreenWindow,
     capturesDir,
   });
-  shelfQueue = createQueue(createShelfJobRunner({ service: shelfService, captures, capturesDir }));
+  // A capture whose job failed is held again and offered to the capture dialog again.
+  shelfQueue = createQueue(createShelfJobRunner({
+    service: shelfService, captures, capturesDir,
+    onRecaptured: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('openshelf:captured', payload);
+    },
+  }));
 
   registerOpenShelfIpc(ipcMain, {
     bridge,

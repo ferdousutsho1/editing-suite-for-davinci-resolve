@@ -841,6 +841,8 @@
       return wait(10);
     },
     list: function () { return wait(10, clone(shelfJobs)); },
+    // LottieFiles is left out, as main does while the Lottie renderer isn't vendored.
+    browseSites: function () { return wait(10, ['pixabay-music', 'pixabay-sfx', 'pixabay-gifs', 'tenor']); },
     // The browser panel isn't there: a toast, then (as if a download finished in it) a capture.
     browse: function (siteId) {
       console.log('[mock] browse', siteId);

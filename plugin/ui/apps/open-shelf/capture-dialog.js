@@ -7,15 +7,20 @@
 // and the file joins the shelf queue.
 //
 // OS.openCaptureDialog(suite, source, opts) -> close()
-//   source: {kind: 'capture', captureId, suggested: {category, title, creator, licenceCode, siteId}}
+//   source: {kind: 'capture', captureId, suggested: {category, title, creator, licenceCode, siteId}, error?}
 //         | {kind: 'paste', url, guess: shelf-logic linkGuess(url)}
+//   error: why the last try with this capture failed (main held it again), shown at the start.
 //   opts: {settings, onClose()}
-//   Discard lets main delete the captured file (openshelf:discard).
+//   Only the Discard button lets main delete the captured file (openshelf:discard). Esc
+//   closes the dialog and keeps the capture for later (captureInbox.setAside); a click on
+//   the scrim does nothing (shelf-logic captureDismissal).
 //
 // OS.captureInbox: what waits for the dialog, for the whole session. openshelf:captured
 // is heard from the moment the UI loads, so a file caught while another app is on screen
 // waits here (a toast offers to open Open Shelf). The mounted Open Shelf attach()es its
-// drain(), which opens one dialog at a time: {add(source), next(), putBack(source), attach(drain) -> detach}.
+// drain(), which opens one dialog at a time: {add(source), next(), putBack(source), setAside(source),
+// attach(drain) -> detach}. A set-aside capture is offered again the next time Open Shelf
+// attaches, or at once from the toast's "Add now".
 // main's openshelf:toast messages always go through Shell.toast.
 (function () {
   var Shell = globalThis.Shell;
@@ -159,23 +164,27 @@
       });
     }
     add.addEventListener('click', submit);
-    // Discard (and Esc or the scrim, which mean the same) deletes a captured file.
-    function dismiss() {
+    // Only the Discard button deletes a captured file; Esc keeps it for later, the scrim
+    // does nothing (shelf-logic captureDismissal).
+    function dismiss(how) {
       if (closed) return;
-      if (!paste) {
+      var action = L.captureDismissal(how, paste ? 'paste' : 'capture');
+      if (action === 'none') return;
+      if (action === 'discard') {
         suite.shelf.discard(source.captureId).then(function (r) {
           Shell.toast(r && r.discarded ? 'Discarded — the file was deleted' : 'Discarded', { kind: 'info' });
         }, function (err) { Shell.toast("Couldn't delete the captured file: " + Shell.errorText(err), { kind: 'error' }); });
       }
       close();
+      if (action === 'keep') OS.captureInbox.setAside(source);
     }
-    discard.addEventListener('click', dismiss);
-    layer.firstChild.addEventListener('click', dismiss);
+    discard.addEventListener('click', function () { dismiss('discard'); });
+    layer.firstChild.addEventListener('click', function () { dismiss('scrim'); });
 
     // The dialog keeps the keyboard: nothing reaches the app's shortcuts or the player.
     box.addEventListener('keydown', function (e) {
       e.stopPropagation();
-      if (e.key === 'Escape') { e.preventDefault(); dismiss(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); dismiss('escape'); return; }
       if (e.key === 'Tab') {
         var list = Array.prototype.filter.call(box.querySelectorAll(FOCUSABLE), function (n) { return n.offsetParent !== null || n === document.activeElement; });
         if (!list.length) return;
@@ -209,6 +218,10 @@
 
     setCategory(category);
     setLocation(location);
+    if (!paste && source.error) {
+      error.textContent = 'The last try failed: ' + source.error + ' Try again, or Discard it.';
+      error.hidden = false;
+    }
     document.body.appendChild(layer);
     titleIn.focus();
     titleIn.select();
@@ -218,6 +231,7 @@
   // ---- The inbox ------------------------------------------------------------------------
 
   var inbox = [];
+  var later = []; // captures closed with Esc, offered again later
   var drain = null;
   OS.captureInbox = {
     add: function (source) {
@@ -232,8 +246,20 @@
     },
     next: function () { return inbox.shift() || null; },
     putBack: function (source) { inbox.unshift(source); },
+    setAside: function (source) {
+      later.push(source);
+      Shell.toast('Kept for later — offered again next time you open Open Shelf', {
+        kind: 'info', timeoutMs: 10000, action: { label: 'Add now', onClick: function () {
+          var i = later.indexOf(source);
+          if (i === -1) return;
+          later.splice(i, 1);
+          OS.captureInbox.add(source);
+        } },
+      });
+    },
     attach: function (fn) {
       drain = fn;
+      if (later.length) inbox = inbox.concat(later.splice(0, later.length));
       fn();
       return function () { if (drain === fn) drain = null; };
     },
@@ -243,7 +269,9 @@
   if (suite && suite.shelf) {
     suite.shelf.onCaptured(function (p) {
       if (!p || typeof p.captureId !== 'string') return;
-      OS.captureInbox.add({ kind: 'capture', captureId: p.captureId, suggested: p.suggested || {} });
+      var source = { kind: 'capture', captureId: p.captureId, suggested: p.suggested || {} };
+      if (typeof p.error === 'string' && p.error) source.error = p.error.slice(0, 300);
+      OS.captureInbox.add(source);
     });
     suite.shelf.onToast(function (p) {
       if (p && p.message) Shell.toast(String(p.message), { kind: 'info' });
