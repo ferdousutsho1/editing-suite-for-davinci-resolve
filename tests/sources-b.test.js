@@ -452,7 +452,9 @@ test('ccmixter: a zero-based offset from the one-based page, 30 a page, and a fu
   const full = Array.from({ length: 30 }, (_, i) => ({ ...rows[0], upload_id: 1000 + i }));
   const http = fakeHttp(full);
   const r = await ccmixter.search({ query: 'piano keys', category: 'music', page: 3, filters: {}, secrets: fakeSecrets(), http });
-  assert.deepEqual(params(http.gets[0].url), { f: 'json', search: 'piano keys', limit: '30', offset: '60', sort: 'rank' });
+  // f=js, not f=json: f=json repeats the whole result list in an X-JSON response
+  // header, which can carry characters (’) Electron's net.fetch can't put in a header.
+  assert.deepEqual(params(http.gets[0].url), { f: 'js', search: 'piano keys', limit: '30', offset: '60', sort: 'rank' });
   assert.equal(new URL(http.gets[0].url).origin + new URL(http.gets[0].url).pathname, 'https://ccmixter.org/api/query');
   assert.equal(r.hasMore, true);
   assert.equal(r.items.length, 30);

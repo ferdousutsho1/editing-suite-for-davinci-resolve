@@ -1,6 +1,9 @@
 'use strict';
 
-// ccMixter query API: http://ccmixter.org/query-api (f=json). No key.
+// ccMixter query API: http://ccmixter.org/query-api. No key. Uses f=js: same JSON body,
+// but f=json also repeats the whole result list in an X-JSON response header, which
+// Electron's net.fetch can't handle (huge, and may hold characters like ’ that headers
+// can't carry), and that crashed the main process.
 // The answer is a bare JSON array of uploads, each with its own files and licence URL.
 
 const { fromCc } = require('../licence');
@@ -61,7 +64,7 @@ module.exports = {
   async search({ query, category, page, http }) {
     if (category !== 'music') return { items: [], hasMore: false };
     const url = `${QUERY_URL}?${qs({
-      f: 'json', search: query, limit: PAGE_SIZE, offset: Math.max(0, (page - 1) * PAGE_SIZE), sort: 'rank',
+      f: 'js', search: query, limit: PAGE_SIZE, offset: Math.max(0, (page - 1) * PAGE_SIZE), sort: 'rank',
     })}`;
     const data = await http.getJson(url);
     const rows = Array.isArray(data) ? data : [];

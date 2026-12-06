@@ -171,8 +171,8 @@ Clip Grabber records the YouTube licence ("Standard YouTube" or Creative Commons
 - **Tenor** is browser-panel only after its API shutdown on 2026-06-30. **LottieFiles** has no public search API, so it is browser-panel only too.
 - **Internet Archive** has no hover preview, and Prelinger films usually show "Licence unclear" (red).
 - **Openverse** returns no SFX results (the API itself has none); SFX comes from Wikimedia, NASA and Freesound.
-- **ccMixter** sends its results in a very large response header, so the plugin fetches it through Electron's network stack. That is unverified in a live build: if ccMixter fails, switch it off in **Settings › Sources**.
-- **Keyed sources and the browser panel are not smoke-tested automatically.** `node scripts/smoke-sources.js "<query>"` checks the keyless ones (Openverse, Wikimedia, NASA, Internet Archive; ccMixter needs Electron, so it reports a network error under Node).
+- **ccMixter** is queried with `f=js`. Its `f=json` format repeats every result in a huge `X-JSON` response header, which broke both Node's and Electron's fetch, and crashed the plugin when a title held a character like ’.
+- **Keyed sources and the browser panel are not smoke-tested automatically.** `node scripts/smoke-sources.js "<query>"` checks the keyless ones: Openverse, Wikimedia, NASA, Internet Archive and ccMixter.
 - A 23.976 fps timeline couldn't be created by script for testing; the loop maths was verified on 24 fps.
 
 ## Library
