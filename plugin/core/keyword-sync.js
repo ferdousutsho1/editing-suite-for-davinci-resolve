@@ -18,12 +18,23 @@ function createKeywordSync({ bridge, library, getProjectName }) {
     return (await getProjectName()) != null;
   }
 
-  // Writes one entry's tags onto one Resolve clip, then remembers them as the suite's own.
-  async function syncClip(item, entry) {
+  // Writes one entry's tags onto one Resolve clip. When Resolve took them, they are
+  // queued in `notes` to be remembered as the suite's own (only keywords Resolve took
+  // count as written); the caller notes them all with one library write.
+  async function syncClip(item, entry, notes) {
     const owned = [...(entry.suiteTagHistory || []), ...(entry.tags || [])];
     const ok = await bridge.syncKeywords(item, { add: entry.tags || [], owned });
-    if (ok === true) library.noteSuiteTags(entry.id, entry.tags || []); // only keywords Resolve took count as written
+    if (ok === true) notes.push({ id: entry.id, tags: entry.tags || [] });
     return ok === true;
+  }
+
+  function noteAll(notes) {
+    if (!notes.length) return;
+    try {
+      library.noteSuiteTagsMany(notes);
+    } catch (err) {
+      console.error('Editing Suite: remembering the synced Keywords failed', err);
+    }
   }
 
   /**
@@ -36,16 +47,18 @@ function createKeywordSync({ bridge, library, getProjectName }) {
     const byPath = new Map();
     for (const entry of library.entries()) byPath.set(pathKey(entry.path), entry);
     let updated = 0;
+    const notes = [];
     for (const { item, filePath } of await bridge.findClipsUnder(SUITE_BIN)) {
       if (!filePath) continue;
       const entry = byPath.get(pathKey(filePath));
       if (!entry) continue;
       try {
-        if (await syncClip(item, entry)) updated++;
+        if (await syncClip(item, entry, notes)) updated++;
       } catch (err) {
         console.error('Editing Suite: syncing the Keywords of a clip failed', err);
       }
     }
+    noteAll(notes);
     return { updated };
   }
 
@@ -60,16 +73,18 @@ function createKeywordSync({ bridge, library, getProjectName }) {
     const key = pathKey(entry.path);
     let found = 0;
     let failed = 0;
+    const notes = [];
     for (const { item, filePath } of await bridge.findClipsUnder(SUITE_BIN)) {
       if (!filePath || pathKey(filePath) !== key) continue;
       found++;
       try {
-        if (!(await syncClip(item, entry))) failed++;
+        if (!(await syncClip(item, entry, notes))) failed++;
       } catch (err) {
         failed++;
         console.error('Editing Suite: syncing the Keywords of a clip failed', err);
       }
     }
+    noteAll(notes);
     return found > 0 && failed === 0;
   }
 

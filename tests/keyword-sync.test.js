@@ -13,7 +13,7 @@ function setup({ entries = [A, B], clips, projectName = 'Proj', syncImpl } = {})
   const library = {
     entries: () => entries.map((e) => ({ ...e })),
     get: (id) => { const e = entries.find((x) => x.id === id); return e ? { ...e } : null; },
-    noteSuiteTags: (id, tags) => { calls.note.push([id, tags]); },
+    noteSuiteTagsMany: (notes) => { calls.note.push(...notes.map((n) => [n.id, n.tags])); },
   };
   const bridge = {
     findClipsUnder: async (bin) => { calls.find.push(bin); return clips; },
@@ -82,4 +82,36 @@ test('syncEntry is false for an unknown entry, one not in the project, or a fail
   assert.equal(await s1.sync.syncEntry('nope'), false, 'unknown');
   const s2 = setup({ clips: [{ item: 'i-a', filePath: A.path }], syncImpl: () => false });
   assert.equal(await s2.sync.syncEntry('a'), false, 'write failed');
+});
+
+test('a whole-project sync of 200 clips writes library.json at most once', async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { createLibrary } = require('../plugin/core/library');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'es-ksync-'));
+  try {
+    const library = createLibrary(dir, { exists: () => true });
+    const clips = [];
+    for (let i = 0; i < 200; i++) {
+      const p = path.join(dir, 'Clip Grabber', `c${i}.mp4`);
+      library.add({ path: p, tags: ['B-roll', 'tag' + i] });
+      clips.push({ item: 'i' + i, filePath: p });
+    }
+    const real = fs.writeFileSync;
+    let saves = 0;
+    t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+      if (String(file).endsWith('library.json.tmp')) saves++;
+      return real.call(fs, file, ...rest);
+    });
+    const bridge = { findClipsUnder: async () => clips, syncKeywords: async () => true };
+    const sync = createKeywordSync({ bridge, library, getProjectName: async () => 'Proj' });
+    assert.deepEqual(await sync.syncOpenProject(), { updated: 200 });
+    assert.ok(saves <= 1, `saves: ${saves}`);
+    assert.deepEqual(library.findByPath(clips[7].filePath).suiteTagHistory, ['B-roll', 'tag7']);
+    // A second sync changes nothing and writes nothing.
+    assert.deepEqual(await sync.syncOpenProject(), { updated: 200 });
+    assert.ok(saves <= 1, `saves after an unchanged sync: ${saves}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

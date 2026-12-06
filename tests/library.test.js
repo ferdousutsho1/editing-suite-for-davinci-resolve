@@ -485,3 +485,48 @@ test('noteSuiteTags de-duplicates, keeps the newest 100, and reports an unknown 
   assert.equal(lib.noteSuiteTags('nope', ['a']), null);
   assert.throws(() => lib.noteSuiteTags(e.id, 'x'), /Invalid tags/);
 }));
+
+// Counts library.json writes (save() writes library.json.tmp, then renames it).
+function countSaves(t) {
+  const real = fs.writeFileSync;
+  let n = 0;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).endsWith('library.json.tmp')) n++;
+    return real.call(fs, file, ...rest);
+  });
+  return () => n;
+}
+
+test('noteSuiteTags with nothing new writes nothing', (t) => withDir((dir) => {
+  const lib = make(dir);
+  const e = lib.add(shelf(1));
+  lib.noteSuiteTags(e.id, ['a', 'b']);
+  const saves = countSaves(t);
+  assert.deepEqual(lib.noteSuiteTags(e.id, ['A', 'b']).suiteTagHistory, ['a', 'b']);
+  assert.deepEqual(lib.noteSuiteTags(e.id, []).suiteTagHistory, ['a', 'b']);
+  assert.equal(saves(), 0);
+  lib.noteSuiteTags(e.id, ['c']);
+  assert.equal(saves(), 1);
+}));
+
+test('noteSuiteTagsMany notes many entries with at most one write', (t) => withDir((dir) => {
+  const lib = make(dir);
+  const ids = Array.from({ length: 200 }, (_, i) => lib.add(shelf(i)).id);
+  const saves = countSaves(t);
+  assert.equal(lib.noteSuiteTagsMany(ids.map((id) => ({ id, tags: ['SFX', 'x'] }))), 200);
+  assert.equal(saves(), 1);
+  assert.deepEqual(make(dir).get(ids[199]).suiteTagHistory, ['SFX', 'x']);
+  // Nothing new: no write at all. Unknown ids are skipped.
+  assert.equal(lib.noteSuiteTagsMany([...ids.map((id) => ({ id, tags: ['sfx'] })), { id: 'nope', tags: ['a'] }]), 0);
+  assert.equal(saves(), 1);
+}));
+
+test('migrateBrollTag never pushes an entry past 20 tags and writes nothing when nothing changed', (t) => withDir((dir) => {
+  const lib = make(dir);
+  const full = Array.from({ length: 20 }, (_, i) => 't' + i);
+  const a = lib.add(fields(1, { tags: full }));
+  const saves = countSaves(t);
+  assert.equal(lib.migrateBrollTag(), 0);
+  assert.deepEqual(lib.get(a.id).tags, full);
+  assert.equal(saves(), 0);
+}));

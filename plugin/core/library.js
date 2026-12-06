@@ -124,6 +124,21 @@ function createLibrary(dir, {
     fs.renameSync(tmp, file);
   }
 
+  // Adds `cleaned` tags to e.suiteTagHistory; true when the history changed.
+  function noteInto(e, cleaned) {
+    const history = Array.isArray(e.suiteTagHistory) ? e.suiteTagHistory : [];
+    const have = new Set(history.map((x) => x.toLowerCase()));
+    const next = history.slice();
+    for (const t of cleaned) {
+      if (have.has(t.toLowerCase())) continue;
+      have.add(t.toLowerCase());
+      next.push(t);
+    }
+    if (next.length === history.length && next.length <= MAX_SUITE_TAG_HISTORY) return false;
+    e.suiteTagHistory = next.slice(-MAX_SUITE_TAG_HISTORY);
+    return true;
+  }
+
   // Newest first; entries is kept in that order, and ties keep insertion order.
   let entries = load();
 
@@ -264,8 +279,9 @@ function createLibrary(dir, {
         .map(view);
     },
 
-    // Adds the B-roll tag to every B-roll entry that lacks it. The caller runs this once
-    // (guarded by the `tagsMigrated` setting). Returns how many entries changed.
+    // Adds the B-roll tag to every B-roll entry that lacks it, unless the entry already
+    // has the most tags allowed. The caller runs this once (guarded by the `tagsMigrated`
+    // setting). Writes only when something changed; returns how many entries changed.
     migrateBrollTag() {
       const tag = CATEGORIES.broll.label;
       let changed = 0;
@@ -273,6 +289,7 @@ function createLibrary(dir, {
         if (e.kind !== 'broll') continue;
         const tags = e.tags || [];
         if (tags.some((x) => x.toLowerCase() === tag.toLowerCase())) continue;
+        if (tags.length >= MAX_TAGS) continue;
         e.tags = [...tags, tag];
         changed++;
       }
@@ -281,22 +298,26 @@ function createLibrary(dir, {
     },
 
     // Remembers the tags the user gave this entry from the suite's shared tag list:
-    // de-duplicated, the newest 100 kept.
+    // de-duplicated, the newest 100 kept. Writes only when the history changed.
     noteSuiteTags(id, tags) {
       const cleaned = normalizeTags(tags, MAX_SUITE_TAG_HISTORY);
       const e = entries.find((x) => x.id === id);
       if (!e) return null;
-      const history = Array.isArray(e.suiteTagHistory) ? e.suiteTagHistory : [];
-      const have = new Set(history.map((x) => x.toLowerCase()));
-      const next = history.slice();
-      for (const t of cleaned) {
-        if (have.has(t.toLowerCase())) continue;
-        have.add(t.toLowerCase());
-        next.push(t);
-      }
-      e.suiteTagHistory = next.slice(-MAX_SUITE_TAG_HISTORY);
-      save();
+      if (noteInto(e, cleaned)) save();
       return view(e);
+    },
+
+    // noteSuiteTags for many entries ([{id, tags}]) with at most one write, for a
+    // whole-project Keywords sync. Unknown ids are skipped. Returns how many changed.
+    noteSuiteTagsMany(notes) {
+      const cleaned = (Array.isArray(notes) ? notes : []).map((n) => [n && n.id, normalizeTags(n && n.tags, MAX_SUITE_TAG_HISTORY)]);
+      let changed = 0;
+      for (const [id, tags] of cleaned) {
+        const e = entries.find((x) => x.id === id);
+        if (e && noteInto(e, tags)) changed++;
+      }
+      if (changed) save();
+      return changed;
     },
 
     // One-time import of v1 settings.history. Runs only while library.json does
