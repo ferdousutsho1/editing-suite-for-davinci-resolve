@@ -49,6 +49,7 @@
     if (!audio) {
       audio = new Audio();
       audio.preload = 'none';
+      Shell.previewMedia(audio);
       audio.addEventListener('ended', stopPreview);
     }
     owner = who;

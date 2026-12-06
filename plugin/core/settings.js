@@ -25,6 +25,8 @@ function DEFAULTS(documentsDir) {
     imageDurationSec: 5,
     audioFades: { music: { in: 0, out: 1 }, sfx: { in: 0, out: 0 } },
     hideNonCommercial: false,
+    // How loud previews play in the suite's window, 0..1. Never touches Resolve.
+    previewVolume: 1,
     tags: CATEGORY_IDS.map((id) => DEFAULT_CATEGORY_TAGS[id]),
     categoryTags: Object.fromEntries(CATEGORY_IDS.map((id) => [id, [DEFAULT_CATEGORY_TAGS[id]]])),
     categoryColors: { ...DEFAULT_CATEGORY_COLORS },

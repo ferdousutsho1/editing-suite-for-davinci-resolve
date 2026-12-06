@@ -105,6 +105,16 @@ test('hideNonCommercial is a boolean', () => {
   bad('hideNonCommercial', 'yes');
 });
 
+test('previewVolume is 0 to 1', () => {
+  assert.deepEqual(ok({ previewVolume: 0 }), { previewVolume: 0 });
+  assert.deepEqual(ok({ previewVolume: 0.35 }), { previewVolume: 0.35 });
+  assert.deepEqual(ok({ previewVolume: 1 }), { previewVolume: 1 });
+  bad('previewVolume', -0.1);
+  bad('previewVolume', 1.5);
+  bad('previewVolume', '0.5');
+  bad('previewVolume', NaN);
+});
+
 test('tags are normalized, up to 200', () => {
   assert.deepEqual(ok({ tags: [' broll ', 'BROLL', 'city'] }), { tags: ['broll', 'city'] });
   assert.deepEqual(ok({ tags: Array.from({ length: 200 }, (_, i) => 't' + i) }).tags.length, 200);

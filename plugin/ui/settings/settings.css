@@ -124,3 +124,8 @@
 .set-login { display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-sm); }
 .set-login-text { flex: 1 1 auto; min-width: 0; }
 .set-login .btn--sm { height: 30px; flex-shrink: 0; }
+
+/* Preview volume */
+.set-volume { display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); max-width: 360px; }
+.set-volume-range { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
+.set-volume-value { min-width: 4ch; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }

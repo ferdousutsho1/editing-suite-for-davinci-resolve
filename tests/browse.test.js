@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
-const { BROWSE_SITES, allowedHost, acceptDownload, cleanText, cleanMeta, openBrowse } = require('../plugin/apps/open-shelf/browse');
+const { BROWSE_SITES, allowedHost, acceptDownload, cleanText, cleanMeta, captureTitle, openBrowse } = require('../plugin/apps/open-shelf/browse');
 const { createCaptures } = require('../plugin/apps/open-shelf/capture');
 
 const GiB = 1024 ** 3;
@@ -251,7 +251,7 @@ test('openBrowse: metadata that fails or never comes falls back to the file name
   h.sess.emit('will-download', {}, item, h.wc);
   item.emit('done', {}, 'completed');
   await new Promise((r) => setImmediate(r));
-  assert.equal(h.captured[0].suggested.title, 'cat-dance');
+  assert.equal(h.captured[0].suggested.title, 'Cat Dance');
   assert.equal(h.captured[0].suggested.creator, '');
   h.win.emit('closed');
   fs.rmSync(h.capturesDir, { recursive: true, force: true });
@@ -364,4 +364,26 @@ test('openBrowse: a download from another webContents on the same partition is c
   assert.deepEqual(h.captured, []);
   h.win.emit('closed');
   fs.rmSync(h.capturesDir, { recursive: true, force: true });
+});
+
+test('captureTitle: a list page’s generic title never names a download; the file name does', () => {
+  // Pixabay Music's list page: every track would get this title.
+  assert.equal(captureTitle({ filename: 'alexgrohl-energetic-action-sport-500409.mp3', pageTitle: 'Royalty-free music | Pixabay' }), 'Alexgrohl Energetic Action Sport');
+  assert.equal(captureTitle({ filename: 'freesound_community-whoosh-6316.mp3', pageTitle: 'Free Sound Effects Download - Pixabay' }), 'Whoosh');
+  // A search page names the search, not the track.
+  assert.equal(captureTitle({ filename: 'epic-cinematic-trailer-12345.mp3', pageTitle: 'Cinematic Music - Royalty Free Download | Pixabay' }), 'Epic Cinematic Trailer');
+});
+
+test('captureTitle: on the file’s own page the page title wins (it names the same thing)', () => {
+  assert.equal(captureTitle({ filename: 'alexgrohl-energetic-action-sport-500409.mp3', pageTitle: 'Energetic Action Sport | Royalty-free Music - Pixabay' }), 'Energetic Action Sport');
+  assert.equal(captureTitle({ filename: 'cat.gif', pageTitle: 'Dancing cat' }), 'Dancing cat');
+});
+
+test('captureTitle: a meaningless file name falls back to the page title, then the raw name', () => {
+  assert.equal(captureTitle({ filename: 'tenor.gif', pageTitle: 'Cat Dance GIF - Cat Dance - Discover & Share GIFs' }), 'Cat Dance GIF');
+  assert.equal(captureTitle({ filename: '3f9a1c2b7d4e.json', pageTitle: 'Loading Spinner - Free Animation | LottieFiles' }), 'Loading Spinner');
+  assert.equal(captureTitle({ filename: 'download.mp3', pageTitle: 'Royalty-free music | Pixabay' }), 'download');
+  assert.equal(captureTitle({ filename: '', pageTitle: '' }), 'Untitled');
+  // Mixed case in a file name is kept as written.
+  assert.equal(captureTitle({ filename: 'Big_Splash_v2.wav', pageTitle: '' }), 'Big Splash v2');
 });

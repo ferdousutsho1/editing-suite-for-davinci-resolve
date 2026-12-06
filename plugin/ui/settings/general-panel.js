@@ -79,6 +79,28 @@
       }, ctx.fail('the folder'));
     });
 
+    // Preview volume: heard at once while dragging, saved when let go. Previews only.
+    var volume = (function () {
+      var range = h('input', { id: 'set-volume', class: 'set-volume-range', type: 'range', min: '0', max: '100', step: '1' });
+      var out = h('output', { class: 'set-volume-value', for: 'set-volume' });
+      function show(pct) { out.textContent = pct + '%'; range.setAttribute('aria-valuetext', pct + '%'); }
+      range.addEventListener('input', function () {
+        show(Number(range.value));
+        Shell.setPreviewVolume(Number(range.value) / 100);
+      });
+      range.addEventListener('change', function () { save({ previewVolume: Number(range.value) / 100 }, 'the preview volume'); });
+      return {
+        el: h('div', { class: 'stack' },
+          h('label', { for: 'set-volume', class: 'field-label', text: 'Preview volume' }),
+          h('div', { class: 'set-volume' }, Shell.icon('volume', 15), range, out),
+          h('span', { class: 'hint', text: 'Only how loud previews play here. Clips in Resolve keep their own levels.' })),
+        set: function (v) {
+          var pct = Math.round((typeof v === 'number' && isFinite(v) ? v : 1) * 100);
+          range.value = String(pct);
+          show(pct);
+        },
+      };
+    })();
     var clip = toggleRow('set-clip', 'Watch the clipboard', 'Offer a link you copied when the window gets focus');
     clip.box.addEventListener('change', function () { save({ watchClipboard: clip.box.checked }, 'the setting'); });
 
@@ -160,6 +182,7 @@
     el.appendChild(importSeg.el);
     el.appendChild(scaleSeg.el);
     el.appendChild(h('div', { class: 'toggles' }, clipColor.row, marker.row, scenes.row, clip.row));
+    el.appendChild(volume.el);
     el.appendChild(h('div', { class: 'grow' }));
     el.appendChild(h('div', { class: 'tool-box' },
       h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text' }, ytTitle, ytDesc), ytBtn),
@@ -167,6 +190,7 @@
 
     function fill(s) {
       if (!s) return;
+      volume.set(s.previewVolume);
       var q = String(s.quality);
       if (QUALITIES.some(function (x) { return String(x[0]) === q; })) quality.value = q;
       rootText.textContent = s.globalRoot || '';

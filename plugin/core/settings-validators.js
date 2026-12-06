@@ -73,6 +73,7 @@ const SETTINGS_VALIDATORS = {
   imageDurationSec: (v) => num(v, MIN_IMAGE_SEC, MAX_IMAGE_SEC),
   audioFades: (v) => exactKeys(v, ['music', 'sfx'], (f) => exactKeys(f, ['in', 'out'], (n) => num(n, 0, MAX_FADE_SEC))),
   hideNonCommercial: bool,
+  previewVolume: (v) => num(v, 0, 1),
   tags: (v) => tagList(v, MAX_SHARED_TAGS),
   categoryTags: (v) => exactKeys(v, CATEGORY_IDS, (t) => tagList(t)),
   categoryColors: (v) => exactKeys(v, OPEN_SHELF_IDS, (c) => (CLIP_COLORS.includes(c) ? c : undefined)),

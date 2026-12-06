@@ -199,6 +199,7 @@ Open them with the gear on the rail (also reachable from the Library). It is one
 - Scene detection: on/off and sensitivity Low / Medium / High (thresholds 0.45 / 0.35 / 0.25; default on, Medium).
 - Tags: the suggestion list (add, rename, remove) and the default tag per category (Clip Grabber `B-roll`, Music `BGM`, SFX `SFX`, Videos `Stock Video`, Images `Stock Image`, GIFs `GIF`, Stickers `Sticker`). Tags are also written to the clip's Keywords in Resolve; the suite only ever removes keywords it wrote itself.
 - Watch the clipboard (default on): shows the "Paste link from clipboard" chip when you focus the window with a video link copied. Ctrl+V works either way.
+- Preview volume (default 100%): how loud previews play in the Editing Suite window (search results, the players). It never changes a clip's level in Resolve.
 - Update yt-dlp.
 
 Per-project folders are kept in the same file. The library is in `library.json` beside it.

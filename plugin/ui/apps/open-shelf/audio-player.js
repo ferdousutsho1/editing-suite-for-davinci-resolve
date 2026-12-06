@@ -51,6 +51,7 @@
 
     // ---- DOM ----------------------------------------------------------------------------
     var audio = h('audio', { preload: 'metadata' });
+    disposers.push(Shell.previewMedia(audio));
     var playBtn = h('button', { class: 'os-ap-play', type: 'button', 'aria-label': 'Play (Space)' }, Shell.icon('play', 18));
     var closeBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Close player', title: 'Close player (Esc)' },
       Shell.icon('x', 15, 2));

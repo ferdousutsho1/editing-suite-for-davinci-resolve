@@ -8,6 +8,7 @@
 //   Shell.on(name, fn) -> off; Shell.emit(name, payload)   e.g. 'library:changed'
 //   Shell.activate(appId)                                  switch apps from code
 //   Shell.confirm({title, message, confirmLabel, danger}) -> Promise<boolean>
+//   Shell.previewMedia(el) -> undo   plays an <audio>/<video> at the preview volume setting
 //
 //   registerApp({ id, name, icon, mount(el, suite) -> unmount })
 //   registerSettings(fill(el, suite, {appId}) -> cleanup)   the suite's one settings sheet
@@ -71,6 +72,7 @@
     image: [['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }], ['circle', { cx: 9, cy: 10, r: 1.8 }], ['path', { d: 'M21 16l-5-5-9 9' }]],
     wave: [['path', { d: 'M3 12h2' }], ['path', { d: 'M7 8v8' }], ['path', { d: 'M11 5v14' }], ['path', { d: 'M15 9v6' }], ['path', { d: 'M19 11v2' }]],
     play: [['path', { d: 'M8 5v14l11-7z', fill: 'currentColor' }]],
+    volume: [['path', { d: 'M4 9h4l5-4v14l-5-4H4z' }], ['path', { d: 'M16.5 8.5a5 5 0 0 1 0 7' }], ['path', { d: 'M19.5 5.5a9 9 0 0 1 0 13' }]],
     pause: [['rect', { x: 7, y: 5, width: 3.5, height: 14, rx: 1, fill: 'currentColor' }], ['rect', { x: 13.5, y: 5, width: 3.5, height: 14, rx: 1, fill: 'currentColor' }]],
   };
 
@@ -211,6 +213,25 @@
       try { fn(payload); } catch (err) { console.error(err); }
     });
   }
+
+  // ---- Preview volume -----------------------------------------------------
+
+  // How loud previews play in the suite's own window (the previewVolume setting, 0..1).
+  // Only the <audio>/<video> elements here: nothing in Resolve changes.
+  var previewVolume = 1;
+  var volumeEls = new Set();
+  function setPreviewVolume(v) {
+    if (typeof v !== 'number' || !isFinite(v)) return;
+    previewVolume = Math.min(1, Math.max(0, v));
+    volumeEls.forEach(function (el) { el.volume = previewVolume; });
+  }
+  // Plays `el` at the preview volume, now and after every change. Returns the undo.
+  function previewMedia(el) {
+    el.volume = previewVolume;
+    volumeEls.add(el);
+    return function () { volumeEls.delete(el); };
+  }
+  on('settings:changed', function (s) { if (s) setPreviewVolume(s.previewVolume); });
 
   // ---- Confirm dialog -----------------------------------------------------
 
@@ -361,6 +382,9 @@
       els.host.appendChild(h('p', { class: 'shell-error', text: 'The Editing Suite bridge is not available.' }));
       return;
     }
+    Promise.resolve(window.suite.settings && window.suite.settings.get()).then(function (s) {
+      if (s) setPreviewVolume(s.previewVolume);
+    }, function () { /* full volume, as before */ });
     if (apps.length) activate(apps[0].id);
   }
 
@@ -393,6 +417,9 @@
     activate: activate,
     on: on,
     emit: emit,
+    previewMedia: previewMedia,
+    setPreviewVolume: setPreviewVolume,
+    get previewVolume() { return previewVolume; },
     confirm: confirm,
     h: h,
     clear: clear,

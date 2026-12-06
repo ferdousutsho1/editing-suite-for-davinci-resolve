@@ -118,6 +118,7 @@
 
     var scrub = CG.createScrubber({ onWindow: onWindow, onHandles: onHandles, onSeek: onScrubSeek });
     disposers.push(scrub.dispose);
+    disposers.push(Shell.previewMedia(video));
     var foot = h('div', { class: 'pl-foot' });
 
     var footCtl = null; // {setShuttle} for the current mode's footer

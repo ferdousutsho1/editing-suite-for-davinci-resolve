@@ -49,6 +49,7 @@ test('DEFAULTS: shape', () => {
     imageDurationSec: 5,
     audioFades: { music: { in: 0, out: 1 }, sfx: { in: 0, out: 0 } },
     hideNonCommercial: false,
+    previewVolume: 1,
     tags: ['B-roll', 'BGM', 'SFX', 'Stock Video', 'Stock Image', 'GIF', 'Sticker'],
     categoryTags: {
       broll: ['B-roll'], music: ['BGM'], sfx: ['SFX'], video: ['Stock Video'],

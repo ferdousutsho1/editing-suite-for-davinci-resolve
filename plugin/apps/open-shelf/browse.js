@@ -85,7 +85,50 @@ function cleanMeta(raw) {
   return { title: cleanText(r.ogTitle) || cleanText(r.title), creator: cleanText(r.author) };
 }
 
-const safeOpenExternal = (openExternal, url) => {
+// ---- A capture's title
+// The page's title only names the file on the file's own page; on a list or search page
+// it is the same generic text for every download. So the download's file name decides,
+// and the page title wins only when it names the same thing (it has nicer spelling).
+
+// Page-title pieces that name the site or the kind of page, never the file.
+const GENERIC_SEGMENT = [
+  /^(pixabay|tenor|lottiefiles|giphy)$/i, /royalty[\s-]*free/i, /\bfree\b.*\b(download|music|sounds?|stock|animations?|gifs?|effects?)\b/i,
+  /^download\b/i, /discover (&|and) share/i, /^(gifs?|stickers?|music|sound effects?|animations?)$/i,
+];
+// File names that say nothing about the file.
+const GENERIC_NAME = /^(download|file|audio|sound|music|video|image|animation|untitled|tenor|giphy|media|output|clip|track|lottie|data|preview)$/i;
+
+// The first piece of a page title that isn't about the site: "Rain - Royalty-free Music | Pixabay" -> "Rain".
+function pageTitleName(title) {
+  const parts = cleanText(title).split(/\s+[|–—-]\s+/).map((p) => p.trim()).filter(Boolean);
+  return parts.find((p) => !GENERIC_SEGMENT.some((re) => re.test(p))) || '';
+}
+
+// A download's file name as words: "alexgrohl-epic-cinematic-trailer-500409.mp3" ->
+// "Alexgrohl Epic Cinematic Trailer". '' when it is a hash, an id or a generic word.
+function fileTitleName(filename) {
+  let base = path.parse(cleanText(filename)).name;
+  base = base.replace(/^freesound_community[-_]/i, '').replace(/[-_ ]+\d+$/, '');
+  const words = base.replace(/[-_.+]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const letters = (words.match(/\p{L}/gu) || []).length;
+  if (letters < 3 || GENERIC_NAME.test(words) || /^[0-9a-f\s]{8,}$/i.test(words)) return '';
+  return words === words.toLowerCase() ? words.replace(/(^|\s)(\p{L})/gu, (_m, s, c) => s + c.toUpperCase()) : words;
+}
+
+const slugOf = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function captureTitle({ filename, pageTitle } = {}) {
+  const fromPage = pageTitleName(pageTitle);
+  const fromFile = fileTitleName(filename);
+  if (fromFile && fromPage) {
+    const a = slugOf(fromFile);
+    const b = slugOf(fromPage);
+    return a.includes(b) || b.includes(a) ? fromPage : fromFile;
+  }
+  return fromFile || fromPage || path.parse(cleanText(filename)).name || 'Untitled';
+}
+
+const safeOpenExternal =(openExternal, url) => {
   try {
     const u = new URL(String(url));
     if (u.protocol === 'https:' || u.protocol === 'http:') openExternal(u.toString());
@@ -184,7 +227,7 @@ function openBrowse(siteId, {
       const meta = await metaP;
       const suggested = {
         category: site.category,
-        title: meta.title || path.parse(cleanText(item.getFilename())).name || 'Untitled',
+        title: captureTitle({ filename: item.getFilename(), pageTitle: meta.title }),
         creator: meta.creator,
         licenceCode: site.licence,
         pageUrl: /^https:/i.test(pageUrl) ? pageUrl : '',
@@ -224,4 +267,4 @@ async function readMeta(wc) {
   }
 }
 
-module.exports = { BROWSE_SITES, MEDIA_EXTS, allowedHost, acceptDownload, cleanText, cleanMeta, openBrowse };
+module.exports = { BROWSE_SITES, MEDIA_EXTS, allowedHost, acceptDownload, cleanText, cleanMeta, captureTitle, openBrowse };

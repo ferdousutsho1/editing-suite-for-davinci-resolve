@@ -42,6 +42,7 @@
       var poster = OS.previewUrl(item.thumbnail);
       if (poster) v.poster = poster;
       v.src = url;
+      disposers.push(Shell.previewMedia(v));
       disposers.push(function () { v.pause(); v.removeAttribute('src'); v.load(); });
       box.appendChild(v);
     } else {
