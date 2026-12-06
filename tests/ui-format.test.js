@@ -651,3 +651,38 @@ test('legacyMoved: the toast after a move, from what Resolve moved', () => {
   assert.equal(LB.legacyMoved(1), 'Moved 1 clip into Editing Suite › Clip Grabber.');
   assert.equal(LB.legacyMoved(0), 'Nothing to move: the bin is already empty.');
 });
+
+test('createLegacyChecker: a failing legacyState is asked at most twice per project, then one give-up', async () => {
+  let calls = 0;
+  const gaveUp = [];
+  const states = [];
+  const check = LB.createLegacyChecker({
+    legacyState: async () => { calls++; throw new Error('Resolve busy'); },
+    onState: (s, p) => states.push(p),
+    onGiveUp: (p) => gaveUp.push(p),
+  });
+  for (let i = 0; i < 20; i++) await check('Proj'); // every 1.5 s context poll
+  assert.equal(calls, 2);
+  assert.deepEqual(gaveUp, ['Proj']);
+  assert.deepEqual(states, []);
+  assert.equal(LB.GAVE_UP, 'Couldn’t check the old YouTube B-Roll bin.');
+});
+
+test('createLegacyChecker: one answer per project; another project is checked on its own; a retry can succeed', async () => {
+  const asked = [];
+  let fail = true;
+  const check = LB.createLegacyChecker({
+    legacyState: async () => { asked.push(1); if (fail) { fail = false; throw new Error('x'); } return { exists: false }; },
+    onState: (s, p) => asked.push(p),
+    onGiveUp: () => assert.fail('no give-up after one failure'),
+  });
+  await check('A'); // fails
+  await check('A'); // retried, answers
+  await check('A'); // done
+  await check(null);
+  await check('B');
+  assert.deepEqual(asked, [1, 1, 'A', 1, 'B']);
+  // While a dialog is open nothing is asked.
+  const busy = LB.createLegacyChecker({ legacyState: async () => assert.fail('asked'), onState() {}, onGiveUp() {}, isBusy: () => true });
+  await busy('C');
+});

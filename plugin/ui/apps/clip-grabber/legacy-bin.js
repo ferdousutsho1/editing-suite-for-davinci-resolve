@@ -7,7 +7,9 @@
 // again); Not now calls bins:declineLegacy (main records it: not asked again). Esc
 // closes it without recording anything (asked again next session).
 //
-// CG.checkLegacyBin(suite, projectName) -> checks once per project per session.
+// CG.checkLegacyBin(suite, projectName) -> checks once per project per session; a failed
+// bins:legacyState is tried once more on a later context read, then given up with one toast.
+// A failed Not now keeps the dialog open (with an error toast), like a failed move.
 // The pure part (legacyPrompt, legacyMoved) also loads in the node tests.
 (function () {
   var isNode = typeof module !== 'undefined' && module.exports;
@@ -30,13 +32,46 @@
     return n > 0 ? 'Moved ' + clips(n) + ' into ' + TARGET + '.' : 'Nothing to move: the bin is already empty.';
   }
 
-  if (isNode) { module.exports = { legacyPrompt: legacyPrompt, legacyMoved: legacyMoved }; return; }
+  var MAX_TRIES = 2;
+  var GAVE_UP = 'Couldn’t check the old YouTube B-Roll bin.';
+
+  // Which projects were checked this session. check(projectName) asks deps.legacyState()
+  // once per project; a failure frees the project for one more try, and after the second
+  // failure deps.onGiveUp(projectName) runs once and the project is left alone.
+  // deps: {legacyState() -> Promise<state>, onState(state, projectName), onGiveUp(projectName, err), isBusy()?}
+  function createLegacyChecker(deps) {
+    var done = new Set();
+    var inFlight = new Set();
+    var failures = {};
+    return function check(projectName) {
+      if (projectName == null || done.has(projectName) || inFlight.has(projectName)) return;
+      if (deps.isBusy && deps.isBusy()) return;
+      inFlight.add(projectName);
+      return Promise.resolve().then(function () { return deps.legacyState(); }).then(function (state) {
+        inFlight.delete(projectName);
+        done.add(projectName);
+        deps.onState(state, projectName);
+      }, function (err) {
+        inFlight.delete(projectName);
+        failures[projectName] = (failures[projectName] || 0) + 1;
+        if (failures[projectName] >= MAX_TRIES) {
+          done.add(projectName);
+          deps.onGiveUp(projectName, err);
+        }
+      });
+    };
+  }
+
+  if (isNode) {
+    module.exports = { legacyPrompt: legacyPrompt, legacyMoved: legacyMoved, createLegacyChecker: createLegacyChecker, GAVE_UP: GAVE_UP };
+    return;
+  }
 
   var Shell = globalThis.Shell;
   var CG = (globalThis.ClipGrabber = globalThis.ClipGrabber || {});
   var h = Shell.h;
-  var checked = new Set(); // project names already checked this session
   var open = false;
+  var checker = null; // createLegacyChecker over the suite it was first called with
 
   function showDialog(suite, prompt) {
     open = true;
@@ -105,7 +140,8 @@
         close();
         Shell.toast('OK — this project won’t be asked again.', { kind: 'info' });
       }, function (err) {
-        close();
+        setBusy(false);
+        notNow.focus();
         Shell.toast("Couldn't save your answer: " + Shell.errorText(err), { kind: 'error' });
       });
     });
@@ -115,14 +151,21 @@
   }
 
   CG.checkLegacyBin = function (suite, projectName) {
-    if (projectName == null || open || checked.has(projectName) || !suite.bins) return;
-    checked.add(projectName);
-    suite.bins.legacyState().then(function (state) {
-      var prompt = legacyPrompt(state);
-      if (prompt && !open) showDialog(suite, prompt);
-    }, function (err) {
-      checked.delete(projectName); // try again on a later context read
-      console.error('bins.legacyState failed', err);
-    });
+    if (!suite.bins) return;
+    if (!checker) {
+      checker = createLegacyChecker({
+        legacyState: function () { return suite.bins.legacyState(); },
+        isBusy: function () { return open; },
+        onState: function (state) {
+          var prompt = legacyPrompt(state);
+          if (prompt && !open) showDialog(suite, prompt);
+        },
+        onGiveUp: function (name, err) {
+          console.error('bins.legacyState failed', err);
+          Shell.toast(GAVE_UP, { kind: 'error' });
+        },
+      });
+    }
+    checker(projectName);
   };
 })();
