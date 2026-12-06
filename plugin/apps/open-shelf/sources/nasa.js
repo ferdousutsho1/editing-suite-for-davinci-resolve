@@ -60,13 +60,20 @@ function renditionsFrom(manifest, category) {
   }
   // original, large, medium; anything else (audio bitrates) keeps the manifest's order.
   found.sort((a, b) => (SIZE_RANK[a.tag] ?? 3) - (SIZE_RANK[b.tag] ?? 3));
-  return found.map(({ tag, ext, url }) => rendition({ id: tag, label: SIZE_LABEL[tag] || tag, url, ext }));
+  // A tag can come in two formats (~orig.mp3 and ~orig.wav), so the id is tag and ext,
+  // and the label names the format when the tag repeats.
+  const count = {};
+  for (const f of found) count[f.tag] = (count[f.tag] || 0) + 1;
+  return found.map(({ tag, ext, url }) => {
+    const label = SIZE_LABEL[tag] || tag;
+    return rendition({ id: `${tag}-${ext}`, label: count[tag] > 1 ? `${label} (${ext.toUpperCase()})` : label, url, ext });
+  });
 }
 
 function previewFor(manifest, renditions, category) {
   if (category === 'sfx') return renditions.length ? { kind: 'audio', url: renditions[0].url } : null;
   if (category === 'image') {
-    const r = renditions.find((x) => x.id === 'medium') || renditions.find((x) => x.id === 'large');
+    const r = renditions.find((x) => x.id.startsWith('medium-')) || renditions.find((x) => x.id.startsWith('large-'));
     return r && /^(jpg|png|gif)$/.test(r.ext) ? { kind: 'image', url: r.url } : null;
   }
   // A small file of the video, from the manifest even if it is not one of the renditions.

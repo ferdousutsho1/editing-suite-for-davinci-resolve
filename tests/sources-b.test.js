@@ -196,9 +196,9 @@ test('nasa video: the first item maps to the exact Result; the asset manifest gi
   assert.equal(v.licence.code, 'nasa');
   assert.equal(v.licence.creditLine, '');
   assert.deepEqual(v.renditions.map((x) => ({ ...x })), [
-    { id: 'orig', label: 'Original', url: `${base}~orig.mp4`, ext: 'mp4', width: null, height: null, fps: null, sizeBytes: null, auth: null },
-    { id: 'large', label: 'Large', url: `${base}~large.mp4`, ext: 'mp4', width: null, height: null, fps: null, sizeBytes: null, auth: null },
-    { id: 'medium', label: 'Medium', url: `${base}~medium.mp4`, ext: 'mp4', width: null, height: null, fps: null, sizeBytes: null, auth: null },
+    { id: 'orig-mp4', label: 'Original', url: `${base}~orig.mp4`, ext: 'mp4', width: null, height: null, fps: null, sizeBytes: null, auth: null },
+    { id: 'large-mp4', label: 'Large', url: `${base}~large.mp4`, ext: 'mp4', width: null, height: null, fps: null, sizeBytes: null, auth: null },
+    { id: 'medium-mp4', label: 'Medium', url: `${base}~medium.mp4`, ext: 'mp4', width: null, height: null, fps: null, sizeBytes: null, auth: null },
   ]);
 });
 
@@ -226,7 +226,7 @@ test('nasa image: original, large and medium, with a preview and a thumbnail on 
   const p = r.items[0];
   const base = 'https://images-assets.nasa.gov/image/PIA18033/PIA18033';
   assert.deepEqual(p.renditions.map((x) => [x.id, x.ext, x.url]), [
-    ['orig', 'tif', `${base}~orig.tif`], ['large', 'jpg', `${base}~large.jpg`], ['medium', 'jpg', `${base}~medium.jpg`],
+    ['orig-tif', 'tif', `${base}~orig.tif`], ['large-jpg', 'jpg', `${base}~large.jpg`], ['medium-jpg', 'jpg', `${base}~medium.jpg`],
   ]);
   assert.equal(p.category, 'image');
   assert.equal(p.creator, 'JPL');
@@ -234,7 +234,7 @@ test('nasa image: original, large and medium, with a preview and a thumbnail on 
   assert.deepEqual(p.preview, { kind: 'image', url: `${base}~medium.jpg` });
 });
 
-test('nasa audio: only .mp3 and .wav files, de-duplicated, original first, previewing the first one', async () => {
+test('nasa audio: only .mp3 and .wav files, de-duplicated, original first, ids unique per format, previewing the first one', async () => {
   const manifest = 'https://images-assets.nasa.gov/audio/Ep433_Callsign%20White%20Flight/collection.json';
   const http = nasaHttp(fixture('nasa-search-audio.json'), { [manifest]: fixture('nasa-manifest-audio.json') });
   const r = await nasa.search({ query: 'apollo', category: 'sfx', page: 1, filters: {}, secrets: fakeSecrets(), http });
@@ -242,7 +242,8 @@ test('nasa audio: only .mp3 and .wav files, de-duplicated, original first, previ
   const base = 'https://images-assets.nasa.gov/audio/Ep433_Callsign%20White%20Flight/Ep433_Callsign%20White%20Flight';
   assert.equal(a.category, 'sfx');
   assert.deepEqual(a.renditions.map((x) => [x.id, x.label, x.ext, x.url]), [
-    ['orig', 'Original', 'mp3', `${base}~orig.mp3`], ['128k', '128k', 'mp3', `${base}~128k.mp3`],
+    ['orig-mp3', 'Original (MP3)', 'mp3', `${base}~orig.mp3`], ['orig-wav', 'Original (WAV)', 'wav', `${base}~orig.wav`],
+    ['128k-mp3', '128k', 'mp3', `${base}~128k.mp3`],
   ]);
   assert.deepEqual(a.preview, { kind: 'audio', url: `${base}~orig.mp3` });
   assert.equal(a.thumbnail, '');
