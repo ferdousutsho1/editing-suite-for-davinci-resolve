@@ -70,9 +70,12 @@ function binPath(categoryId) {
   return c.app === 'open-shelf' ? [SUITE_BIN, 'Open Shelf', c.bin] : [SUITE_BIN, c.bin];
 }
 
-// `<title> [<source>-<sourceId>].<ext>`; the ext may come with its dot.
-function buildShelfFilename(title, source, sourceId, ext) {
-  return `${sanitizeFilename(title)} [${source}-${sourceId}].${String(ext).replace(/^\./, '')}`;
+// `<title> [<source>-<sourceId>-<rendition>].<ext>`; the ext may come with its dot. The
+// rendition keeps two versions of one item (720p and 4K) apart. Files saved before it
+// was added (`<title> [<source>-<sourceId>].<ext>`) stay where they are: the library
+// finds them by path.
+function buildShelfFilename(title, source, sourceId, rendition, ext) {
+  return `${sanitizeFilename(title)} [${source}-${sourceId}-${rendition}].${String(ext).replace(/^\./, '')}`;
 }
 
 // Clip Grabber's folder for a project's downloads. The old per-bin folder name is

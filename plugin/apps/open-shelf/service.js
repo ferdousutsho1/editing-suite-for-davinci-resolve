@@ -68,7 +68,7 @@ function safeExt(ext, url) {
   for (const e of [normExt(ext), urlExt(url)]) if (SAFE_EXT.test(e)) return e;
   return 'bin';
 }
-// A source or source id as it may appear in a file name.
+// A source, source id or rendition id as it may appear in a file name.
 function safeId(value) {
   const v = String(value == null ? '' : value);
   if (SAFE_ID.test(v)) return v;
@@ -204,7 +204,7 @@ function createShelfService({
     const alphas = item.category === 'gif' && ['gif', 'webp'].includes(item.ext) ? [true, false] : [ANIMATED.has(item.category)];
     for (const hasAlpha of alphas) {
       const plan = planConversion({ category: item.category, ext: item.ext, hasAlpha });
-      const p = path.join(destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), plan.outExt));
+      const p = path.join(destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), safeId(item.rendition), plan.outExt));
       if (fs.existsSync(p)) return { path: p, plan };
     }
     return null;
@@ -340,7 +340,7 @@ function createShelfService({
           ready = path.join(tmpDir, `converted.${plan.outExt}`);
           await convert(plan, item, source, ready, tmpDir, signal);
         }
-        const target = path.join(job.destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), plan.outExt));
+        const target = path.join(job.destDir, buildShelfFilename(item.title, safeId(item.source), safeId(item.sourceId), safeId(item.rendition), plan.outExt));
         assertDirectlyIn(target, job.destDir);
         await copyNoOverwrite(fs.promises, ready, target);
         filed = { path: target, plan };

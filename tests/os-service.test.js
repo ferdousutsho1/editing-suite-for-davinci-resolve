@@ -21,7 +21,10 @@ const RESULTS = {
     creatorUrl: 'https://www.pexels.com/@ann', sourceUrl: 'https://www.pexels.com/video/ocean-9/',
     thumbnail: 'https://images.pexels.com/9.jpg', duration: 12, width: 1920, height: 1080,
     licence: { ...named('pexels'), creditLine: '' },
-    renditions: [rendition('hd', 'https://videos.pexels.com/9-hd.mp4', 'mp4', { width: 1920, height: 1080, fps: 25 })],
+    renditions: [
+      rendition('hd', 'https://videos.pexels.com/9-hd.mp4', 'mp4', { width: 1920, height: 1080, fps: 25 }),
+      rendition('uhd', 'https://videos.pexels.com/9-uhd.mp4', 'mp4', { width: 3840, height: 2160, fps: 25 }),
+    ],
   },
   'giphy:s1': {
     source: 'giphy', sourceId: 's1', category: 'sticker', title: 'Wave', creator: 'Gif Co',
@@ -145,11 +148,11 @@ function setup({ http = fakeHttp(), runOpts, library = fakeLibrary(), token = 't
 
 const tmpGone = (dest) => !fs.existsSync(path.join(dest, '.editingsuite-tmp', 'job-1'));
 
-test('a Pexels rendition lands at <dest>\\Ocean [pexels-9].mp4 as a Stock Video entry', async () => {
+test('a Pexels rendition lands at <dest>\\Ocean [pexels-9-hd].mp4 as a Stock Video entry', async () => {
   const { run, dest, library, enqueued, http, calls } = setup();
   const progress = [];
   const r = await run({ resultId: 'pexels:9', renditionId: 'hd' }, { onProgress: (p) => progress.push(p) });
-  const file = path.join(dest, 'Ocean [pexels-9].mp4');
+  const file = path.join(dest, 'Ocean [pexels-9-hd].mp4');
   assert.equal(r.path, file);
   assert.equal(r.entryId, 'entry-1');
   assert.equal(fs.readFileSync(file, 'utf8'), 'DATA');
@@ -188,7 +191,7 @@ test('a GIPHY sticker is converted to ProRes 4444 .mov with hasAlpha, and the GI
   const { run, dest, library, calls } = setup();
   const progress = [];
   const r = await run({ resultId: 'giphy:s1', renditionId: 'gif' }, { onProgress: (p) => progress.push(p) });
-  assert.equal(r.path, path.join(dest, 'Wave [giphy-s1].mov'));
+  assert.equal(r.path, path.join(dest, 'Wave [giphy-s1-gif].mov'));
   assert.equal(fs.readFileSync(r.path, 'utf8'), 'CONVERTED');
   const convert = calls.find((c) => c.args.includes('prores_ks'));
   assert.ok(convert.args.join(' ').includes('-profile:v 4444 -pix_fmt yuva444p10le'));
@@ -197,18 +200,18 @@ test('a GIPHY sticker is converted to ProRes 4444 .mov with hasAlpha, and the GI
   assert.equal(library.added[0].kind, 'sticker');
   assert.deepEqual(library.added[0].tags, ['Sticker']);
   assert.ok(progress.some((p) => p.phase === 'converting'));
-  assert.deepEqual(fs.readdirSync(dest), ['Wave [giphy-s1].mov']);
+  assert.deepEqual(fs.readdirSync(dest), ['Wave [giphy-s1-gif].mov']);
 });
 
 test('a GIF is measured for alpha: transparent -> .mov, opaque -> H.264 .mp4', async () => {
   const clear = setup({ runOpts: { alphaYmin: [255, 255, 0] } });
   const a = await clear.run({ resultId: 'giphy:g1', renditionId: 'gif' });
-  assert.equal(path.basename(a.path), 'Cat [giphy-g1].mov');
+  assert.equal(path.basename(a.path), 'Cat [giphy-g1-gif].mov');
   assert.equal(clear.library.added[0].hasAlpha, true);
 
   const opaque = setup({ runOpts: { alphaYmin: [255, 255] } });
   const b = await opaque.run({ resultId: 'giphy:g1', renditionId: 'gif' });
-  assert.equal(path.basename(b.path), 'Cat [giphy-g1].mp4');
+  assert.equal(path.basename(b.path), 'Cat [giphy-g1-gif].mp4');
   assert.equal(opaque.library.added[0].hasAlpha, false);
   const h264 = opaque.calls.find((c) => c.args.includes('libx264'));
   assert.ok(h264.args.join(' ').includes('-pix_fmt yuv420p'));
@@ -217,7 +220,7 @@ test('a GIF is measured for alpha: transparent -> .mov, opaque -> H.264 .mp4', a
 test('Ogg music is converted to WAV and probed for its duration', async () => {
   const { run, library } = setup();
   const r = await run({ resultId: 'jam:1', renditionId: 'ogg' });
-  assert.equal(path.basename(r.path), 'Song [jam-1].wav');
+  assert.equal(path.basename(r.path), 'Song [jam-1-ogg].wav');
   assert.equal(library.added[0].duration, 3.5);
   assert.equal(library.added[0].kind, 'music');
   assert.deepEqual(library.added[0].tags, ['BGM']);
@@ -276,7 +279,7 @@ test('an unknown result or rendition is refused; the renderer never names a URL'
 
 test('an earlier download in the same folder is reused; one in another folder is copied', async () => {
   const other = fs.mkdtempSync(path.join(os.tmpdir(), 'os-service-other-'));
-  const otherFile = path.join(other, 'Ocean [pexels-9].mp4');
+  const otherFile = path.join(other, 'Ocean [pexels-9-hd].mp4');
   fs.writeFileSync(otherFile, 'OLD');
   const old = {
     id: 'old', path: otherFile, source: 'pexels', sourceId: '9', rendition: 'hd', app: 'open-shelf', kind: 'video',
@@ -284,7 +287,7 @@ test('an earlier download in the same folder is reused; one in another folder is
   };
   const copy = setup({ library: fakeLibrary([old]) });
   const r = await copy.run({ resultId: 'pexels:9', renditionId: 'hd' });
-  assert.equal(r.path, path.join(copy.dest, 'Ocean [pexels-9].mp4'));
+  assert.equal(r.path, path.join(copy.dest, 'Ocean [pexels-9-hd].mp4'));
   assert.equal(fs.readFileSync(r.path, 'utf8'), 'OLD');
   assert.equal(copy.http.requests.length, 0);
   assert.deepEqual(copy.library.added[0].tags, ['Stock Video', 'beach']);
@@ -298,9 +301,23 @@ test('an earlier download in the same folder is reused; one in another folder is
   assert.equal(same.library.added.length, 0);
 });
 
+test('two renditions of one item with the same ext land as two files and two entries', async () => {
+  const { run, dest, http, library } = setup();
+  const a = await run({ resultId: 'pexels:9', renditionId: 'hd' });
+  const b = await run({ resultId: 'pexels:9', renditionId: 'uhd' });
+  assert.notEqual(a.path, b.path);
+  assert.equal(path.basename(a.path), 'Ocean [pexels-9-hd].mp4');
+  assert.equal(path.basename(b.path), 'Ocean [pexels-9-uhd].mp4');
+  assert.deepEqual(fs.readdirSync(dest).sort(), ['Ocean [pexels-9-hd].mp4', 'Ocean [pexels-9-uhd].mp4']);
+  assert.equal(http.requests.length, 2, 'the second rendition is downloaded, not taken for the first');
+  assert.deepEqual(library.added.map((e) => [e.rendition, path.basename(e.path)]), [
+    ['hd', 'Ocean [pexels-9-hd].mp4'], ['uhd', 'Ocean [pexels-9-uhd].mp4'],
+  ]);
+});
+
 test('a file already at the final name counts as downloaded', async () => {
   const { run, dest, http, library } = setup();
-  const file = path.join(dest, 'Ocean [pexels-9].mp4');
+  const file = path.join(dest, 'Ocean [pexels-9-hd].mp4');
   fs.writeFileSync(file, 'MINE');
   const r = await run({ resultId: 'pexels:9', renditionId: 'hd' });
   assert.equal(r.path, file);
@@ -338,7 +355,7 @@ test('a capture skips the download, is named by its content, and its file is not
     meta: { title: 'Calm Piano', licenceCode: 'pixabay' },
   });
   assert.equal(http.requests.length, 0);
-  assert.match(path.basename(r.path), /^Calm Piano \[pixabay-music-[0-9a-f]{12}\]\.mp3$/);
+  assert.match(path.basename(r.path), /^Calm Piano \[pixabay-music-[0-9a-f]{12}-capture\]\.mp3$/);
   assert.equal(path.dirname(r.path), dest);
   assert.equal(fs.readFileSync(r.path, 'utf8'), 'MP3DATA');
   assert.equal(fs.existsSync(file), false, 'the captured temp file is gone');
@@ -396,12 +413,12 @@ test('remote ext and ids never steer a file out of destDir', async () => {
   const climb = setup();
   const a = await climb.run({ resultId: 'evil:1', renditionId: 'climb' });
   assert.equal(path.dirname(a.path), climb.dest);
-  assert.equal(path.basename(a.path), 'Evil [evil-1].mp4', 'the ext comes from the URL instead');
+  assert.equal(path.basename(a.path), 'Evil [evil-1-climb].mp4', 'the ext comes from the URL instead');
 
   const ads = setup();
   const b = await ads.run({ resultId: 'evil:1', renditionId: 'ads' });
   assert.equal(path.dirname(b.path), ads.dest);
-  assert.equal(path.basename(b.path), 'Evil [evil-1].bin', 'no NTFS alternate data stream');
+  assert.equal(path.basename(b.path), 'Evil [evil-1-ads].bin', 'no NTFS alternate data stream');
 
   const id = setup();
   const c = await id.run({ resultId: 'evil:../../x', renditionId: 'a' });

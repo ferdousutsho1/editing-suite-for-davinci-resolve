@@ -134,9 +134,9 @@ test('binPath: the Resolve bin path of a category', () => {
   assert.throws(() => binPath('nope'), /Unknown category/);
 });
 
-test('buildShelfFilename: title [source-id].ext, title sanitized', () => {
-  assert.equal(buildShelfFilename('Whoosh: big/fast', 'freesound', '123', 'wav'), 'Whoosh big fast [freesound-123].wav');
-  assert.equal(buildShelfFilename('Rain', 'pixabay', 'a1', '.mp3'), 'Rain [pixabay-a1].mp3');
+test('buildShelfFilename: title [source-id-rendition].ext, title sanitized', () => {
+  assert.equal(buildShelfFilename('Whoosh: big/fast', 'freesound', '123', 'original', 'wav'), 'Whoosh big fast [freesound-123-original].wav');
+  assert.equal(buildShelfFilename('Rain', 'pixabay', 'a1', 'mp3', '.mp3'), 'Rain [pixabay-a1-mp3].mp3');
 });
 
 test('CATEGORIES: frozen, the 7 ids with app, folder, bin and label', () => {
