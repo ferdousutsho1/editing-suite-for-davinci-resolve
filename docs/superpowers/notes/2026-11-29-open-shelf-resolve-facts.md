@@ -25,7 +25,10 @@ A still (`still.png`) imports as `Type 'Still'`, `FPS 24` (the project rate), `F
 A WAV or MP3 imports as `Type 'Audio'`, `FPS 24` (the project rate), `Frames ''` (empty), `Duration '00:00:03:00'`.
 - `AppendToTimeline({startFrame: 0, endFrame: 45, mediaType: 2, trackIndex: 2})` on the 30 fps timeline gave **56** frames = `floor(45 × 30 / 24)`. So audio `startFrame`/`endFrame` are **source frames at the clip's reported FPS** (the project rate), and the placed length follows the same floor rule.
 - `Frames` is empty, so compute `clipFrames = round(durationSeconds × clipFps)` from the `Duration` timecode, with the timecode read at the clip FPS.
-- The 23.976 fps timeline check is **not measured**: Resolve closed during that script (see the Lottie heading).
+- The 23.976 fps timeline check is **not measured**: Resolve closed during that script (see the Lottie heading). On 2026-12-06, `Timeline.SetSetting('timelineFrameRate', '23.976')` returned `false` (also `'23.98'`), and the project rate can't change once the project has timelines, so a 23.976 timeline couldn't be made by script in this project. Measured instead on a 24 fps timeline: WAV `0..45` placed exactly 45 frames (clip FPS 24).
+
+## Loop pieces at mismatched rates (2026-12-06)
+A 60-frame 30 fps clip on a 24 fps timeline, appended as `loopPieces` planned for a 150-frame slot (`0..60` at 0, 48, 96 and `0..8` at 144) in one `AppendToTimeline` call, gave items [0,48), [48,96), [96,144), [144,150). That is exactly the predicted 48/48/48/6, contiguous, ending at the slot's end.
 
 ## SetFades
 - On an audio timeline item, `SetFades({FadeIn: 15, FadeOut: 30})` returns `true` and `GetFades()` returns `{FadeIn: 15.0, FadeOut: 30.0}`.
