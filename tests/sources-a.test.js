@@ -85,7 +85,8 @@ test('pexels video: first item maps to the exact Result', async () => {
   );
   assert.equal(v.licence.code, 'pexels');
   assert.equal(v.licence.creditLine, '');
-  // One rendition per file, highest first, ids from the file ids.
+  // One rendition per MP4 file with a known size on an https link, highest first, ids from
+  // the file ids. The HLS playlist, the size-less file and the http link are dropped.
   assert.deepEqual(v.renditions.map((x) => [x.id, x.label, x.ext]), [
     ['9100002', '3840×2160 · 25 fps', 'mp4'],
     ['9100003', '1920×1080 · 29.97 fps', 'mp4'],

@@ -21,7 +21,11 @@ const fpsLabel = (fps) => (num(fps) ? ` · ${Math.round(fps * 100) / 100} fps` :
 const byHeightDesc = (a, b) => (b.height || 0) - (a.height || 0);
 
 function videoResult(v) {
-  const files = (Array.isArray(v.video_files) ? v.video_files : []).filter((f) => f && f.link);
+  // Only MP4 files with a known size on an https link: Pexels also lists HLS playlists
+  // (.m3u8) and files without a size, which aren't a downloadable video.
+  const files = (Array.isArray(v.video_files) ? v.video_files : []).filter((f) => f
+    && f.file_type === 'video/mp4' && num(f.width) && num(f.height)
+    && typeof f.link === 'string' && f.link.startsWith('https://'));
   const renditions = files
     .map((f) => rendition({
       id: String(f.id),

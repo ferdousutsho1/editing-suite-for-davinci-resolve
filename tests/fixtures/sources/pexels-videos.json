@@ -44,6 +44,33 @@
           "height": 1080,
           "fps": 29.97,
           "link": "https://videos.pexels.com/video-files/3045163/3045163-hd_1920_1080_30fps.mp4"
+        },
+        {
+          "id": 9100004,
+          "quality": "hls",
+          "file_type": "video/hls",
+          "width": null,
+          "height": null,
+          "fps": 25,
+          "link": "https://player.vimeo.com/external/3045163.m3u8?s=abc"
+        },
+        {
+          "id": 9100005,
+          "quality": "sd",
+          "file_type": "video/mp4",
+          "width": null,
+          "height": null,
+          "fps": 25,
+          "link": "https://videos.pexels.com/video-files/3045163/3045163-sd_unknown.mp4"
+        },
+        {
+          "id": 9100006,
+          "quality": "hd",
+          "file_type": "video/mp4",
+          "width": 1280,
+          "height": 720,
+          "fps": 25,
+          "link": "http://videos.pexels.com/video-files/3045163/3045163-hd_1280_720_25fps.mp4"
         }
       ],
       "video_pictures": [
