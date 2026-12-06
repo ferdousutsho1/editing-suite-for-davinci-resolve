@@ -166,7 +166,7 @@ Clip Grabber records the YouTube licence ("Standard YouTube" or Creative Commons
 
 ### Known limitations (Open Shelf)
 
-- **Lottie renderer not bundled yet.** Lottie downloads are converted to transparent ProRes 4444, but the renderer library (lottie-web's `lottie_light.min.js`) is not in the repo. Until it is added to `plugin/vendor/`, a Lottie download shows "The Lottie renderer isn't installed yet."
+- **Lottie renderer:** Lottie downloads are converted to transparent ProRes 4444 by lottie-web 5.12.2 (`plugin/vendor/lottie_light.min.js`, MIT, licence in `plugin/vendor/LICENSE-lottie-web.md`; its file matches cdnjs's published SHA-512). The renderer runs in a hidden window and hasn't been tried in a live build yet.
 - **Animated WebP can't be converted** (ffmpeg 8.1.1), so GIPHY uses its GIF version.
 - **Tenor** is browser-panel only after its API shutdown on 2026-06-30. **LottieFiles** has no public search API, so it is browser-panel only too.
 - **Internet Archive** has no hover preview, and Prelinger films usually show "Licence unclear" (red).
