@@ -10,7 +10,9 @@
 //   Shell.confirm({title, message, confirmLabel, danger}) -> Promise<boolean>
 //   Shell.previewMedia(el) -> undo   plays an <audio>/<video> at the preview volume setting
 //   Shell.volumeControl() -> {el, dispose}   mute button + slider for that setting
-//   Shell.barSlot() -> element   a full-width strip above the app host (the update bar), once built
+//   Shell.barSlot() -> element   a full-width strip above the app host (the update bar), once built;
+//                                its height is kept in the --shell-bar-h custom property on <html>
+//   Shell.focusApp()             focus the active app's rail button (e.g. after a bar closes)
 //
 //   registerApp({ id, name, icon, mount(el, suite) -> unmount })
 //   registerSettings(fill(el, suite, {appId}) -> cleanup)   the suite's one settings sheet
@@ -418,6 +420,12 @@
 
     // A slot above the app host for shell-wide bars (updates/update-bar.js fills it).
     els.bar = h('div', { class: 'shell-bar' });
+    // Fixed overlays (the Library drawer) start below the bar: --shell-bar-h follows its height.
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(function () {
+        document.documentElement.style.setProperty('--shell-bar-h', els.bar.offsetHeight + 'px');
+      }).observe(els.bar);
+    }
     var root = h('div', { class: 'shell' }, rail, h('div', { class: 'shell-main' }, els.bar, els.host));
     document.body.appendChild(root);
     document.body.appendChild(els.sheetLayer);
@@ -469,6 +477,11 @@
     previewMedia: previewMedia,
     volumeControl: volumeControl,
     barSlot: function () { return els.bar || null; },
+    focusApp: function () {
+      var btn = active && railButtons[active.app.id];
+      if (btn) btn.focus();
+      else if (els.gear) els.gear.focus();
+    },
     setPreviewVolume: setPreviewVolume,
     get previewVolume() { return previewVolume; },
     confirm: confirm,

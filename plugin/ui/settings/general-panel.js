@@ -155,14 +155,13 @@
     // Updates: the installed version, a manual check (updates/update-bar.js shows what it
     // finds) and the startup check switch. A developer install never checks.
     var updTitle = h('span', { class: 'toggle-title', text: 'Version' });
-    var updStatus = h('span', { class: 'toggle-desc update-status', hidden: true });
+    var updStatus = h('span', { class: 'toggle-desc update-status', role: 'status' });
     var updBtn = h('button', { class: 'btn btn--md', type: 'button', text: 'Check for updates', disabled: true });
     var updStartup = toggleRow('set-update-startup', 'Check for updates on startup');
     updStartup.box.addEventListener('change', function () { save({ updateCheckOnStartup: updStartup.box.checked }, 'the setting'); });
     var isDev = true;
     function setUpdStatus(text, error) {
       updStatus.textContent = text;
-      updStatus.hidden = !text;
       updStatus.classList.toggle('is-error', !!error);
     }
     suite.updates.info().then(function (info) {
@@ -204,7 +203,7 @@
       h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text' }, ytTitle, ytDesc), ytBtn),
       ytOut));
     el.appendChild(h('div', { class: 'tool-box' },
-      h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text', role: 'status' }, updTitle, updStatus), updBtn),
+      h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text' }, updTitle, updStatus), updBtn),
       updStartup.row));
 
     function fill(s) {

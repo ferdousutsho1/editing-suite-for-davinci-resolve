@@ -165,7 +165,7 @@
 
 .lib-drawer {
   position: fixed;
-  top: 0;
+  top: var(--shell-bar-h, 0px); /* below the update bar (Shell.barSlot) when one shows */
   right: 0;
   bottom: 0;
   z-index: 10;

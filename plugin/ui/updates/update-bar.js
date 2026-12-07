@@ -106,8 +106,12 @@
     if (!host) return;
     var parts = content();
     if (!parts) {
-      if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+      if (!bar) return;
+      // × or Skip had focus: give it to the active app rather than dropping it to <body>.
+      var focused = bar.contains(document.activeElement);
+      if (bar.parentNode) bar.parentNode.removeChild(bar);
       bar = null;
+      if (focused) Shell.focusApp();
       return;
     }
     // Keep focus on the bar when it is rebuilt (e.g. Update now -> Cancel).
