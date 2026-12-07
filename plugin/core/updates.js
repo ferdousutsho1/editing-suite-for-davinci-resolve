@@ -12,7 +12,7 @@ const UNVERIFIED = "This update couldn't be verified.";
 function allowedHost(url) {
   try {
     const u = new URL(url);
-    if (u.protocol !== 'https:') return false;
+    if (u.protocol !== 'https:' || u.port !== '' || u.username || u.password) return false;
     const h = u.hostname.toLowerCase();
     return h === 'github.com' || h === 'api.github.com' || h.endsWith('.githubusercontent.com');
   } catch {
@@ -64,13 +64,23 @@ function createUpdates({ fetchJson, settings, currentVersion, isDev, now = Date.
     };
   }
 
+  // A timestamp in the future (clock moved back) counts as due.
+  function isRecentlyChecked(at) {
+    const age = now() - (at || 0);
+    return age >= 0 && age < CHECK_INTERVAL_MS;
+  }
+
   async function check({ manual = false } = {}) {
     if (isDev) return (lastResult = { status: 'dev', current: currentVersion });
     if (!manual) {
       const s = settings.get();
-      if (!s.updateCheckOnStartup || now() - (s.updateLastCheckedAt || 0) < CHECK_INTERVAL_MS) return { status: 'skipped-check' };
+      if (!s.updateCheckOnStartup || isRecentlyChecked(s.updateLastCheckedAt)) return { status: 'skipped-check' };
     }
-    settings.update({ updateLastCheckedAt: now() });
+    try {
+      settings.update({ updateLastCheckedAt: now() });
+    } catch (err) {
+      console.warn('[updates] could not record the check time:', err && err.message);
+    }
     try {
       lastResult = describe(await fetchJson(LATEST_URL));
     } catch (err) {

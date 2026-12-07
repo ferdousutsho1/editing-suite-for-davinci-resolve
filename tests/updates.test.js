@@ -146,3 +146,43 @@ test('allowedHost and pickAsset', () => {
   assert.equal(pickAsset({ assets: [] }, '1.2.0'), null);
   assert.equal(pickAsset(release(), '1.2.0').asset.name, 'EditingSuite-Setup-1.2.0.exe');
 });
+
+test('sha256 asset on a disallowed host is refused', async () => {
+  const rel = release();
+  rel.assets[1].browser_download_url = 'https://evil.example/x.sha256';
+  const r = await setup({ rel }).u.check({ manual: true });
+  assert.deepEqual(r, { status: 'error', message: "This update couldn't be verified." });
+});
+
+test('exe without a sha256 is refused', async () => {
+  const rel = release();
+  rel.assets = rel.assets.slice(0, 1);
+  const r = await setup({ rel }).u.check({ manual: true });
+  assert.deepEqual(r, { status: 'error', message: "This update couldn't be verified." });
+});
+
+test('a settings write failure does not make check() throw', async () => {
+  const fetchJson = async () => release();
+  const settings = { get: () => ({ updateCheckOnStartup: true, updateSkippedVersion: '', updateLastCheckedAt: 0 }), update: () => { throw new Error('disk full'); } };
+  const u = createUpdates({ fetchJson, settings, currentVersion: '1.0.0', isDev: false, now: () => NOW });
+  const orig = console.warn;
+  console.warn = () => {};
+  try {
+    assert.equal((await u.check({ manual: true })).status, 'available');
+  } finally {
+    console.warn = orig;
+  }
+});
+
+test('a last-checked time in the future counts as due', async () => {
+  const s = setup({ cfg: { updateLastCheckedAt: NOW + 5 * H } });
+  assert.equal((await s.u.check({ manual: false })).status, 'available');
+  assert.equal(s.calls.length, 1);
+});
+
+test('allowedHost rejects explicit ports and userinfo', () => {
+  assert.equal(allowedHost('https://github.com:8443/a'), false);
+  assert.equal(allowedHost('https://user@github.com/a'), false);
+  assert.equal(allowedHost('https://user:pw@github.com/a'), false);
+  assert.equal(allowedHost('https://github.com:443/a'), true);
+});
