@@ -59,6 +59,9 @@ test('DEFAULTS: shape', () => {
     sources: {},
     legacyBin: { name: 'YouTube B-Roll', declined: [], done: [] },
     tagsMigrated: false,
+    updateCheckOnStartup: true,
+    updateSkippedVersion: '',
+    updateLastCheckedAt: 0,
   });
 });
 

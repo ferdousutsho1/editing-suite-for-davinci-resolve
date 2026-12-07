@@ -1,0 +1,59 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('path');
+const info = require('../plugin/core/release-info');
+
+test('constants point at the public repo', () => {
+  assert.equal(info.OWNER, 'ferdousutsho1');
+  assert.equal(info.REPO, 'editing-suite-for-davinci-resolve');
+  assert.equal(info.LATEST_URL, 'https://api.github.com/repos/ferdousutsho1/editing-suite-for-davinci-resolve/releases/latest');
+  assert.equal(info.RELEASES_PAGE, 'https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases');
+});
+
+test('parseVersion accepts X.Y.Z with an optional v and rejects the rest', () => {
+  assert.deepEqual(info.parseVersion('v1.2.3'), [1, 2, 3]);
+  assert.deepEqual(info.parseVersion('1.0.0'), [1, 0, 0]);
+  for (const bad of ['1.0.0-beta', '1.0', '', null]) assert.equal(info.parseVersion(bad), null, String(bad));
+});
+
+test('compareVersions orders numerically', () => {
+  assert.equal(info.compareVersions('1.0.10', '1.0.9'), 1);
+  assert.equal(info.compareVersions('v1.0.0', '1.0.0'), 0);
+  assert.equal(info.compareVersions('0.9.9', '1.0.0'), -1);
+});
+
+test('currentVersion is the plugin package version', () => {
+  assert.equal(info.currentVersion(), require('../plugin/package.json').version);
+});
+
+test('pluginDir is the plugin folder', () => {
+  assert.equal(info.pluginDir(), path.resolve(__dirname, '..', 'plugin'));
+});
+
+const INSTALLED = 'C:\\ProgramData\\x';
+
+test('isDevInstall: a junction (not a symlink to lstat) is a dev install', () => {
+  const junction = {
+    lstatSync: () => ({ isSymbolicLink: () => false }),
+    realpathSync: () => 'G:\\repo\\plugin',
+  };
+  assert.equal(info.isDevInstall(INSTALLED, junction), true);
+});
+
+test('isDevInstall: a symlink is a dev install', () => {
+  const link = { lstatSync: () => ({ isSymbolicLink: () => true }), realpathSync: () => INSTALLED };
+  assert.equal(info.isDevInstall(INSTALLED, link), true);
+});
+
+test('isDevInstall: a plain folder is not', () => {
+  const dir = path.resolve(INSTALLED);
+  const plain = { lstatSync: () => ({ isSymbolicLink: () => false }), realpathSync: () => dir };
+  assert.equal(info.isDevInstall(INSTALLED, plain), false);
+});
+
+test('isDevInstall: any error means not a dev install', () => {
+  const broken = { lstatSync: () => { throw new Error('nope'); }, realpathSync: () => { throw new Error('nope'); } };
+  assert.equal(info.isDevInstall(INSTALLED, broken), false);
+});

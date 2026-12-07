@@ -35,6 +35,10 @@ function DEFAULTS(documentsDir) {
     legacyBin: { name: LEGACY_BIN_NAME, declined: [], done: [] },
     // Set once the B-roll tag has been added to the entries made before Open Shelf.
     tagsMigrated: false,
+    // Updates. updateLastCheckedAt is main-process only (not renderer-writable).
+    updateCheckOnStartup: true,
+    updateSkippedVersion: '',
+    updateLastCheckedAt: 0,
   };
 }
 

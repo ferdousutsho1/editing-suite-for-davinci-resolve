@@ -74,6 +74,9 @@ const SETTINGS_VALIDATORS = {
   audioFades: (v) => exactKeys(v, ['music', 'sfx'], (f) => exactKeys(f, ['in', 'out'], (n) => num(n, 0, MAX_FADE_SEC))),
   hideNonCommercial: bool,
   previewVolume: (v) => num(v, 0, 1),
+  // Updates (updateLastCheckedAt is deliberately absent: only the main process writes it).
+  updateCheckOnStartup: bool,
+  updateSkippedVersion: (v) => (typeof v === 'string' && (v === '' || /^\d+\.\d+\.\d+$/.test(v)) ? v : undefined),
   tags: (v) => tagList(v, MAX_SHARED_TAGS),
   categoryTags: (v) => exactKeys(v, CATEGORY_IDS, (t) => tagList(t)),
   categoryColors: (v) => exactKeys(v, OPEN_SHELF_IDS, (c) => (CLIP_COLORS.includes(c) ? c : undefined)),

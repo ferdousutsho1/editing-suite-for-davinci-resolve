@@ -103,6 +103,7 @@
     // core/settings.js defaults for the suite.
     saveTo: 'project', sharedRoot: 'C:\\Users\\USER\\Documents\\Editing Suite\\Shared', imageDurationSec: 5,
     audioFades: { music: { in: 0, out: 1 }, sfx: { in: 0, out: 0 } }, hideNonCommercial: false, previewVolume: 1,
+    updateCheckOnStartup: true, updateSkippedVersion: '', updateLastCheckedAt: 0,
     tags: ['B-roll', 'BGM', 'SFX', 'Stock Video', 'Stock Image', 'GIF', 'Sticker'],
     categoryTags: { broll: ['B-roll'], music: ['BGM'], sfx: ['SFX'], video: ['Stock Video'], image: ['Stock Image'], gif: ['GIF'], sticker: ['Sticker'] },
     categoryColors: { music: 'Teal', sfx: 'Blue', video: 'Purple', image: 'Lime', gif: 'Pink', sticker: 'Pink' },

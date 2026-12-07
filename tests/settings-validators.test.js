@@ -161,3 +161,15 @@ test('sources: {id: {enabled: boolean}}, ids from the adapter registry only', ()
 test('sources keeps only the enabled flag (no extra keys such as a key or a url)', () => {
   assert.deepEqual(ok({ sources: { freesound: { enabled: true, apiKey: 'secret' } } }), { sources: { freesound: { enabled: true } } });
 });
+
+test('update settings: check-on-startup is a boolean, skipped version is blank or X.Y.Z', () => {
+  assert.deepEqual(ok({ updateCheckOnStartup: false }), { updateCheckOnStartup: false });
+  bad('updateCheckOnStartup', 'yes');
+  assert.deepEqual(ok({ updateSkippedVersion: '' }), { updateSkippedVersion: '' });
+  assert.deepEqual(ok({ updateSkippedVersion: '1.2.3' }), { updateSkippedVersion: '1.2.3' });
+  for (const v of ['v1.2.3', 'abc', 7]) bad('updateSkippedVersion', v);
+});
+
+test('updateLastCheckedAt is main-only: a renderer patch drops it', () => {
+  assert.deepEqual(validateSettingsPatch({ updateLastCheckedAt: 5 }), {});
+});
