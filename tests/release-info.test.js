@@ -8,8 +8,15 @@ const info = require('../plugin/core/release-info');
 test('constants point at the public repo', () => {
   assert.equal(info.OWNER, 'ferdousutsho1');
   assert.equal(info.REPO, 'editing-suite-for-davinci-resolve');
-  assert.equal(info.LATEST_URL, 'https://api.github.com/repos/ferdousutsho1/editing-suite-for-davinci-resolve/releases/latest');
+  assert.equal(info.LATEST_URL, undefined);
+  assert.equal(info.LATEST_MANIFEST_URL, 'https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases/latest/download/latest.json');
   assert.equal(info.RELEASES_PAGE, 'https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases');
+});
+
+test('release download and tag URLs are built from the version', () => {
+  assert.equal(info.releaseAssetUrl('1.2.0', 'EditingSuite-Setup-1.2.0.exe'),
+    'https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases/download/v1.2.0/EditingSuite-Setup-1.2.0.exe');
+  assert.equal(info.releaseTagUrl('1.2.0'), 'https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases/tag/v1.2.0');
 });
 
 test('parseVersion accepts X.Y.Z with an optional v and rejects the rest', () => {

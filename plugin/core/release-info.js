@@ -7,8 +7,17 @@ const path = require('path');
 
 const OWNER = 'ferdousutsho1';
 const REPO = 'editing-suite-for-davinci-resolve';
-const LATEST_URL = `https://api.github.com/repos/${OWNER}/${REPO}/releases/latest`;
 const RELEASES_PAGE = `https://github.com/${OWNER}/${REPO}/releases`;
+// A release download, not the API: downloads are not held to the API's 60-an-hour limit.
+const LATEST_MANIFEST_URL = `${RELEASES_PAGE}/latest/download/latest.json`;
+
+function releaseAssetUrl(version, name) {
+  return `${RELEASES_PAGE}/download/v${version}/${name}`;
+}
+
+function releaseTagUrl(version) {
+  return `${RELEASES_PAGE}/tag/v${version}`;
+}
 
 function currentVersion() {
   return require('../package.json').version;
@@ -47,4 +56,7 @@ function isDevInstall(dir, fs = require('fs')) {
   }
 }
 
-module.exports = { OWNER, REPO, LATEST_URL, RELEASES_PAGE, currentVersion, parseVersion, compareVersions, isDevInstall, pluginDir };
+module.exports = {
+  OWNER, REPO, LATEST_MANIFEST_URL, RELEASES_PAGE, releaseAssetUrl, releaseTagUrl,
+  currentVersion, parseVersion, compareVersions, isDevInstall, pluginDir,
+};

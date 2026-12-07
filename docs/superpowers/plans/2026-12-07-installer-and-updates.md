@@ -316,7 +316,7 @@ Prerequisite (ask the user first): `winget install --id JRSoftware.InnoSetup -e`
 5. The notes default to `git log --format='- %s' <lastTag>..HEAD`, written to a temp file and opened in notepad, so the user can edit them before the script continues.
 6. With `-DryRun`, stop here and print what would happen.
 7. Commit `release: vX.Y.Z` (with the Co-Authored-By line), tag `vX.Y.Z`, then run `git push origin main --follow-tags`.
-8. Run `gh release create vX.Y.Z dist\EditingSuite-Setup-X.Y.Z.exe dist\EditingSuite-Setup-X.Y.Z.exe.sha256 --title "Editing Suite X.Y.Z" --notes-file <file>`.
+8. Write `dist\latest.json` = `{ "version": "X.Y.Z", "notes": <notes text>, "publishedAt": <ISO now>, "size": <installer bytes> }`, then run `gh release create vX.Y.Z dist\EditingSuite-Setup-X.Y.Z.exe dist\EditingSuite-Setup-X.Y.Z.exe.sha256 dist\latest.json --title "Editing Suite X.Y.Z" --notes-file <file>`. The update check reads `latest.json` from `releases/latest/download/` (changed after live test: API rate limit, ruling R8).
 
 - [ ] **Step 1: Write the script and the README sections.** Install says to download the setup `.exe` from the Releases page; SmartScreen will say "unknown publisher", so click More info › Run anyway; ffmpeg is offered at the end. Updating covers the bar, Update now and the UAC prompt, then reopening. Releasing covers `release.ps1`.
 - [ ] **Step 2: Dry run.** Run `pwsh -File scripts/release.ps1 -Version 1.0.0 -DryRun`. Expected: the tests pass, the installer is built, and the plan is printed. Nothing is committed (`git status` shows only the version files changed, and the script puts them back on DryRun).

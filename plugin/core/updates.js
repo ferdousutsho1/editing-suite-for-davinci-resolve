@@ -1,9 +1,9 @@
 'use strict';
 
-// Asks GitHub for the latest release and says whether it is newer than this install.
-// Everything in the release is untrusted: asset links must be https on GitHub's own hosts.
+// Reads latest.json from the latest release's downloads and says whether it is newer than this
+// install. Every field of latest.json is untrusted; the links are built here from the version.
 
-const { LATEST_URL, RELEASES_PAGE, parseVersion, compareVersions } = require('./release-info');
+const { LATEST_MANIFEST_URL, releaseAssetUrl, releaseTagUrl, parseVersion, compareVersions } = require('./release-info');
 
 const CHECK_INTERVAL_MS = 24 * 3600e3;
 const NOTES_LIMIT = 20000;
@@ -27,39 +27,29 @@ function errorMessage(err) {
   return "Couldn't reach GitHub. Check your internet connection.";
 }
 
-// The installer and its checksum, looked up by exact name. Null if either is missing.
-function pickAsset(release, version) {
-  const assets = release && Array.isArray(release.assets) ? release.assets : [];
-  const exeName = `EditingSuite-Setup-${version}.exe`;
-  const exe = assets.find((a) => a && a.name === exeName);
-  const sha = assets.find((a) => a && a.name === `${exeName}.sha256`);
-  if (!exe || !sha || typeof exe.browser_download_url !== 'string' || typeof sha.browser_download_url !== 'string') return null;
-  return {
-    asset: { name: exe.name, url: exe.browser_download_url, size: Number(exe.size) || 0 },
-    sha256Url: sha.browser_download_url,
-  };
-}
-
 function createUpdates({ fetchJson, settings, currentVersion, isDev, now = Date.now }) {
   let lastResult = null;
 
-  function describe(release) {
-    const parsed = parseVersion(release && release.tag_name);
-    if (!parsed) return { status: 'error', message: UNVERIFIED };
+  // latest.json: { version, notes, publishedAt, size }, the size being the installer's bytes.
+  function describe(manifest) {
+    const m = manifest && typeof manifest === 'object' ? manifest : {};
+    const parsed = parseVersion(m.version);
+    if (!parsed || !Number.isSafeInteger(m.size) || m.size <= 0) return { status: 'error', message: UNVERIFIED };
     const latest = parsed.join('.');
     if (compareVersions(latest, currentVersion) <= 0) return { status: 'up-to-date', current: currentVersion, latest };
-    const picked = pickAsset(release, latest);
-    if (!picked || !allowedHost(picked.asset.url) || !allowedHost(picked.sha256Url)) return { status: 'error', message: UNVERIFIED };
-    const htmlUrl = typeof release.html_url === 'string' ? release.html_url : '';
+    const name = `EditingSuite-Setup-${latest}.exe`;
+    const asset = { name, url: releaseAssetUrl(latest, name), size: m.size };
+    const sha256Url = releaseAssetUrl(latest, `${name}.sha256`);
+    if (!allowedHost(asset.url) || !allowedHost(sha256Url)) return { status: 'error', message: UNVERIFIED };
     return {
       status: 'available',
       current: currentVersion,
       latest,
-      notes: typeof release.body === 'string' ? release.body.slice(0, NOTES_LIMIT) : '',
-      publishedAt: typeof release.published_at === 'string' ? release.published_at : '',
-      pageUrl: htmlUrl.startsWith('https://github.com/') ? htmlUrl : RELEASES_PAGE,
-      asset: picked.asset,
-      sha256Url: picked.sha256Url,
+      notes: typeof m.notes === 'string' ? m.notes.slice(0, NOTES_LIMIT) : '',
+      publishedAt: typeof m.publishedAt === 'string' ? m.publishedAt : '',
+      pageUrl: releaseTagUrl(latest),
+      asset,
+      sha256Url,
       skipped: latest === settings.get().updateSkippedVersion,
     };
   }
@@ -82,7 +72,7 @@ function createUpdates({ fetchJson, settings, currentVersion, isDev, now = Date.
       console.warn('[updates] could not record the check time:', err && err.message);
     }
     try {
-      lastResult = describe(await fetchJson(LATEST_URL));
+      lastResult = describe(await fetchJson(LATEST_MANIFEST_URL));
     } catch (err) {
       lastResult = { status: 'error', message: errorMessage(err) };
     }
@@ -92,4 +82,4 @@ function createUpdates({ fetchJson, settings, currentVersion, isDev, now = Date.
   return { check, last: () => lastResult };
 }
 
-module.exports = { createUpdates, pickAsset, allowedHost };
+module.exports = { createUpdates, allowedHost };

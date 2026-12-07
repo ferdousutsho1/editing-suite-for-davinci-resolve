@@ -1,26 +1,19 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createUpdates, pickAsset, allowedHost } = require('../plugin/core/updates');
-const { RELEASES_PAGE } = require('../plugin/core/release-info');
+const { createUpdates, allowedHost } = require('../plugin/core/updates');
+const { LATEST_MANIFEST_URL } = require('../plugin/core/release-info');
 
 const NOW = 1_800_000_000_000;
 const H = 3600e3;
-const COUPLE = 'https://github.com/o/r/releases/download';
+const BASE = 'https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases';
+const UNVERIFIED = { status: 'error', message: "This update couldn't be verified." };
 
-function release(tag = 'v1.2.0', over = {}) {
-  const v = tag.replace(/^v/, '');
-  return {
-    tag_name: tag, body: 'notes', html_url: 'https://github.com/o/r/releases/tag/' + tag, published_at: '2026-12-01T00:00:00Z',
-    assets: [
-      { name: `EditingSuite-Setup-${v}.exe`, browser_download_url: `${COUPLE}/${tag}/EditingSuite-Setup-${v}.exe`, size: 123 },
-      { name: `EditingSuite-Setup-${v}.exe.sha256`, browser_download_url: `${COUPLE}/${tag}/EditingSuite-Setup-${v}.exe.sha256`, size: 90 },
-    ],
-    ...over,
-  };
+function manifest(version = '1.2.0', over = {}) {
+  return { version, notes: 'notes', publishedAt: '2026-12-01T00:00:00Z', size: 123, ...over };
 }
 
-function setup({ rel = release(), err, cfg = {}, isDev = false, current = '1.0.0' } = {}) {
+function setup({ rel = manifest(), err, cfg = {}, isDev = false, current = '1.0.0' } = {}) {
   const state = { updateCheckOnStartup: true, updateSkippedVersion: '', updateLastCheckedAt: 0, ...cfg };
   const calls = [];
   const updates = [];
@@ -30,39 +23,68 @@ function setup({ rel = release(), err, cfg = {}, isDev = false, current = '1.0.0
   return { u, calls, updates, state };
 }
 
-test('newer release is available with its asset and sha256', async () => {
-  const { u } = setup();
+test('newer release is available with its asset, sha256 and page built from the version', async () => {
+  const { u, calls } = setup();
   const r = await u.check({ manual: true });
-  assert.equal(r.status, 'available');
-  assert.equal(r.latest, '1.2.0');
-  assert.equal(r.current, '1.0.0');
-  assert.equal(r.asset.size, 123);
-  assert.equal(r.asset.name, 'EditingSuite-Setup-1.2.0.exe');
-  assert.match(r.sha256Url, /\.exe\.sha256$/);
-  assert.equal(r.skipped, false);
+  assert.deepEqual(calls, [LATEST_MANIFEST_URL]);
+  assert.deepEqual(r, {
+    status: 'available',
+    current: '1.0.0',
+    latest: '1.2.0',
+    notes: 'notes',
+    publishedAt: '2026-12-01T00:00:00Z',
+    pageUrl: `${BASE}/tag/v1.2.0`,
+    asset: { name: 'EditingSuite-Setup-1.2.0.exe', url: `${BASE}/download/v1.2.0/EditingSuite-Setup-1.2.0.exe`, size: 123 },
+    sha256Url: `${BASE}/download/v1.2.0/EditingSuite-Setup-1.2.0.exe.sha256`,
+    skipped: false,
+  });
   assert.equal(u.last(), r);
 });
 
+test('a leading v on the manifest version is accepted and dropped', async () => {
+  const r = await setup({ rel: manifest('v1.2.0') }).u.check({ manual: true });
+  assert.equal(r.status, 'available');
+  assert.equal(r.latest, '1.2.0');
+  assert.equal(r.asset.name, 'EditingSuite-Setup-1.2.0.exe');
+  assert.equal(r.pageUrl, `${BASE}/tag/v1.2.0`);
+});
+
 test('same or older is up-to-date', async () => {
-  for (const tag of ['v1.0.0', 'v0.9.0']) {
-    const r = await setup({ rel: release(tag) }).u.check({ manual: true });
-    assert.equal(r.status, 'up-to-date');
-    assert.equal(r.current, '1.0.0');
+  for (const v of ['1.0.0', '0.9.0', 'v1.0.0']) {
+    const r = await setup({ rel: manifest(v) }).u.check({ manual: true });
+    assert.deepEqual(r, { status: 'up-to-date', current: '1.0.0', latest: v.replace(/^v/, '') });
   }
 });
 
-test('missing asset', async () => {
-  const rel = release('v1.2.0', { assets: [{ name: 'x.zip', browser_download_url: COUPLE + '/x.zip', size: 1 }] });
-  const r = await setup({ rel }).u.check({ manual: true });
-  assert.deepEqual(r, { status: 'error', message: "This update couldn't be verified." });
+test('an invalid version in the manifest is unverified', async () => {
+  for (const version of ['2.0.0-beta', '1.2', '', null, 120, undefined, { a: 1 }]) {
+    const r = await setup({ rel: manifest('1.2.0', { version }) }).u.check({ manual: true });
+    assert.deepEqual(r, UNVERIFIED, String(version));
+  }
 });
 
-test('asset on another host is refused', async () => {
-  const rel = release();
-  rel.assets[0].browser_download_url = 'https://evil.example/x.exe';
-  const r = await setup({ rel }).u.check({ manual: true });
-  assert.equal(r.status, 'error');
-  assert.equal(r.message, "This update couldn't be verified.");
+test('an invalid size in the manifest is unverified', async () => {
+  for (const size of [0, -5, 1.5, '123', null, undefined, NaN, Infinity, Number.MAX_SAFE_INTEGER + 2]) {
+    const r = await setup({ rel: manifest('1.2.0', { size }) }).u.check({ manual: true });
+    assert.deepEqual(r, UNVERIFIED, String(size));
+    const older = await setup({ rel: manifest('0.9.0', { size }) }).u.check({ manual: true });
+    assert.deepEqual(older, UNVERIFIED, 'older ' + String(size));
+  }
+});
+
+test('a manifest that is not an object is unverified', async () => {
+  for (const rel of [null, 'latest', 42, []]) {
+    assert.deepEqual(await setup({ rel }).u.check({ manual: true }), UNVERIFIED, String(rel));
+  }
+});
+
+test('notes are clipped, and non-string notes or publishedAt become empty', async () => {
+  const r = await setup({ rel: manifest('1.2.0', { notes: 'a'.repeat(30000) }) }).u.check({ manual: true });
+  assert.equal(r.notes.length, 20000);
+  const odd = await setup({ rel: manifest('1.2.0', { notes: { x: 1 }, publishedAt: 17 }) }).u.check({ manual: true });
+  assert.equal(odd.status, 'available');
+  assert.equal(odd.notes, '');
+  assert.equal(odd.publishedAt, '');
 });
 
 test('startup check runs once per 24h', async () => {
@@ -96,6 +118,7 @@ test('maps 403/404/network errors to messages', async () => {
     ['KEY_REJECTED', 'GitHub is busy. Try again in a few minutes.'],
     [undefined, "Couldn't reach GitHub. Check your internet connection."],
     ['HTTP_500', "Couldn't reach GitHub. Check your internet connection."],
+    ['BAD_JSON', "Couldn't reach GitHub. Check your internet connection."],
   ];
   for (const [code, message] of cases) {
     const err = Object.assign(new Error('x'), code ? { code } : {});
@@ -112,11 +135,6 @@ test('startup check failure is silent', async () => {
   assert.equal(s.updates.length, 1);
 });
 
-test('unparseable release tag is an error result, not a throw', async () => {
-  const r = await setup({ rel: release('v2.0.0-beta') }).u.check({ manual: true });
-  assert.equal(r.status, 'error');
-});
-
 test('dev install never fetches', async () => {
   const s = setup({ isDev: true });
   assert.deepEqual(await s.u.check({ manual: true }), { status: 'dev', current: '1.0.0' });
@@ -124,18 +142,7 @@ test('dev install never fetches', async () => {
   assert.equal(s.calls.length, 0);
 });
 
-test('notes are clipped and pageUrl is github only', async () => {
-  const rel = release('v1.2.0', { body: 'a'.repeat(30000), html_url: 'javascript:x' });
-  const r = await setup({ rel }).u.check({ manual: true });
-  assert.equal(r.notes.length, 20000);
-  assert.equal(r.pageUrl, RELEASES_PAGE);
-  const ok = await setup().u.check({ manual: true });
-  assert.match(ok.pageUrl, /^https:\/\/github\.com\//);
-  const nb = await setup({ rel: release('v1.2.0', { body: null }) }).u.check({ manual: true });
-  assert.equal(nb.notes, '');
-});
-
-test('allowedHost and pickAsset', () => {
+test('allowedHost', () => {
   assert.equal(allowedHost('https://github.com/a'), true);
   assert.equal(allowedHost('https://api.github.com/a'), true);
   assert.equal(allowedHost('https://objects.githubusercontent.com/a'), true);
@@ -143,26 +150,14 @@ test('allowedHost and pickAsset', () => {
   assert.equal(allowedHost('https://evilgithub.com/a'), false);
   assert.equal(allowedHost('https://github.com.evil.example/a'), false);
   assert.equal(allowedHost('nonsense'), false);
-  assert.equal(pickAsset({ assets: [] }, '1.2.0'), null);
-  assert.equal(pickAsset(release(), '1.2.0').asset.name, 'EditingSuite-Setup-1.2.0.exe');
 });
 
-test('sha256 asset on a disallowed host is refused', async () => {
-  const rel = release();
-  rel.assets[1].browser_download_url = 'https://evil.example/x.sha256';
-  const r = await setup({ rel }).u.check({ manual: true });
-  assert.deepEqual(r, { status: 'error', message: "This update couldn't be verified." });
-});
-
-test('exe without a sha256 is refused', async () => {
-  const rel = release();
-  rel.assets = rel.assets.slice(0, 1);
-  const r = await setup({ rel }).u.check({ manual: true });
-  assert.deepEqual(r, { status: 'error', message: "This update couldn't be verified." });
+test('pickAsset is gone', () => {
+  assert.equal(require('../plugin/core/updates').pickAsset, undefined);
 });
 
 test('a settings write failure does not make check() throw', async () => {
-  const fetchJson = async () => release();
+  const fetchJson = async () => manifest();
   const settings = { get: () => ({ updateCheckOnStartup: true, updateSkippedVersion: '', updateLastCheckedAt: 0 }), update: () => { throw new Error('disk full'); } };
   const u = createUpdates({ fetchJson, settings, currentVersion: '1.0.0', isDev: false, now: () => NOW });
   const orig = console.warn;

@@ -130,8 +130,12 @@ unsigned installer for v1 (SmartScreen shows "unknown publisher"; the user click
 ### Update check (main process)
 
 - New module `plugin/core/updates.js`, with `net.fetch` injected for tests.
-- Source: `GET https://api.github.com/repos/<owner>/<repo>/releases/latest`. The owner and
-  repo are a constant in one place (`plugin/core/release-info.js`).
+- Source: `GET https://github.com/<owner>/<repo>/releases/latest/download/latest.json`, a
+  release download, which is not held to the API's 60-an-hour limit per IP (changed after live
+  test: API rate limit). `latest.json` is `{ version, notes, publishedAt, size }`; every field is
+  untrusted (version must parse, size a positive integer, notes clipped to 20000). A 404 (no
+  release, or none with `latest.json`) reads "No releases have been published yet." The owner
+  and repo are a constant in one place (`plugin/core/release-info.js`).
 - The current version is read from `plugin/package.json`.
 - The tag `vX.Y.Z` is compared as semver numbers. Pre-releases and drafts are ignored (the
   `latest` endpoint already skips them).
@@ -139,7 +143,10 @@ unsigned installer for v1 (SmartScreen shows "unknown publisher"; the user click
   `asset` is the `.exe` whose name matches `EditingSuite-Setup-<latest>.exe`, with its
   download URL, size and SHA-256.
 - Integrity: the release script also uploads `EditingSuite-Setup-<version>.exe.sha256`.
-  The updater fetches it and checks the downloaded file against it. As well, the download
+  The installer, checksum and release-page links are built from the version
+  (`releases/download/v<version>/<name>`, `releases/tag/v<version>`), never read from
+  `latest.json` (changed after live test: API rate limit). The updater fetches the checksum and
+  checks the downloaded file against it. As well, the download
   URL must be https on `github.com`, or on GitHub's asset hosts (`*.githubusercontent.com`,
   which covers `objects.` and `release-assets.`), redirects included.
 - Rate limits and offline: any failure is `status: 'error'` with a plain message. The
@@ -211,7 +218,10 @@ with `textContent`, and links are opened only when they are https on github.com.
 3. Run `npm test`; stop on failure.
 4. Build with ISCC, then write the `.sha256`.
 5. Commit "release: vX.Y.Z", tag `vX.Y.Z`, then push `main` and the tag.
-6. Run `gh release create vX.Y.Z <exe> <sha256> --title "Editing Suite X.Y.Z" --notes ...`.
+6. Write `latest.json` (`version`, `notes`, `publishedAt`, the installer's `size` in bytes), then
+   run `gh release create vX.Y.Z <exe> <sha256> latest.json --title "Editing Suite X.Y.Z" --notes ...`.
+   The update check reads `latest.json` from the latest release (changed after live test: API
+   rate limit).
    The notes default to the commit subjects since the previous tag, opened for editing first.
 
 ### Going public (first release only, once)
