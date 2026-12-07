@@ -80,14 +80,15 @@ test('install downloads then launches and reports progress', async () => {
 
 test('second install while running is BUSY', async () => {
   let release;
-  const { call } = setup({
+  const { call, setLast } = setup({
     downloadInstaller: () => new Promise((resolve) => { release = () => resolve('C:\\f.exe'); }),
   });
   const first = call('updates:install');
   assert.deepEqual(await call('updates:install'), { ok: false, code: 'BUSY' });
   release();
   assert.equal((await first).ok, true);
-  // Once it has finished, another install may start.
+  // Once it has finished, another install (of a newer release) may start.
+  setLast({ ...AVAILABLE, latest: '1.3.0' });
   release = null;
   const third = call('updates:install');
   await new Promise(setImmediate);
@@ -174,4 +175,38 @@ test('preload exposes exactly the registered updates channels and the progress e
   const invoked = [...src.matchAll(/invoke\('(updates:[^']+)'\)/g)].map((m) => m[1]).sort();
   assert.deepEqual(invoked, [...setup().handlers.keys()].sort());
   assert.match(src, /onProgress: subscribe\('updates:progress'\)/);
+});
+
+test('cancel once the installer has launched is TOO_LATE', async () => {
+  let finishLaunch;
+  let signal;
+  const { call } = setup({
+    downloadInstaller: async (opts) => { signal = opts.signal; return 'C:\f.exe'; },
+    launchInstaller: () => new Promise((resolve) => { finishLaunch = () => resolve({ ok: true }); }),
+  });
+  const running = call('updates:install');
+  await new Promise(setImmediate);
+  assert.equal(typeof finishLaunch, 'function', 'the installer is running');
+  assert.deepEqual(await call('updates:cancel'), { ok: false, code: 'TOO_LATE' });
+  assert.equal(signal.aborted, false);
+  finishLaunch();
+  assert.deepEqual(await running, { ok: true, version: '1.2.0' });
+});
+
+test('a second install of the version just installed is ALREADY_INSTALLED', async () => {
+  const { call, calls } = setup();
+  assert.equal((await call('updates:install')).ok, true);
+  assert.deepEqual(await call('updates:install'), {
+    ok: false, code: 'ALREADY_INSTALLED', message: 'Close and reopen Editing Suite to finish the update.',
+  });
+  assert.equal(calls.download.length, 1);
+  assert.equal(calls.launch.length, 1);
+});
+
+test('a failed install can be tried again', async () => {
+  let n = 0;
+  const { call, calls } = setup({ launchInstaller: async () => (++n === 1 ? { ok: false, code: 'FAILED' } : { ok: true }) });
+  assert.equal((await call('updates:install')).code, 'FAILED');
+  assert.equal((await call('updates:install')).ok, true);
+  assert.equal(calls.download.length, 2);
 });

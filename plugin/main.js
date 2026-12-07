@@ -354,7 +354,7 @@ app.whenReady().then(async () => {
         sha256Url,
         dir: UPDATES_DIR,
         get: https.get,
-        fetchText: (url) => fetchText(url, { get: https.get }),
+        fetchText: (url, opts) => fetchText(url, { ...opts, get: https.get }),
         fs,
         onProgress,
         signal,

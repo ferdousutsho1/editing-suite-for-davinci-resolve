@@ -281,7 +281,7 @@ test('fetchText stops after 5 redirects', async () => {
     setImmediate(() => res.end());
     return { status: 302, headers: { location: `https://github.com/r${n}` } };
   });
-  await assert.rejects(fetchText(SHA_URL, { get }));
+  await assert.rejects(fetchText(SHA_URL, { get }), (err) => err.code === 'TOO_MANY_REDIRECTS');
   assert.equal(urls.length, 6);
 });
 
@@ -294,3 +294,33 @@ test('fetchText times out', async () => {
   const { get } = fakeGet(() => ({})); // headers arrive, the body never ends
   await assert.rejects(fetchText(SHA_URL, { get, timeoutMs: 20 }), (err) => err.code === 'TIMEOUT');
 });
+
+test('fetchText aborts with CANCELLED and destroys the request', async () => {
+  const reqs = [];
+  const { get } = fakeGet((n, res) => { reqs.push(res); return {}; }); // the body never ends
+  const ac = new AbortController();
+  const pending = fetchText(SHA_URL, { get, signal: ac.signal });
+  await new Promise((r) => setTimeout(r, 5));
+  ac.abort();
+  await assert.rejects(pending, (err) => err.message === 'CANCELLED');
+  assert.equal(reqs[0].destroyed, true);
+});
+
+test('fetchText with an already-aborted signal makes no request', async () => {
+  const { get, urls } = serve('x');
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(fetchText(SHA_URL, { get, signal: ac.signal }), (err) => err.message === 'CANCELLED');
+  assert.deepEqual(urls, []);
+});
+
+test('downloadInstaller passes its signal to fetchText', withDir(async (dir) => {
+  const { get } = serve('abc');
+  const ac = new AbortController();
+  let seen;
+  await downloadInstaller({
+    asset: asset(), sha256Url: SHA_URL, dir, get, signal: ac.signal,
+    fetchText: async (url, opts) => { seen = opts && opts.signal; return sha('abc'); },
+  });
+  assert.equal(seen, ac.signal);
+}));

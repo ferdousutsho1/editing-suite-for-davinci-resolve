@@ -48,17 +48,19 @@ function guardedGet(get) {
 
 // GETs a small text file (the .sha256) from GitHub. Every hop must pass allowedHost; a body
 // over TEXT_MAX_BYTES is refused as unverified.
-function fetchText(url, { get = require('https').get, timeoutMs = TEXT_TIMEOUT_MS } = {}) {
+function fetchText(url, { get = require('https').get, timeoutMs = TEXT_TIMEOUT_MS, signal } = {}) {
   const guarded = guardedGet(get);
   return new Promise((resolve, reject) => {
     let settled = false;
     let req = null;
     let res = null;
     let timer = null;
+    const onAbort = () => finish(new Error('CANCELLED'));
     const finish = (err, text) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       if (err) {
         if (res) res.destroy();
         if (req) req.destroy();
@@ -67,6 +69,8 @@ function fetchText(url, { get = require('https').get, timeoutMs = TEXT_TIMEOUT_M
         resolve(text);
       }
     };
+    if (signal && signal.aborted) { finish(new Error('CANCELLED')); return; }
+    if (signal) signal.addEventListener('abort', onAbort);
     timer = setTimeout(() => finish(Object.assign(new Error('No answer in time'), { code: 'TIMEOUT' })), timeoutMs);
     const request = (u, redirectsLeft) => {
       req = guarded(u, { headers: { 'User-Agent': 'editing-suite' } }, (r) => {
@@ -118,7 +122,7 @@ async function downloadInstaller({
     || !Number.isSafeInteger(size) || size <= 0) {
     throw unverified();
   }
-  const expected = String(await fetchText(sha256Url)).trim().split(/\s+/)[0];
+  const expected = String(await fetchText(sha256Url, { signal })).trim().split(/\s+/)[0];
   if (!/^[0-9a-f]{64}$/i.test(expected)) throw unverified();
 
   fs.mkdirSync(dir, { recursive: true });

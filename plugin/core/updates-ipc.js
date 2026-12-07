@@ -7,6 +7,7 @@ const { guardIpcMain } = require('./ipc-guard');
 
 const MESSAGES = {
   NOT_CHECKED: 'Check for updates first.',
+  ALREADY_INSTALLED: 'Close and reopen Editing Suite to finish the update.',
   CANCELLED: 'Update cancelled.',
   FAILED: "The update didn't finish. Your current version still works.",
   DOWNLOAD_FAILED: "Couldn't download the update. Check your internet connection.",
@@ -35,8 +36,11 @@ function registerUpdatesIpc(ipcMain, {
 }) {
   const ipc = guardIpcMain(ipcMain, allowedSenderUrl);
   let running = null; // the AbortController of the install in progress
+  let phase = null; // the running install's phase: 'download' | 'verify' | 'install'
+  let installedVersion = null; // installed this session; takes effect when the plugin reopens
 
   function sendProgress(payload) {
+    phase = payload.phase;
     const win = getWindow();
     if (win && !win.isDestroyed()) win.webContents.send('updates:progress', payload);
   }
@@ -74,7 +78,10 @@ function registerUpdatesIpc(ipcMain, {
     } catch {
       launched = { ok: false, code: 'FAILED' };
     }
-    if (launched && launched.ok) return { ok: true, version: release.latest };
+    if (launched && launched.ok) {
+      installedVersion = release.latest;
+      return { ok: true, version: release.latest };
+    }
     return failure(launched && launched.code === 'CANCELLED' ? 'CANCELLED' : 'FAILED');
   }
 
@@ -86,16 +93,20 @@ function registerUpdatesIpc(ipcMain, {
     if (running) return { ok: false, code: 'BUSY' };
     const release = updates.last();
     if (!release || release.status !== 'available') return failure('NOT_CHECKED');
+    if (release.latest === installedVersion) return failure('ALREADY_INSTALLED');
     const controller = new AbortController();
     running = controller;
     try {
       return await runInstall(release, controller);
     } finally {
       running = null;
+      phase = null;
     }
   });
 
+  // Once the installer is launched (UAC prompt or install under way) it can't be stopped from here.
   ipc.handle('updates:cancel', () => {
+    if (running && phase === 'install') return { ok: false, code: 'TOO_LATE' };
     if (running) running.abort();
     return { ok: true };
   });
