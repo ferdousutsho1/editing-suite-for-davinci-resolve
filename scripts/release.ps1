@@ -4,10 +4,12 @@
 #   -DryRun  does everything up to and including the build and latest.json (written to dist\), then restores
 #            the version files; it commits, tags, pushes and publishes nothing, and never opens notepad.
 #   -NoEdit  skips the notepad step in a real run and uses the notes as generated (or as given by -Notes).
+#   -Yes     skips the final 'type release to publish' confirmation (for unattended runs).
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$Notes,
     [switch]$NoEdit,
+    [switch]$Yes,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -38,6 +40,18 @@ $hasRemote = ($LASTEXITCODE -eq 0)
 if (-not $hasRemote) {
     if ($DryRun) { Write-Warning "No 'origin' remote is configured; a real release would refuse to start." }
     else { throw "No 'origin' remote is configured (git remote get-url origin failed). Add one before releasing." }
+}
+if ($hasRemote) {
+    git fetch origin 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'git fetch origin failed; cannot verify main is up to date.' }
+    $null = git rev-parse --verify -q refs/remotes/origin/main
+    if ($LASTEXITCODE -eq 0) {
+        $behind = [int](git rev-list --count HEAD..origin/main)
+        if ($behind -gt 0) { throw "Local main is $behind commit(s) behind (or diverged from) origin/main. Pull or rebase first." }
+    }
+    $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+    if ($LASTEXITCODE -ne 0) { throw 'git ls-remote failed; cannot verify the tag is free on origin.' }
+    if ($remoteTag) { throw "Tag $tag already exists on origin." }
 }
 if (-not $DryRun -and -not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'The GitHub CLI (gh) is required to publish the release.' }
 
@@ -107,9 +121,9 @@ try {
         Write-Host ''
         Write-Host "DRY RUN for $tag (nothing committed, tagged, pushed or published). A real run would:"
         Write-Host "  1. git commit 'release: $tag' (manifest.xml, plugin/package.json, package.json)"
-        Write-Host "  2. git tag $tag"
-        Write-Host '  3. git push origin main --follow-tags'
-        Write-Host "  4. gh release create $tag with:"
+        Write-Host "  2. git tag -a $tag"
+        Write-Host "  3. git push origin main $tag"
+        Write-Host "  4. (after you type 'release' to confirm) gh release create $tag --verify-tag with:"
         Write-Host "       $exe"
         Write-Host "       $sha"
         Write-Host "       $latestFile"
@@ -119,18 +133,46 @@ try {
         return
     }
 
-    # ---- 7. Commit, tag, push ----
-    Invoke-Git add -- plugin/manifest.xml plugin/package.json package.json
-    $msg = Join-Path $repoRoot "dist\release-commit-$Version.txt"
-    [System.IO.File]::WriteAllText($msg, "release: $tag`n`nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`n", $utf8)
-    Invoke-Git commit -F $msg
-    $committed = $true
-    Invoke-Git tag $tag
-    Invoke-Git push origin main --follow-tags
+    # ---- 7. Final confirmation: the last abort point before anything irreversible ----
+    if (-not $Yes) {
+        Write-Host ''
+        Write-Host "Final release notes for ${tag}:"
+        Write-Host $finalNotes
+        Write-Host ''
+        $answer = Read-Host "Type 'release' to publish $tag (anything else aborts)"
+        if ($answer -ne 'release') { throw 'Aborted by user; nothing was committed.' }
+    }
 
-    # ---- 8. Publish (the update check reads latest.json from releases/latest/download/) ----
-    & gh release create $tag $exe $sha $latestFile --title "Editing Suite $Version" --notes-file $notesFile
-    if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE). The commit and tag are pushed; re-run just the gh step by hand." }
+    # ---- 8. Commit and tag (local only; on failure the index and files are put back) ----
+    $versionFiles = @('plugin/manifest.xml', 'plugin/package.json', 'package.json')
+    try {
+        Invoke-Git add -- @versionFiles
+        $msg = Join-Path $repoRoot "dist\release-commit-$Version.txt"
+        [System.IO.File]::WriteAllText($msg, "release: $tag`n`nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`n", $utf8)
+        Invoke-Git commit -F $msg
+        $committed = $true
+    } catch {
+        $err = $_
+        if (-not $committed) { & git reset -q -- @versionFiles 2>$null }
+        throw $err
+    }
+    $files3 = @($exe, $sha, $latestFile)
+    $createCmd = "gh release create $tag --verify-tag --title `"Editing Suite $Version`" --notes-file `"$notesFile`" $($files3 -join ' ')"
+    $recover = "The release commit exists locally on main ($(git rev-parse --short HEAD)). "
+    try { Invoke-Git tag -a $tag -m "release: $tag" }
+    catch { throw "$recover Tagging failed: $($_.Exception.Message)`nFix it, then run: git tag -a $tag -m `"release: $tag`"; git push origin main $tag; $createCmd" }
+
+    # ---- 9. Push main and the tag explicitly ----
+    try { Invoke-Git push origin main $tag }
+    catch { throw "$recover Tag $tag exists locally; nothing was published. Push failed: $($_.Exception.Message)`nFix it, then run: git push origin main $tag; $createCmd" }
+
+    # ---- 10. Publish (the update check reads latest.json from releases/latest/download/) and verify ----
+    $ghFix = "main and $tag are pushed. If the release exists, run: gh release upload $tag $($files3 -join ' ') --clobber`nIf it does not exist, run: $createCmd`nTo start over: gh release delete $tag --yes"
+    & gh release create $tag @files3 --verify-tag --title "Editing Suite $Version" --notes-file $notesFile
+    if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE). $ghFix" }
+    $assets = (& gh release view $tag --json assets | ConvertFrom-Json).assets.name
+    $missing = @($files3 | ForEach-Object { Split-Path -Leaf $_ } | Where-Object { $assets -notcontains $_ })
+    if ($missing.Count -gt 0) { throw "Release $tag is missing asset(s): $($missing -join ', '). $ghFix" }
     Write-Host "Released $tag."
 }
 finally {
