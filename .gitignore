@@ -5,3 +5,4 @@ plugin/WorkflowIntegration.node
 # Dev preview media (generated with ffmpeg, see plugin/ui/dev/mock-suite.js)
 plugin/ui/dev/sample.mp4
 plugin/ui/dev/filmstrip.jpg
+dist/

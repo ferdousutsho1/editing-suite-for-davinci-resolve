@@ -14,6 +14,27 @@ Write-Host "Copied WorkflowIntegration.node into $pluginDir"
 
 if (-not (Test-Path $pluginsDir)) { New-Item -ItemType Directory -Path $pluginsDir | Out-Null }
 
+# A real install from the Inno Setup installer is replaced by the dev junction: uninstall it silently first.
+# The AppId must match installer\EditingSuite.iss. A 64-bit-mode install registers in the native key.
+$appId = '{F1361532-46DD-49F3-BC16-C0DD3F5AA5CA}_is1'
+$uninstallKeys = @(
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$appId",
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$appId"
+)
+foreach ($key in $uninstallKeys) {
+    if (-not (Test-Path -LiteralPath $key)) { continue }
+    $uninstaller = (Get-ItemProperty -LiteralPath $key).UninstallString
+    if (-not $uninstaller) { continue }
+    $uninstaller = $uninstaller.Trim('"')
+    Write-Host "Uninstalling the installed Editing Suite ($uninstaller)..."
+    Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+    # The Inno uninstaller hands off to a temp copy of itself; wait until it has removed its key.
+    $deadline = (Get-Date).AddSeconds(120)
+    while ((Test-Path -LiteralPath $key) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    if (Test-Path -LiteralPath $key) { throw "The Editing Suite uninstaller did not finish. Uninstall it from Settings > Apps, then run this again." }
+    Write-Host "Uninstalled."
+}
+
 if (Test-Path -LiteralPath $link) {
     $item = Get-Item -LiteralPath $link -Force
     if ($item.LinkType -eq 'Junction') {
