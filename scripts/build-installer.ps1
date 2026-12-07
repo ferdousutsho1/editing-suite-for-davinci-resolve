@@ -17,6 +17,13 @@ $candidates = @(
 $iscc = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if (-not $iscc) { throw "ISCC.exe not found. Install Inno Setup 6 (winget install --id JRSoftware.InnoSetup -e). Looked in:`n$($candidates -join "`n")" }
 
+# Untracked files under plugin/ would be shipped (the installer packs the working tree). Warn, don't fail.
+$untracked = git -C $repoRoot status --porcelain --untracked-files=all -- plugin |
+    Where-Object { $_ -like '`?`? *' } |
+    ForEach-Object { $_.Substring(3) } |
+    Where-Object { $_ -notlike 'plugin/ui/dev/*' -and $_ -ne 'plugin/WorkflowIntegration.node' }
+if ($untracked) { Write-Warning "Untracked files under plugin/ will be shipped:`n$($untracked -join "`n")" }
+
 $iss = Join-Path $repoRoot 'installer\EditingSuite.iss'
 & $iscc "/DAppVersion=$Version" $iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }

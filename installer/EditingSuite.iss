@@ -182,6 +182,39 @@ begin
   end;
 end;
 
+
+// The only folder this installer ever writes to or clears. {app} must equal it (a /DIR= switch is refused).
+function PluginDir: String;
+begin
+  Result := ExpandConstant('{commonappdata}\Blackmagic Design\DaVinci Resolve\Support\Workflow Integration Plugins\com.editingsuite.resolve');
+end;
+
+// '' when {app} is the plugin folder and no folder between it and {commonappdata} is a link; else why not.
+function CheckTarget: String;
+var
+  Root, Dir, Parent: String;
+begin
+  Result := '';
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), PluginDir) <> 0 then
+  begin
+    Result := 'Editing Suite can only be installed to ' + PluginDir + '.';
+    exit;
+  end;
+  Root := RemoveBackslashUnlessRoot(ExpandConstant('{commonappdata}'));
+  Dir := ExtractFileDir(PluginDir);
+  while (Length(Dir) > Length(Root)) and (CompareText(Dir, Root) <> 0) do
+  begin
+    if IsReparsePoint(Dir) then
+    begin
+      Result := Dir + ' is a link (junction or symbolic link). Editing Suite will not install through it.';
+      exit;
+    end;
+    Parent := ExtractFileDir(Dir);
+    if Parent = Dir then break;
+    Dir := Parent;
+  end;
+end;
+
 function InitializeSetup: Boolean;
 begin
   Result := FileExists(SampleNodePath);
@@ -189,41 +222,57 @@ begin
     SuppressibleMsgBox('DaVinci Resolve Studio must be installed first.', mbCriticalError, MB_OK, IDOK);
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  App: String;
+// Runs before any file is written. A dev junction at the plugin folder is removed as a link only;
+// if it is still there afterwards, setup stops rather than write the release through it.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  App := ExpandConstant('{app}');
+  Result := CheckTarget;
+  if Result <> '' then exit;
+  if IsReparsePoint(PluginDir) then RemoveLink(PluginDir);
+  if IsReparsePoint(PluginDir) then
+    Result := 'Could not remove the link at ' + PluginDir + '. Remove it manually, then run Setup again.';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
   if CurStep = ssInstall then
   begin
-    // A dev junction: remove the link only (never DelTree through it). A real folder: clear out
-    // files from the previous release, keeping the .node Resolve may have loaded.
-    if IsReparsePoint(App) then
-      RemoveLink(App)
-    else if IsRealDir(App) then
-      DeleteContents(App, NodeName);
+    // Clear out the previous release's files, keeping the .node Resolve may have loaded.
+    // Only on the fixed plugin folder and only when it's a real folder (never through a link).
+    if IsRealDir(PluginDir) then
+      DeleteContents(PluginDir, NodeName);
   end
   else if CurStep = ssPostInstall then
-    CopyNodeIfNeeded(App);
+    CopyNodeIfNeeded(PluginDir);
+end;
+
+// Before anything is uninstalled: if the plugin folder became a link (dev junction), remove the link only.
+// If it can't be removed, or the folder isn't the fixed plugin folder, stop so nothing is deleted through it.
+function InitializeUninstall: Boolean;
+var
+  Problem: String;
+begin
+  Problem := CheckTarget;
+  if (Problem = '') and IsReparsePoint(PluginDir) then
+  begin
+    RemoveLink(PluginDir);
+    if IsReparsePoint(PluginDir) then
+      Problem := 'Could not remove the link at ' + PluginDir + '. Remove it manually, then uninstall again.';
+  end;
+  Result := Problem = '';
+  if not Result then
+    SuppressibleMsgBox(Problem, mbCriticalError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  App: String;
 begin
-  App := ExpandConstant('{app}');
-  if CurUninstallStep = usUninstall then
-  begin
-    // If the folder became a link since install, remove the link only, so nothing is deleted through it.
-    if IsReparsePoint(App) then RemoveLink(App);
-  end
-  else if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usPostUninstall then
   begin
     // The .node was copied by [Code], so the uninstaller didn't log it. Remove it and the then-empty folder.
-    if IsRealDir(App) then
+    if IsRealDir(PluginDir) then
     begin
-      if not DeleteFile(AddBackslash(App) + NodeName) then Log('Could not delete ' + NodeName + ' (in use?)');
-      RemoveDir(App);
+      if not DeleteFile(AddBackslash(PluginDir) + NodeName) then Log('Could not delete ' + NodeName + ' (in use?)');
+      RemoveDir(PluginDir);
     end;
   end;
 end;

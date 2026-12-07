@@ -56,3 +56,36 @@ test('install.ps1 looks up the same AppId as the installer', () => {
   const guid = /^\{\{([0-9A-F-]{36})\}$/i.exec(setup('AppId'))[1];
   assert.ok(installPs1.includes(`{${guid}}_is1`));
 });
+
+// The [Code] guards against writing or deleting through a link or outside the plugin folder.
+const code = iss.replace(/\r\n/g, '\n').split(/^\[Code\]$/m)[1];
+
+function body(name) {
+  const start = code.search(new RegExp(`^(function|procedure) ${name}\\b`, 'm'));
+  assert.ok(start >= 0, name);
+  const end = code.slice(start).search(/^end;$/m);
+  return code.slice(start, start + end);
+}
+
+test('code never uses DelTree', () => {
+  assert.doesNotMatch(code, /\bDelTree\b/);
+});
+
+test('PrepareToInstall checks the target and re-checks the link after removing it', () => {
+  const b = body('PrepareToInstall');
+  assert.match(b, /Result := CheckTarget;/);
+  assert.equal((b.match(/IsReparsePoint\(PluginDir\)/g) || []).length, 2);
+});
+
+test('CheckTarget refuses any {app} but the plugin folder and walks the parents for links', () => {
+  const b = body('CheckTarget');
+  assert.match(b, /CompareText\(RemoveBackslashUnlessRoot\(ExpandConstant\('\{app\}'\)\), PluginDir\) <> 0/);
+  assert.match(b, /IsReparsePoint\(Dir\)/);
+});
+
+test('the clear and the uninstall act on the fixed plugin folder, guarded', () => {
+  assert.match(body('CurStepChanged'), /if IsRealDir\(PluginDir\) then\s+DeleteContents\(PluginDir, NodeName\)/);
+  const u = body('InitializeUninstall');
+  assert.match(u, /CheckTarget/);
+  assert.equal((u.match(/IsReparsePoint\(PluginDir\)/g) || []).length, 2);
+});

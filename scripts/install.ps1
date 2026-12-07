@@ -32,6 +32,14 @@ foreach ($key in $uninstallKeys) {
     $deadline = (Get-Date).AddSeconds(120)
     while ((Test-Path -LiteralPath $key) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     if (Test-Path -LiteralPath $key) { throw "The Editing Suite uninstaller did not finish. Uninstall it from Settings > Apps, then run this again." }
+    # Then until the plugin folder is gone or no longer a real folder (the uninstaller removes it last).
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Test-Path -LiteralPath $link) -and -not (Get-Item -LiteralPath $link -Force).LinkType -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
+    if ((Test-Path -LiteralPath $link) -and -not (Get-Item -LiteralPath $link -Force).LinkType) {
+        throw "$link exists and is a real folder, not a junction. Remove it manually."
+    }
     Write-Host "Uninstalled."
 }
 
