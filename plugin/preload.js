@@ -94,4 +94,13 @@ contextBridge.exposeInMainWorld('suite', {
     login: invoke('freesound:login'),
     logout: invoke('freesound:logout'),
   },
+  // In-app updates. onProgress gets { phase: 'download'|'verify'|'install', received?, total? }.
+  updates: {
+    info: invoke('updates:info'),
+    check: invoke('updates:check'),
+    install: invoke('updates:install'),
+    cancel: invoke('updates:cancel'),
+    openPage: invoke('updates:openPage'),
+    onProgress: subscribe('updates:progress'),
+  },
 });

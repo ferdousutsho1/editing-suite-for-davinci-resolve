@@ -6,6 +6,8 @@ const {
 const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
+const https = require('https');
+const { spawn } = require('child_process');
 const WorkflowIntegration = require('./WorkflowIntegration.node');
 const { createBridge } = require('./core/resolve-bridge');
 const { createResolveConnection } = require('./core/resolve-connection');
@@ -28,6 +30,12 @@ const { createFreesoundAuth } = require('./apps/open-shelf/freesound-auth');
 const { createCaptures, CAPTURES_DIR } = require('./apps/open-shelf/capture');
 const { createShelfService } = require('./apps/open-shelf/service');
 const { registerOpenShelfIpc, createShelfJobRunner } = require('./apps/open-shelf/ipc');
+const { currentVersion, isDevInstall, pluginDir } = require('./core/release-info');
+const { createUpdates } = require('./core/updates');
+const {
+  UPDATES_DIR, downloadInstaller, fetchText, launchInstaller, cleanupOld,
+} = require('./core/update-install');
+const { registerUpdatesIpc } = require('./core/updates-ipc');
 
 const PLUGIN_ID = 'com.editingsuite.resolve';
 const CLOSE_WAIT_MS = 5000;
@@ -322,6 +330,42 @@ app.whenReady().then(async () => {
     clipboard,
     getWindow: () => mainWindow,
     allowedSenderUrl: UI_URL,
+  });
+
+  // ---- Updates: GitHub's latest release, then download, verify and run the installer.
+  const version = currentVersion();
+  const isDev = isDevInstall(pluginDir());
+  try {
+    cleanupOld(UPDATES_DIR, version, fs);
+  } catch (err) {
+    console.error('Editing Suite: removing old update downloads failed', err);
+  }
+  const updates = createUpdates({
+    fetchJson: (url) => http.getJson(url, { cache: false }), // every check asks GitHub afresh
+    settings,
+    currentVersion: version,
+    isDev,
+  });
+  registerUpdatesIpc(ipcMain, {
+    updates,
+    install: {
+      downloadInstaller: ({ asset, sha256Url, onProgress, signal }) => downloadInstaller({
+        asset,
+        sha256Url,
+        dir: UPDATES_DIR,
+        get: https.get,
+        fetchText: (url) => fetchText(url, { get: https.get }),
+        fs,
+        onProgress,
+        signal,
+      }),
+      launchInstaller: (file) => launchInstaller(file, { spawn }),
+    },
+    getWindow: () => mainWindow,
+    allowedSenderUrl: UI_URL,
+    currentVersion: version,
+    isDev,
+    openExternal: (url) => { shell.openExternal(url).catch(() => {}); },
   });
   createWindow();
 });

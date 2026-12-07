@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const { PassThrough } = require('stream');
 const { EventEmitter } = require('events');
 const {
-  UPDATES_DIR, downloadInstaller, sha256File, launchInstaller, cleanupOld,
+  UPDATES_DIR, downloadInstaller, fetchText, sha256File, launchInstaller, cleanupOld,
 } = require('../plugin/core/update-install');
 
 const NAME = 'EditingSuite-Setup-1.2.0.exe';
@@ -241,3 +241,56 @@ test('cleanupOld ignores a missing folder and leaves unrelated files', withDir(a
   cleanupOld(dir, '1.2.0', fs);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['EditingSuite-Setup-beta.exe', 'notes.txt']);
 }));
+
+// ---- fetchText
+
+test('fetchText follows a GitHub redirect and returns the body', async () => {
+  const { get, urls } = fakeGet((n, res) => {
+    if (n === 1) { setImmediate(() => res.end()); return { status: 302, headers: { location: 'https://objects.githubusercontent.com/x.sha256' } }; }
+    setImmediate(() => { res.write('ab'); res.end('cd\n'); });
+    return {};
+  });
+  assert.equal(await fetchText(SHA_URL, { get }), 'abcd\n');
+  assert.deepEqual(urls, [SHA_URL, 'https://objects.githubusercontent.com/x.sha256']);
+});
+
+test('fetchText refuses a redirect to another host', async () => {
+  const { get, urls } = fakeGet((n, res) => {
+    setImmediate(() => res.end());
+    return { status: 302, headers: { location: 'https://evil.example/x.sha256' } };
+  });
+  await assert.rejects(fetchText(SHA_URL, { get }), (err) => err.code === 'VERIFY_FAILED');
+  assert.deepEqual(urls, [SHA_URL]);
+});
+
+test('fetchText refuses an untrusted first URL without a request', async () => {
+  const { get, urls } = serve('x');
+  await assert.rejects(fetchText('http://github.com/x', { get }), (err) => err.code === 'VERIFY_FAILED');
+  assert.deepEqual(urls, []);
+});
+
+test('fetchText refuses a body over 4 KB', async () => {
+  const { get } = serve('x'.repeat(4097));
+  await assert.rejects(fetchText(SHA_URL, { get }), (err) => err.code === 'VERIFY_FAILED');
+  const ok = serve('x'.repeat(4096));
+  assert.equal((await fetchText(SHA_URL, { get: ok.get })).length, 4096);
+});
+
+test('fetchText stops after 5 redirects', async () => {
+  const { get, urls } = fakeGet((n, res) => {
+    setImmediate(() => res.end());
+    return { status: 302, headers: { location: `https://github.com/r${n}` } };
+  });
+  await assert.rejects(fetchText(SHA_URL, { get }));
+  assert.equal(urls.length, 6);
+});
+
+test('fetchText rejects a non-2xx answer', async () => {
+  const { get } = fakeGet((n, res) => { setImmediate(() => res.end('nope')); return { status: 404 }; });
+  await assert.rejects(fetchText(SHA_URL, { get }), (err) => err.code === 'HTTP_404');
+});
+
+test('fetchText times out', async () => {
+  const { get } = fakeGet(() => ({})); // headers arrive, the body never ends
+  await assert.rejects(fetchText(SHA_URL, { get, timeoutMs: 20 }), (err) => err.code === 'TIMEOUT');
+});

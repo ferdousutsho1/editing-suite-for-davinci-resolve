@@ -18,6 +18,8 @@ const INSTALLER_NAME = /^EditingSuite-Setup-(\d+\.\d+\.\d+)\.exe$/;
 const MAX_REDIRECTS = 5;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60e3;
 const DOWNLOAD_STALL_MS = 30e3;
+const TEXT_MAX_BYTES = 4096;
+const TEXT_TIMEOUT_MS = 30e3;
 
 const unverified = () => Object.assign(new Error(UNVERIFIED), { code: 'VERIFY_FAILED' });
 
@@ -42,6 +44,65 @@ function guardedGet(get) {
     }
     return get(target, opts, cb);
   };
+}
+
+// GETs a small text file (the .sha256) from GitHub. Every hop must pass allowedHost; a body
+// over TEXT_MAX_BYTES is refused as unverified.
+function fetchText(url, { get = require('https').get, timeoutMs = TEXT_TIMEOUT_MS } = {}) {
+  const guarded = guardedGet(get);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let req = null;
+    let res = null;
+    let timer = null;
+    const finish = (err, text) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        if (res) res.destroy();
+        if (req) req.destroy();
+        reject(err);
+      } else {
+        resolve(text);
+      }
+    };
+    timer = setTimeout(() => finish(Object.assign(new Error('No answer in time'), { code: 'TIMEOUT' })), timeoutMs);
+    const request = (u, redirectsLeft) => {
+      req = guarded(u, { headers: { 'User-Agent': 'editing-suite' } }, (r) => {
+        if (settled) { r.resume(); return; }
+        res = r;
+        const status = r.statusCode || 0;
+        if (status >= 300 && status < 400 && r.headers.location) {
+          r.resume();
+          if (redirectsLeft <= 0) {
+            finish(Object.assign(new Error('Too many redirects'), { code: 'TOO_MANY_REDIRECTS' }));
+            return;
+          }
+          let next;
+          try { next = new URL(r.headers.location, u).toString(); } catch { finish(unverified()); return; }
+          request(next, redirectsLeft - 1);
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          r.resume();
+          finish(Object.assign(new Error(`HTTP ${status}`), { code: `HTTP_${status}` }));
+          return;
+        }
+        const chunks = [];
+        let received = 0;
+        r.on('data', (chunk) => {
+          received += chunk.length;
+          if (received > TEXT_MAX_BYTES) { finish(unverified()); return; }
+          chunks.push(chunk);
+        });
+        r.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
+        r.on('error', finish);
+      });
+      req.on('error', finish);
+    };
+    request(url, MAX_REDIRECTS);
+  });
 }
 
 function removeQuietly(fs, file) {
@@ -149,4 +210,4 @@ function cleanupOld(dir, currentVersion, fs = require('fs')) {
   }
 }
 
-module.exports = { UPDATES_DIR, downloadInstaller, sha256File, launchInstaller, cleanupOld };
+module.exports = { UPDATES_DIR, downloadInstaller, fetchText, sha256File, launchInstaller, cleanupOld };
