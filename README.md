@@ -18,6 +18,23 @@ The workflow is marks-first: set In and Out on the timeline to mark a slot, find
 
 ## Install
 
+1. Download `EditingSuite-Setup-<version>.exe` from the [Releases page](https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases/latest).
+2. Run it. Windows SmartScreen will say "unknown publisher" because the installer is not code-signed: click **More info**, then **Run anyway**.
+3. At the end the installer offers to install **ffmpeg** (winget) for you. Restart Resolve afterwards.
+4. In Resolve open **Workspace > Workflow Integrations > Editing Suite**.
+
+The installer copies the plugin to `C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Workflow Integration Plugins\com.editingsuite.resolve` and takes `WorkflowIntegration.node` from Resolve's own SamplePlugin. It never closes Resolve and never touches your data in `%APPDATA%\EditingSuite` or `%LOCALAPPDATA%\EditingSuite`.
+
+## Updating
+
+The plugin checks for a newer release at most once a day when it starts (you can turn this off in Settings) and has a **Check for updates** button. The check reads `latest.json` from the latest GitHub release, not GitHub's API, so it is not subject to the API rate limit. When a newer version exists, a bar appears with the release notes, **Update now** and **Skip this version**.
+
+**Update now** downloads the installer, verifies its size and checksum, and runs it. Windows shows a UAC prompt because the plugin folder is under `C:\ProgramData`. When the installer finishes, close and reopen the plugin window (or restart Resolve) to load the new version.
+
+If you installed with `scripts/install.ps1` (the developer install below), the plugin shows **Developer install** and never checks for or applies updates.
+
+## Developer install
+
 ```powershell
 pwsh -File scripts/install.ps1
 ```
@@ -25,6 +42,20 @@ pwsh -File scripts/install.ps1
 This copies `WorkflowIntegration.node` from Resolve's SamplePlugin into `plugin/` and creates a directory junction from `C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Workflow Integration Plugins\com.editingsuite.resolve` to this repo's `plugin/` folder. Restart Resolve, then open **Workspace > Workflow Integrations > Editing Suite**.
 
 Because the plugin folder is a junction, edits to files in `plugin/` show up the next time you reopen the plugin window.
+
+## Releasing
+
+Needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e`), the GitHub CLI (`gh`, signed in), an `origin` remote, a clean working tree and the `main` branch.
+
+```powershell
+pwsh -File scripts/release.ps1 -Version 1.0.0
+```
+
+The script checks the version (`X.Y.Z`, greater than the current one, tag not taken), writes it into `plugin/manifest.xml`, `plugin/package.json` and `package.json`, runs `npm test`, builds `dist\EditingSuite-Setup-1.0.0.exe` and its `.sha256`, and opens the release notes (commits since the last tag; the last 20 commits for the first release) in notepad for editing. Then it commits `release: v1.0.0`, tags `v1.0.0`, pushes with `--follow-tags`, and runs `gh release create` with the installer, the checksum and `latest.json`.
+
+- `-DryRun` does everything up to the build and writes `dist\latest.json`, prints the plan, restores the version files, and commits, tags, pushes and publishes nothing.
+- `-NoEdit` skips notepad. `-Notes "text"` replaces the generated notes.
+- `pwsh -File scripts/build-installer.ps1 -Version x.y.z` builds just the installer.
 
 ## Use (Clip Grabber)
 
