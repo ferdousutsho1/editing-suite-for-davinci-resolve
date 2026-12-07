@@ -35,9 +35,13 @@ function pluginDir() {
 }
 
 // The plugin folder Resolve loads is a junction or symlink into the repo on a developer's machine.
+// Windows paths are case-insensitive and the native realpath expands 8.3 names, so a real
+// install whose path differs only in spelling is not mistaken for a dev install.
 function isDevInstall(dir, fs = require('fs')) {
   try {
-    return fs.lstatSync(dir).isSymbolicLink() || fs.realpathSync(dir) !== path.resolve(dir);
+    if (fs.lstatSync(dir).isSymbolicLink()) return true;
+    const realpath = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
+    return realpath(dir).toLowerCase() !== path.resolve(dir).toLowerCase();
   } catch {
     return false;
   }

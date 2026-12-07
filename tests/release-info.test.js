@@ -57,3 +57,28 @@ test('isDevInstall: any error means not a dev install', () => {
   const broken = { lstatSync: () => { throw new Error('nope'); }, realpathSync: () => { throw new Error('nope'); } };
   assert.equal(info.isDevInstall(INSTALLED, broken), false);
 });
+
+test('isDevInstall: the same path differing only in case is not a dev install', () => {
+  const dir = path.resolve(INSTALLED);
+  const realpathSync = () => dir.toUpperCase();
+  realpathSync.native = () => dir.toUpperCase();
+  const plain = { lstatSync: () => ({ isSymbolicLink: () => false }), realpathSync };
+  assert.equal(info.isDevInstall(dir.toLowerCase(), plain), false);
+});
+
+test('isDevInstall: a real junction is a dev install', { skip: process.platform !== 'win32' }, () => {
+  const fs = require('fs');
+  const os = require('os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-info-test-'));
+  try {
+    const target = path.join(root, 'target');
+    const link = path.join(root, 'link');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, link, 'junction');
+    assert.equal(info.isDevInstall(link), true);
+    assert.equal(info.isDevInstall(target), false);
+    assert.equal(info.isDevInstall(target.toUpperCase()), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
