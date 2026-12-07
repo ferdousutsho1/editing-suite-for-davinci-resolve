@@ -1,6 +1,6 @@
 {
   "name": "editing-suite",
-  "version": "1.0.1",
+  "version": "0.1.0",
   "description": "Editing Suite - DaVinci Resolve Workflow Integration plugin",
   "main": "main.js",
   "private": true
