@@ -18,6 +18,9 @@
 // gives a 105-frame slot the 30 fps sample can't fill exactly), ?analysis=queued|failed,
 // ?media=broken (the video fails to load, so the player asks for the proxy),
 // ?filmstrip=canvas (a drawn sprite instead of dev/filmstrip.jpg).
+// ?update=1 (the update check finds 1.2.0, with notes; Update now steps through download,
+// verify and install, then succeeds), ?update=fail (the same, but the install fails),
+// ?update=dev (a developer install: updates are off).
 // ?ctx=slow answers context() with stale: true (the main-side timeout path).
 // Search: any query gives 26 results over 2 pages (page 2 repeats 2 of page 1, as
 // YouTube's shifting order does); Creative Commons only gives the 8 CC ones on one
@@ -918,6 +921,68 @@
       if (p && p.sources) SHELF_SOURCES.forEach(function (s) { s.enabled = !(p.sources[s.id] && p.sources[s.id].enabled === false); });
       return out;
     });
+  };
+
+  // In-app updates (?update=1|fail|dev). The installed version is 1.0.0.
+  var updateMode = q.get('update');
+  var progressListeners = [];
+  var updateRun = null; // {cancelled, phase} while an install runs
+  var lastUpdate = null;
+  var UPDATE_SIZE = 84 * 1024 * 1024;
+  var emitProgress = function (p) { progressListeners.forEach(function (fn) { fn(p); }); };
+  window.suite.updates = {
+    info: function () { return wait(10, { version: '1.0.0', dev: updateMode === 'dev' }); },
+    // check(false) is the startup check: skipped when switched off (the 24 h limit isn't mocked).
+    check: function (manual) {
+      if (updateMode === 'dev') return wait(10, { status: 'dev', current: '1.0.0' });
+      if (manual !== true && !settings.updateCheckOnStartup) return wait(10, { status: 'skipped-check' });
+      if (!updateMode) return wait(manual ? 700 : 50, (lastUpdate = { status: 'up-to-date', current: '1.0.0', latest: '1.0.0' }));
+      return wait(manual ? 700 : 300, (lastUpdate = {
+        status: 'available', current: '1.0.0', latest: '1.2.0', publishedAt: '2026-12-01T09:30:00Z',
+        notes: "## What's new\n\n- Open Shelf: browse sites keep real file names\n- Preview volume slider next to every player\n" +
+          '- <b>Not HTML</b>: release notes are shown as text\n\n## Fixes\n\n- Clip Grabber no longer forgets the quality\n',
+        pageUrl: 'https://github.com/ferdousutsho1/editing-suite-for-davinci-resolve/releases/tag/v1.2.0',
+        asset: { name: 'EditingSuite-Setup-1.2.0.exe', size: UPDATE_SIZE, url: 'https://github.com/mock/EditingSuite-Setup-1.2.0.exe' },
+        sha256Url: 'https://github.com/mock/EditingSuite-Setup-1.2.0.exe.sha256',
+        skipped: settings.updateSkippedVersion === '1.2.0',
+      }));
+    },
+    // download in 10 steps, verify, install (the UAC wait), then ok (?update=fail: FAILED).
+    install: function () {
+      if (updateRun) return wait(10, { ok: false, code: 'BUSY' });
+      if (!lastUpdate || lastUpdate.status !== 'available') return wait(10, { ok: false, code: 'NOT_CHECKED', message: 'Check for updates first.' });
+      var run = (updateRun = { cancelled: false, phase: 'download' });
+      var cancelled = function () { return { ok: false, code: 'CANCELLED', message: 'Update cancelled.' }; };
+      var step = function (i) {
+        if (run.cancelled) return Promise.resolve(cancelled());
+        if (i <= 10) {
+          emitProgress({ phase: 'download', received: Math.round(UPDATE_SIZE * i / 10), total: UPDATE_SIZE });
+          return wait(400).then(function () { return step(i + 1); });
+        }
+        run.phase = 'verify';
+        emitProgress({ phase: 'verify' });
+        return wait(1200).then(function () {
+          if (run.cancelled) return cancelled();
+          run.phase = 'install';
+          emitProgress({ phase: 'install' });
+          return wait(3000, updateMode === 'fail'
+            ? { ok: false, code: 'FAILED', message: "The update didn't finish. Your current version still works." }
+            : { ok: true, version: '1.2.0' });
+        });
+      };
+      return step(0).then(function (res) { updateRun = null; return res; });
+    },
+    cancel: function () {
+      if (updateRun && updateRun.phase === 'install') return wait(10, { ok: false, code: 'TOO_LATE' });
+      if (updateRun) updateRun.cancelled = true;
+      return wait(10, { ok: true });
+    },
+    openPage: function (url) {
+      var ok = typeof url === 'string' && url.indexOf('https://github.com/') === 0;
+      console.log('[mock] open in the browser', url, ok);
+      return wait(10, { ok: ok });
+    },
+    onProgress: function (cb) { progressListeners.push(cb); return function () { progressListeners = progressListeners.filter(function (f) { return f !== cb; }); }; },
   };
 
   // The old "YouTube B-Roll" bin (?legacy=1|fail): asked once per project.

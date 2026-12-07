@@ -1,0 +1,65 @@
+/* In-app updates (updates/update-bar.js): the slim bar above the app host and the
+   What's new dialog (built on shell.css's .confirm). */
+
+.update-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-7);
+  min-height: var(--ctl-h-lg);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3) var(--sp-8);
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent-soft-line);
+  color: var(--accent-soft-text);
+  font-size: var(--fs-md);
+}
+.update-bar-icon { display: inline-flex; flex-shrink: 0; color: var(--accent); }
+.update-bar-text { font-weight: var(--fw-semibold); color: var(--text); }
+.update-bar-note { color: var(--text-2); overflow-wrap: anywhere; }
+.update-bar-note.is-error { color: var(--bad-text); }
+.update-bar .link-btn { font-size: var(--fs-md); }
+/* .btn--sm comes after .btn--primary in shell.css; keep the primary fill here. */
+.update-bar .btn--sm.btn--primary { padding: 0 var(--sp-6); background: var(--accent); color: var(--accent-ink); font-weight: var(--fw-bold); }
+.update-bar .btn--sm.btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+.update-bar-close { width: 26px; height: 26px; margin-left: auto; }
+
+/* The download's progress: a thin line along the bar's bottom edge. */
+.update-bar-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--track);
+}
+.update-bar-fill {
+  display: block;
+  height: 100%;
+  width: var(--update-progress, 0%);
+  background: var(--accent);
+  transition: width var(--dur-base) var(--ease);
+}
+
+/* What's new: the release notes as plain text. */
+.update-notes-dialog { width: 520px; }
+.update-notes-date { margin: 0; color: var(--text-muted); font-size: var(--fs-sm); }
+.update-notes {
+  margin: 0;
+  max-height: 50vh;
+  overflow: auto;
+  padding: var(--sp-5) var(--sp-6);
+  border-radius: var(--r-md);
+  background: var(--field);
+  border: 1px solid var(--line-chip);
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.update-notes-dialog .btn--primary { display: inline-flex; align-items: center; gap: var(--sp-3); }
+
+/* Settings › General › Updates: the check result under the version. */
+.update-status.is-error { color: var(--bad-text); }

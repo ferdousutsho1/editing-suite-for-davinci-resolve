@@ -10,6 +10,7 @@
 //   Shell.confirm({title, message, confirmLabel, danger}) -> Promise<boolean>
 //   Shell.previewMedia(el) -> undo   plays an <audio>/<video> at the preview volume setting
 //   Shell.volumeControl() -> {el, dispose}   mute button + slider for that setting
+//   Shell.barSlot() -> element   a full-width strip above the app host (the update bar), once built
 //
 //   registerApp({ id, name, icon, mount(el, suite) -> unmount })
 //   registerSettings(fill(el, suite, {appId}) -> cleanup)   the suite's one settings sheet
@@ -415,7 +416,9 @@
     });
     els.toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
 
-    var root = h('div', { class: 'shell' }, rail, els.host);
+    // A slot above the app host for shell-wide bars (updates/update-bar.js fills it).
+    els.bar = h('div', { class: 'shell-bar' });
+    var root = h('div', { class: 'shell' }, rail, h('div', { class: 'shell-main' }, els.bar, els.host));
     document.body.appendChild(root);
     document.body.appendChild(els.sheetLayer);
     document.body.appendChild(els.toasts);
@@ -465,6 +468,7 @@
     emit: emit,
     previewMedia: previewMedia,
     volumeControl: volumeControl,
+    barSlot: function () { return els.bar || null; },
     setPreviewVolume: setPreviewVolume,
     get previewVolume() { return previewVolume; },
     confirm: confirm,

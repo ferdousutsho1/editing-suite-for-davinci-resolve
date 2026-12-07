@@ -1,7 +1,7 @@
 'use strict';
 
 // Settings › General: Clip Grabber's download and placing defaults, the clip colour and
-// credit marker switches, scene detection, the clipboard and yt-dlp. Every control saves
+// credit marker switches, scene detection, the clipboard, yt-dlp and updates. Every control saves
 // on change. (The clip colour of each category is under Tags & folders.)
 // SuiteSettings.panels.general(el, suite, ctx) -> cleanup; ctx from settings-sheet.js.
 (function () {
@@ -152,6 +152,45 @@
     });
     loadStatus();
 
+    // Updates: the installed version, a manual check (updates/update-bar.js shows what it
+    // finds) and the startup check switch. A developer install never checks.
+    var updTitle = h('span', { class: 'toggle-title', text: 'Version' });
+    var updStatus = h('span', { class: 'toggle-desc update-status', hidden: true });
+    var updBtn = h('button', { class: 'btn btn--md', type: 'button', text: 'Check for updates', disabled: true });
+    var updStartup = toggleRow('set-update-startup', 'Check for updates on startup');
+    updStartup.box.addEventListener('change', function () { save({ updateCheckOnStartup: updStartup.box.checked }, 'the setting'); });
+    var isDev = true;
+    function setUpdStatus(text, error) {
+      updStatus.textContent = text;
+      updStatus.hidden = !text;
+      updStatus.classList.toggle('is-error', !!error);
+    }
+    suite.updates.info().then(function (info) {
+      if (disposed || !info) return;
+      isDev = !!info.dev;
+      updTitle.textContent = isDev ? 'Developer install (updates are off)' : 'Version ' + info.version;
+      updBtn.disabled = isDev;
+    }, function () {});
+    updBtn.addEventListener('click', function () {
+      updBtn.disabled = true;
+      updBtn.textContent = 'Checking…';
+      setUpdStatus('');
+      globalThis.Updates.checkNow().then(function (r) {
+        if (r && r.status === 'available') globalThis.Updates.show(r);
+        if (disposed || !r) return;
+        if (r.status === 'up-to-date') setUpdStatus("You're up to date.");
+        else if (r.status === 'available') setUpdStatus('Version ' + r.latest + ' is available.');
+        else if (r.status === 'error') setUpdStatus(r.message || "Couldn't check for updates.", true);
+      }, function (err) {
+        if (!disposed) setUpdStatus(Shell.errorText(err), true);
+      }).then(function () {
+        if (disposed) return;
+        updBtn.disabled = isDev;
+        updBtn.textContent = 'Check for updates';
+        if (!isDev) updBtn.focus();
+      });
+    });
+
     el.appendChild(h('div', { class: 'stack' }, h('label', { for: 'set-quality', class: 'field-label', text: 'Default quality' }), quality));
     el.appendChild(h('div', { class: 'stack' },
       h('span', { id: 'set-root-l', class: 'field-label', text: 'Downloads folder (used when Resolve reports no media location)' }),
@@ -164,6 +203,9 @@
     el.appendChild(h('div', { class: 'tool-box' },
       h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text' }, ytTitle, ytDesc), ytBtn),
       ytOut));
+    el.appendChild(h('div', { class: 'tool-box' },
+      h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text', role: 'status' }, updTitle, updStatus), updBtn),
+      updStartup.row));
 
     function fill(s) {
       if (!s) return;
@@ -183,6 +225,7 @@
       scenes.box.checked = !!sd.enabled;
       sensSel.value = sd.sensitivity;
       sensSel.disabled = !sd.enabled;
+      updStartup.box.checked = s.updateCheckOnStartup !== false;
     }
 
     var unsub = store.subscribe(function (state, patch) { if ('settings' in patch) fill(state.settings); });

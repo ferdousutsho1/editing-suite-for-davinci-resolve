@@ -860,6 +860,8 @@ test('index.html and preview.html load the same app scripts, in the same order',
   before('apps/clip-grabber/format.js', 'apps/clip-grabber/link-view.js');
   before('apps/clip-grabber/link-view.js', 'apps/clip-grabber/view.js');
   before('apps/clip-grabber/search-view.js', 'apps/clip-grabber/view.js');
+  // The update bar starts after the shell has built its bar slot.
+  before('shell.js', 'updates/update-bar.js');
 });
 
 test('analysis:get on an entry whose file is missing reports FILE_MISSING and queues nothing', async () => {
