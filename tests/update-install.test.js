@@ -94,8 +94,20 @@ test('redirect to another host is refused', withDir(async (dir) => {
     setImmediate(() => res.end(n === 1 ? '' : 'abc'));
     return n === 1 ? { status: 302, headers: { location: 'https://evil.example/x' } } : {};
   });
-  await assert.rejects(downloadInstaller({ asset: asset(), sha256Url: SHA_URL, dir, get, fetchText: textOf(sha('abc')) }));
+  await assert.rejects(
+    downloadInstaller({ asset: asset(), sha256Url: SHA_URL, dir, get, fetchText: textOf(sha('abc')) }),
+    (err) => err.code === 'VERIFY_FAILED',
+  );
   assert.deepEqual(urls, [ASSET_URL], 'the other host is never requested');
+  assert.deepEqual(fs.readdirSync(dir), []);
+}));
+
+test('an oversized download is refused as unverified', withDir(async (dir) => {
+  const { get } = serve('x'.repeat(3 + 1025));
+  await assert.rejects(
+    downloadInstaller({ asset: asset(), sha256Url: SHA_URL, dir, get, fetchText: textOf(sha('abc')) }),
+    (err) => err.code === 'VERIFY_FAILED' && err.message === "This update couldn't be verified.",
+  );
   assert.deepEqual(fs.readdirSync(dir), []);
 }));
 
@@ -167,6 +179,25 @@ test('installer exit 0 is ok, other codes FAILED', async () => {
   assert.deepEqual(await launchInstaller(FILE, { spawn: fakeSpawn('EXIT:5\r\n').spawn }), { ok: false, code: 'FAILED', exitCode: 5 });
 });
 
+test('other launch errors and an unknown exit code are FAILED', async () => {
+  assert.deepEqual(await launchInstaller(FILE, { spawn: fakeSpawn('ERROR\r\n').spawn }), { ok: false, code: 'FAILED' });
+  assert.deepEqual(await launchInstaller(FILE, { spawn: fakeSpawn('EXIT:unknown\r\n').spawn }), { ok: false, code: 'FAILED' });
+});
+
+test('the script reports CANCELLED only for Win32 error 1223 and waits on a cached handle', async () => {
+  const { spawn, calls } = fakeSpawn('EXIT:0\r\n');
+  await launchInstaller(FILE, { spawn });
+  const script = calls[0].args[5];
+  assert.match(script, /1223/);
+  assert.match(script, /NativeErrorCode/);
+  assert.match(script, /InnerException/);
+  assert.match(script, /'ERROR'/);
+  assert.match(script, /\$null = \$p\.Handle/);
+  assert.match(script, /\$p\.WaitForExit\(\)/);
+  assert.match(script, /EXIT:unknown/);
+  assert.doesNotMatch(script, /-Wait\b/);
+});
+
 test('no recognisable output or a spawn error is FAILED', async () => {
   assert.deepEqual(await launchInstaller(FILE, { spawn: fakeSpawn('').spawn }), { ok: false, code: 'FAILED' });
   assert.deepEqual(await launchInstaller(FILE, { spawn: fakeSpawn('', { error: new Error('ENOENT') }).spawn }), { ok: false, code: 'FAILED' });
@@ -185,9 +216,10 @@ test('path goes through the environment', async () => {
   assert.equal(options.env.ES_INSTALLER, FILE);
   assert.equal(options.env.PATH ?? options.env.Path, process.env.PATH ?? process.env.Path, 'the rest of the environment is kept');
   assert.equal(options.windowsHide, true);
+  assert.deepEqual(options.stdio, ['ignore', 'pipe', 'ignore']);
   assert.ok(!script.includes(FILE));
   assert.ok(!script.includes(NAME));
-  assert.match(script, /Start-Process -FilePath \$env:ES_INSTALLER -ArgumentList '\/SILENT','\/SUPPRESSMSGBOXES','\/NORESTART' -Verb RunAs -Wait -PassThru/);
+  assert.match(script, /Start-Process -FilePath \$env:ES_INSTALLER -ArgumentList '\/SILENT','\/SUPPRESSMSGBOXES','\/NORESTART' -Verb RunAs -PassThru/);
   // A second launch for another file uses the same script text.
   const other = fakeSpawn('EXIT:0\r\n');
   await launchInstaller(path.join(os.tmpdir(), "it's; $(evil).exe"), { spawn: other.spawn });

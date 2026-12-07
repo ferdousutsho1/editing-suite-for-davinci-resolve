@@ -71,7 +71,7 @@ async function downloadInstaller({
     fs.renameSync(part, file);
   } catch (err) {
     removeQuietly(fs, part);
-    throw err;
+    throw err && err.code === 'FILE_TOO_LARGE' ? unverified() : err;
   }
 
   let ok = false;
@@ -86,14 +86,18 @@ async function downloadInstaller({
 }
 
 // Constant text: the installer path arrives only through $env:ES_INSTALLER.
-// A declined UAC prompt throws ("The operation was canceled by the user").
+// A declined UAC prompt throws Win32 error 1223 (ERROR_CANCELLED); any other failure is ERROR.
+// -Verb RunAs -Wait can lose the exit code, so the handle is cached before waiting.
 const LAUNCH_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   'try {',
-  "  $p = Start-Process -FilePath $env:ES_INSTALLER -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs -Wait -PassThru",
-  "  Write-Output ('EXIT:' + $p.ExitCode)",
+  "  $p = Start-Process -FilePath $env:ES_INSTALLER -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs -PassThru",
+  '  $null = $p.Handle',
+  '  $p.WaitForExit()',
+  "  if (\"$($p.ExitCode)\" -match '^-?\\d+$') { Write-Output ('EXIT:' + $p.ExitCode) } else { Write-Output 'EXIT:unknown' }",
   '} catch {',
-  "  Write-Output 'CANCELLED'",
+  '  $e = $_.Exception',
+  '  if (@($e.NativeErrorCode, $e.InnerException.NativeErrorCode) -contains 1223) { Write-Output \'CANCELLED\' } else { Write-Output \'ERROR\' }',
   '}',
 ].join('\n');
 
@@ -106,6 +110,7 @@ function launchInstaller(file, { spawn = require('child_process').spawn } = {}) 
     try {
       child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', LAUNCH_SCRIPT], {
         windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
         env: { ...process.env, ES_INSTALLER: file },
       });
     } catch {
