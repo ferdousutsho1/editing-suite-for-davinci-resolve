@@ -17,12 +17,14 @@ $candidates = @(
 $iscc = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if (-not $iscc) { throw "ISCC.exe not found. Install Inno Setup 6 (winget install --id JRSoftware.InnoSetup -e). Looked in:`n$($candidates -join "`n")" }
 
-# Untracked files under plugin/ would be shipped (the installer packs the working tree). Warn, don't fail.
-$untracked = git -C $repoRoot status --porcelain --untracked-files=all -- plugin |
-    Where-Object { $_ -like '`?`? *' } |
+# Untracked or gitignored files under plugin/ would be shipped (the installer packs the working tree,
+# minus the [Files] excludes). Warn, don't fail.
+$excluded = { param($p) $p -like 'plugin/ui/dev/*' -or $p -eq 'plugin/ui/preview.html' -or $p -eq 'plugin/WorkflowIntegration.node' }
+$extra = git -C $repoRoot status --porcelain --ignored --untracked-files=all -- plugin |
+    Where-Object { $_ -like '`?`? *' -or $_ -like '!! *' } |
     ForEach-Object { $_.Substring(3) } |
-    Where-Object { $_ -notlike 'plugin/ui/dev/*' -and $_ -ne 'plugin/WorkflowIntegration.node' }
-if ($untracked) { Write-Warning "Untracked files under plugin/ will be shipped:`n$($untracked -join "`n")" }
+    Where-Object { -not (& $excluded $_) }
+if ($extra) { Write-Warning "Untracked or gitignored files under plugin/ will be shipped:`n$($extra -join "`n")" }
 
 $iss = Join-Path $repoRoot 'installer\EditingSuite.iss'
 & $iscc "/DAppVersion=$Version" $iss
