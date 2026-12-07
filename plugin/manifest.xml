@@ -3,7 +3,7 @@
     <Plugin>
         <Id>com.editingsuite.resolve</Id>
         <Name>Editing Suite</Name>
-        <Version>1.0.0</Version>
+        <Version>1.0.1</Version>
         <Description>Editing Suite - tools for editors inside DaVinci Resolve</Description>
         <FilePath>main.js</FilePath>
     </Plugin>
