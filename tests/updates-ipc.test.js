@@ -104,7 +104,7 @@ test('declined UAC maps to Update cancelled.', async () => {
 test('a failed installer maps to the still-works message', async () => {
   const { call } = setup({ launchInstaller: async () => ({ ok: false, code: 'FAILED', exitCode: 5 }) });
   assert.deepEqual(await call('updates:install'), {
-    ok: false, code: 'FAILED', message: "The update didn't finish. Your current version still works.",
+    ok: false, code: 'FAILED', message: "The update didn't finish. If Editing Suite doesn't open, download the installer from the Releases page.",
   });
 });
 

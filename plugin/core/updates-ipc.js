@@ -9,7 +9,7 @@ const MESSAGES = {
   NOT_CHECKED: 'Check for updates first.',
   ALREADY_INSTALLED: 'Close and reopen Editing Suite to finish the update.',
   CANCELLED: 'Update cancelled.',
-  FAILED: "The update didn't finish. Your current version still works.",
+  FAILED: "The update didn't finish. If Editing Suite doesn't open, download the installer from the Releases page.",
   DOWNLOAD_FAILED: "Couldn't download the update. Check your internet connection.",
 };
 

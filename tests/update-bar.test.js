@@ -223,8 +223,8 @@ test('a failed install shows its message and returns to Update now', async () =>
   t.button('Update now').click();
   await flush();
   await t.progress({ phase: 'install' });
-  await t.finishInstall({ ok: false, code: 'FAILED', message: "The update didn't finish. Your current version still works." });
-  assert.match(t.text(), /The update didn't finish\. Your current version still works\./);
+  await t.finishInstall({ ok: false, code: 'FAILED', message: "The update didn't finish. If Editing Suite doesn't open, download the installer from the Releases page." });
+  assert.match(t.text(), /The update didn't finish\. If Editing Suite doesn't open, download the installer from the Releases page\./);
   assert.ok(t.button('Update now'));
   assert.ok(t.bar().all().some((e) => /update-bar-note/.test(e.className) && /is-error/.test(e.className)));
 });

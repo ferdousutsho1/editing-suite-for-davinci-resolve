@@ -51,9 +51,11 @@ Needs Inno Setup 6 (`winget install --id JRSoftware.InnoSetup -e`), the GitHub C
 pwsh -File scripts/release.ps1 -Version 1.0.0
 ```
 
-The script checks the version (`X.Y.Z`, greater than the current one, tag not taken), writes it into `plugin/manifest.xml`, `plugin/package.json` and `package.json`, runs `npm test`, builds `dist\EditingSuite-Setup-1.0.0.exe` and its `.sha256`, and opens the release notes (commits since the last tag; the last 20 commits for the first release) in notepad for editing. Then it commits `release: v1.0.0`, tags `v1.0.0`, pushes with `--follow-tags`, and runs `gh release create` with the installer, the checksum and `latest.json`.
+The script checks the version (`X.Y.Z`, greater than the current one, tag not taken), writes it into `plugin/manifest.xml`, `plugin/package.json` and `package.json`, runs `npm test`, builds `dist\EditingSuite-Setup-1.0.0.exe` and its `.sha256`, and opens the release notes (commits since the last tag; the last 20 commits for the first release) in notepad for editing. Then it commits `release: v1.0.0`, tags `v1.0.0`, pushes with `git push origin main v1.0.0` (an annotated tag), and runs `gh release create` with the installer, the checksum and `latest.json`.
 
 - `-DryRun` does everything up to the build and writes `dist\latest.json`, prints the plan, restores the version files, and commits, tags, pushes and publishes nothing.
+- Before committing anything, the script shows the final notes and asks you to type `release` to publish; `-Yes` skips that prompt for unattended runs.
+- Always release with the script: a release published by hand without `latest.json` shows as "No releases have been published yet." in the app.
 - `-NoEdit` skips notepad. `-Notes "text"` replaces the generated notes.
 - `pwsh -File scripts/build-installer.ps1 -Version x.y.z` builds just the installer.
 

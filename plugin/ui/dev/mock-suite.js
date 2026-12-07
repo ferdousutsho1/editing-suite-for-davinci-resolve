@@ -966,7 +966,7 @@
           run.phase = 'install';
           emitProgress({ phase: 'install' });
           return wait(3000, updateMode === 'fail'
-            ? { ok: false, code: 'FAILED', message: "The update didn't finish. Your current version still works." }
+            ? { ok: false, code: 'FAILED', message: "The update didn't finish. If Editing Suite doesn't open, download the installer from the Releases page." }
             : { ok: true, version: '1.2.0' });
         });
       };

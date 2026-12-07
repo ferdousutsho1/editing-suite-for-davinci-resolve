@@ -32,5 +32,5 @@ test('release.ps1 commits, tags and pushes only after the dry-run exit, and neve
   assert.ok(at('Read-Host') < at('Invoke-Git commit'), 'confirmation precedes the commit');
   assert.ok(src.includes('--verify-tag') && src.includes('gh release view'));
   assert.ok(at('git fetch origin') < at('WriteAllText($f.Path') && at('ls-remote --tags') < at('WriteAllText($f.Path'));
-  assert.ok(src.includes('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'));
+  assert.ok(!src.includes('Co-Authored-By'), 'release commits are the user own');
 });

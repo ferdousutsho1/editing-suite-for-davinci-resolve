@@ -1,3 +1,4 @@
+#Requires -Version 7
 # One-command release: bumps the three version files, runs the tests, builds the installer, commits,
 # tags, pushes and publishes a GitHub release (installer, checksum and latest.json).
 # Usage: pwsh -File scripts/release.ps1 -Version x.y.z [-Notes <text>] [-NoEdit] [-DryRun]
@@ -109,7 +110,7 @@ try {
     $latest = [ordered]@{
         version     = $Version
         notes       = $finalNotes
-        publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture)
         size        = (Get-Item -LiteralPath $exe).Length
     }
     $latestFile = Join-Path $repoRoot 'dist\latest.json'
@@ -148,7 +149,7 @@ try {
     try {
         Invoke-Git add -- @versionFiles
         $msg = Join-Path $repoRoot "dist\release-commit-$Version.txt"
-        [System.IO.File]::WriteAllText($msg, "release: $tag`n`nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`n", $utf8)
+        [System.IO.File]::WriteAllText($msg, "release: $tag`n", $utf8)
         Invoke-Git commit -F $msg
         $committed = $true
     } catch {
@@ -157,7 +158,8 @@ try {
         throw $err
     }
     $files3 = @($exe, $sha, $latestFile)
-    $createCmd = "gh release create $tag --verify-tag --title `"Editing Suite $Version`" --notes-file `"$notesFile`" $($files3 -join ' ')"
+    $quotedFiles = ($files3 | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $createCmd = "gh release create $tag --verify-tag --title `"Editing Suite $Version`" --notes-file `"$notesFile`" $quotedFiles"
     $recover = "The release commit exists locally on main ($(git rev-parse --short HEAD)). "
     try { Invoke-Git tag -a $tag -m "release: $tag" }
     catch { throw "$recover Tagging failed: $($_.Exception.Message)`nFix it, then run: git tag -a $tag -m `"release: $tag`"; git push origin main $tag; $createCmd" }
@@ -167,7 +169,7 @@ try {
     catch { throw "$recover Tag $tag exists locally; nothing was published. Push failed: $($_.Exception.Message)`nFix it, then run: git push origin main $tag; $createCmd" }
 
     # ---- 10. Publish (the update check reads latest.json from releases/latest/download/) and verify ----
-    $ghFix = "main and $tag are pushed. If the release exists, run: gh release upload $tag $($files3 -join ' ') --clobber`nIf it does not exist, run: $createCmd`nTo start over: gh release delete $tag --yes"
+    $ghFix = "main and $tag are pushed. If the release exists, run: gh release upload $tag $quotedFiles --clobber`nIf it does not exist, run: $createCmd`nTo start over: gh release delete $tag --yes"
     & gh release create $tag @files3 --verify-tag --title "Editing Suite $Version" --notes-file $notesFile
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit $LASTEXITCODE). $ghFix" }
     $assets = (& gh release view $tag --json assets | ConvertFrom-Json).assets.name

@@ -100,12 +100,12 @@ function createHttp({
   }
 
   return {
-    async getJson(url, { headers, cache: useCache = true } = {}) {
+    async getJson(url, { headers, cache: useCache = true, noStore = false } = {}) {
       if (useCache) {
         const hit = cacheGet(url);
         if (hit) return hit.value;
       }
-      const value = await request(url, { method: 'GET', headers: baseHeaders(headers) });
+      const value = await request(url, { method: 'GET', headers: baseHeaders(headers), ...(noStore ? { cache: 'no-store' } : {}) });
       if (useCache) cacheSet(url, value);
       return value;
     },

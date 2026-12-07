@@ -156,7 +156,7 @@
       }
       var code = res && res.code;
       note = {
-        text: (res && res.message) || (code === 'BUSY' ? 'An update is already running.' : "The update didn't finish. Your current version still works."),
+        text: (res && res.message) || (code === 'BUSY' ? 'An update is already running.' : "The update didn't finish. If Editing Suite doesn't open, download the installer from the Releases page."),
         kind: code === 'CANCELLED' ? 'info' : 'error',
       };
     }, function (err) {

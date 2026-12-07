@@ -341,7 +341,7 @@ app.whenReady().then(async () => {
     console.error('Editing Suite: removing old update downloads failed', err);
   }
   const updates = createUpdates({
-    fetchJson: (url) => http.getJson(url, { cache: false }), // every check asks GitHub afresh
+    fetchJson: (url) => http.getJson(url, { cache: false, noStore: true }), // every check asks afresh, past the HTTP cache too
     settings,
     currentVersion: version,
     isDev,

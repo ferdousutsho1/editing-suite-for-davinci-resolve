@@ -329,12 +329,14 @@ Prerequisite (ask the user first): `winget install --id JRSoftware.InnoSetup -e`
 Every action here pushes or publishes. Do each one only after the user says yes in chat.
 
 - [ ] **Step 1: Backups.** Run `git branch backup/pre-email-rewrite` and `git bundle create ..\editing-suite-backup.bundle --all`.
-- [ ] **Step 2: Rewrite the emails.** Run:
+- [ ] **Step 2: Rewrite the emails (headers and file contents).** Supply the old address at run time through an environment variable; never write it into the repo. In Git Bash:
   ```
-  git filter-branch --env-filter 'if [ "$GIT_AUTHOR_EMAIL" = "<old-email>" ]; then GIT_AUTHOR_EMAIL="265918422+ferdousutsho1@users.noreply.github.com"; fi; if [ "$GIT_COMMITTER_EMAIL" = "<old-email>" ]; then GIT_COMMITTER_EMAIL="265918422+ferdousutsho1@users.noreply.github.com"; fi' -- --all
+  export OLD_EMAIL='<old-email>'   # type the real old address here, in the shell only
+  export NEW_EMAIL='265918422+ferdousutsho1@users.noreply.github.com'
+  git filter-branch --env-filter 'if [ "$GIT_AUTHOR_EMAIL" = "$OLD_EMAIL" ]; then export GIT_AUTHOR_EMAIL="$NEW_EMAIL"; fi; if [ "$GIT_COMMITTER_EMAIL" = "$OLD_EMAIL" ]; then export GIT_COMMITTER_EMAIL="$NEW_EMAIL"; fi' --tree-filter 'git ls-files -z | xargs -0 -r grep -I -l -F -e "$OLD_EMAIL" 2>/dev/null | while IFS= read -r f; do sed -i "s/$(printf %s "$OLD_EMAIL" | sed "s/[.[\*^$]/\\&/g")/<old-email>/g" "$f"; done' -- --all
   ```
   Then run `git config user.email 265918422+ferdousutsho1@users.noreply.github.com`.
-- [ ] **Step 3: Verify.** `git log --all --format='%ae%n%ce' | sort -u` prints only the noreply address, and `npm test` passes. Then delete the backup branch, keeping the bundle file.
+- [ ] **Step 3: Verify.** First drop filter-branch's own backup refs: `git for-each-ref --format='%(refname)' refs/original/ | xargs -r -n1 git update-ref -d` (the `backup/pre-email-rewrite` branch also holds the old address, so delete it before the checks and rely on the bundle). Then `git log --all --format='%ae%n%ce' | sort -u` prints only the noreply address. `git rev-list --all | xargs -I{} git grep -l -F "$OLD_EMAIL" {}` prints nothing (no commit's tree still holds the old address). `npm test` passes. Then `unset OLD_EMAIL`, keeping the bundle file. (The bundle still contains the old address; keep it private.)
 - [ ] **Step 4: Create the repo and push.** Run `gh repo create ferdousutsho1/editing-suite-for-davinci-resolve --public --description "Editing Suite for DaVinci Resolve" --source . --push`.
 - [ ] **Step 5: First release.** Run `pwsh -File scripts/release.ps1 -Version 1.0.0`. Install it (Task 6 M1).
 - [ ] **Step 6: The update path.** Release `1.0.1` (any small change, such as the README). In the installed 1.0.0, reopen Editing Suite. The bar shows 1.0.1. Click What's new, then Update now, and accept the UAC prompt. Reopen. Settings shows "Version 1.0.1".

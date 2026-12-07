@@ -1,3 +1,4 @@
+#Requires -Version 7
 # Builds dist\EditingSuite-Setup-<version>.exe with Inno Setup 6 and writes its .sha256 next to it.
 # Usage: pwsh -File scripts/build-installer.ps1 [-Version x.y.z]   (default: plugin/package.json version)
 param([string]$Version)

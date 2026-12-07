@@ -34,7 +34,7 @@ WizardStyle=modern
 
 [Files]
 ; WorkflowIntegration.node is never shipped: [Code] copies it from Resolve's sample plugin after install.
-Source: "..\plugin\*"; DestDir: "{app}"; Excludes: "\ui\dev,\ui\preview.html,\WorkflowIntegration.node"; Flags: recursesubdirs ignoreversion
+Source: "..\plugin\*"; DestDir: "{app}"; Excludes: "\ui\dev,\ui\preview.html,\WorkflowIntegration.node"; Flags: recursesubdirs ignoreversion overwritereadonly uninsremovereadonly
 
 [Run]
 ; Shown on the finish page only when ffmpeg.exe isn't on PATH. nowait = ewNoWait; the cmd window stays visible.

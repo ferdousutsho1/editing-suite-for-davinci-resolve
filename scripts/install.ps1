@@ -1,3 +1,4 @@
+#Requires -Version 7
 # Installs the Editing Suite plugin into DaVinci Resolve (dev install via junction).
 $ErrorActionPreference = 'Stop'
 

@@ -163,3 +163,12 @@ test('postForm maps errors like getJson', async () => {
   const http = createHttp({ fetch: fakeFetch(() => res(401, '')) });
   await assert.rejects(http.postForm('https://x.test/token', { a: 1 }), { code: 'KEY_REJECTED' });
 });
+
+test('getJson with noStore asks fetch for cache: no-store; by default it does not', async () => {
+  const fetch = fakeFetch((url, init, n) => res(200, { n }));
+  const http = createHttp({ fetch, now: () => 0 });
+  await http.getJson('https://x.test/a', { cache: false, noStore: true });
+  await http.getJson('https://x.test/b', { cache: false });
+  assert.equal(fetch.calls[0].init.cache, 'no-store');
+  assert.equal(fetch.calls[1].init.cache, undefined);
+});
