@@ -9,6 +9,7 @@
 //   Shell.activate(appId)                                  switch apps from code
 //   Shell.confirm({title, message, confirmLabel, danger}) -> Promise<boolean>
 //   Shell.previewMedia(el) -> undo   plays an <audio>/<video> at the preview volume setting
+//   Shell.volumeControl() -> {el, dispose}   mute button + slider for that setting
 //
 //   registerApp({ id, name, icon, mount(el, suite) -> unmount })
 //   registerSettings(fill(el, suite, {appId}) -> cleanup)   the suite's one settings sheet
@@ -73,6 +74,7 @@
     wave: [['path', { d: 'M3 12h2' }], ['path', { d: 'M7 8v8' }], ['path', { d: 'M11 5v14' }], ['path', { d: 'M15 9v6' }], ['path', { d: 'M19 11v2' }]],
     play: [['path', { d: 'M8 5v14l11-7z', fill: 'currentColor' }]],
     volume: [['path', { d: 'M4 9h4l5-4v14l-5-4H4z' }], ['path', { d: 'M16.5 8.5a5 5 0 0 1 0 7' }], ['path', { d: 'M19.5 5.5a9 9 0 0 1 0 13' }]],
+    volumeOff: [['path', { d: 'M4 9h4l5-4v14l-5-4H4z' }], ['path', { d: 'M17 9.5l5 5' }], ['path', { d: 'M22 9.5l-5 5' }]],
     pause: [['rect', { x: 7, y: 5, width: 3.5, height: 14, rx: 1, fill: 'currentColor' }], ['rect', { x: 13.5, y: 5, width: 3.5, height: 14, rx: 1, fill: 'currentColor' }]],
   };
 
@@ -224,6 +226,50 @@
     if (typeof v !== 'number' || !isFinite(v)) return;
     previewVolume = Math.min(1, Math.max(0, v));
     volumeEls.forEach(function (el) { el.volume = previewVolume; });
+    volumeControls.forEach(function (c) { c.render(); });
+  }
+  var volumeControls = new Set();
+  var lastAudible = 1;
+  function savePreviewVolume() {
+    var v = previewVolume;
+    var s = window.suite && window.suite.settings;
+    if (!s || typeof s.update !== 'function') return;
+    s.update({ previewVolume: v }).then(function (saved) {
+      if (saved) emit('settings:changed', saved);
+    }, function (err) { console.error('Editing Suite: saving the preview volume failed', err); });
+  }
+  // A small speaker button (mute / unmute) and slider for the preview volume. Every one
+  // on screen shows the same level; the level is saved (previewVolume) when let go.
+  // Returns {el, dispose}.
+  function volumeControl() {
+    var btn = h('button', { class: 'icon-btn vol-mute', type: 'button' });
+    var range = h('input', { class: 'vol-range', type: 'range', min: '0', max: '100', step: '1',
+      'aria-label': 'Preview volume' });
+    var el = h('div', { class: 'vol', title: 'Preview volume (only here, not in Resolve)' }, btn, range);
+    var c = {
+      render: function () {
+        var pct = Math.round(previewVolume * 100);
+        range.value = String(pct);
+        range.setAttribute('aria-valuetext', pct + '%');
+        range.style.setProperty('--vol', pct + '%');
+        var muted = pct === 0;
+        btn.setAttribute('aria-label', muted ? 'Unmute previews' : 'Mute previews');
+        clear(btn);
+        btn.appendChild(icon(muted ? 'volumeOff' : 'volume', 15));
+      },
+    };
+    range.addEventListener('input', function () {
+      setPreviewVolume(Number(range.value) / 100);
+      if (previewVolume > 0) lastAudible = previewVolume;
+    });
+    range.addEventListener('change', savePreviewVolume);
+    btn.addEventListener('click', function () {
+      if (previewVolume > 0) { lastAudible = previewVolume; setPreviewVolume(0); } else setPreviewVolume(lastAudible || 1);
+      savePreviewVolume();
+    });
+    volumeControls.add(c);
+    c.render();
+    return { el: el, dispose: function () { volumeControls.delete(c); } };
   }
   // Plays `el` at the preview volume, now and after every change. Returns the undo.
   function previewMedia(el) {
@@ -418,6 +464,7 @@
     on: on,
     emit: emit,
     previewMedia: previewMedia,
+    volumeControl: volumeControl,
     setPreviewVolume: setPreviewVolume,
     get previewVolume() { return previewVolume; },
     confirm: confirm,

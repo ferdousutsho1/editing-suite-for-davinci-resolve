@@ -30,9 +30,11 @@
       box.classList.add('os-detail-media--audio');
       var play = OS.createPlayButton(item, { large: true });
       var wave = OS.createWaveform(item, suite);
-      disposers.push(play.dispose, wave.dispose);
+      var vol = Shell.volumeControl();
+      disposers.push(play.dispose, wave.dispose, vol.dispose);
       box.appendChild(play.el);
       box.appendChild(wave.el);
+      box.appendChild(vol.el);
     } else if (p && p.kind === 'video' && url) {
       var v = h('video', { class: 'os-detail-video', controls: true, 'aria-label': 'Preview: ' + (item.title || 'video') });
       v.muted = true;

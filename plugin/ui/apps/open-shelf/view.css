@@ -553,3 +553,8 @@
 .os-cr-copy { flex: 1 1 0; height: 40px; }
 
 .os-queue-slot { display: contents; }
+
+/* Preview volume in the detail page's audio box, under the waveform. */
+.os-detail-media--audio .os-play--lg + .os-wave { bottom: 40px; }
+.os-detail-media--audio .vol { position: absolute; right: var(--sp-5); bottom: var(--sp-3); }
+.os-ap-head > .vol { margin-top: -2px; }

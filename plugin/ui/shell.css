@@ -409,3 +409,26 @@ code, pre { font-family: var(--font-mono); }
 .confirm-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
 .confirm-message { margin: 0; color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: var(--sp-4); margin-top: var(--sp-4); }
+
+/* Preview volume (Shell.volumeControl): a mute button and a short slider. */
+.vol { display: inline-flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+.vol[hidden] { display: none; }
+.vol .vol-mute { width: 28px; height: 28px; }
+.vol-range {
+  width: 96px;
+  height: 4px;
+  margin: 0;
+  appearance: none;
+  border-radius: var(--r-pill);
+  background: linear-gradient(to right, var(--accent) var(--vol, 100%), var(--line-strong) var(--vol, 100%));
+  cursor: pointer;
+}
+.vol-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text);
+  border: 0;
+}
+.vol-range:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }

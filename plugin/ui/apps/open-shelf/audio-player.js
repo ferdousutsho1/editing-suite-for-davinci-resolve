@@ -60,9 +60,11 @@
     function renderMeta() {
       meta.textContent = [entry.creator ? 'by ' + entry.creator : '', source || '', F.clock(dur) || ''].filter(Boolean).join(' · ');
     }
+    var vol = Shell.volumeControl();
+    disposers.push(vol.dispose);
     var head = h('div', { class: 'os-ap-head' }, playBtn,
       h('div', { class: 'pl-titles os-ap-titles' }, h('h2', { class: 'pl-title', text: entry.title || 'Untitled sound' }), meta),
-      OS.playerLicence(suite, entry), closeBtn);
+      OS.playerLicence(suite, entry), vol.el, closeBtn);
 
     var scrub = CG.createScrubber({ onWindow: onWindow, onHandles: onHandles, onSeek: function (t) { seek(t); } });
     disposers.push(scrub.dispose);

@@ -84,9 +84,11 @@
     var selLicence = select('os-licence', 'Licence');
     var selLength = select('os-length', 'Length');
     var selOrientation = select('os-orientation', 'Shape');
+    // Preview volume, on the Music and SFX tabs (the play buttons on the cards).
+    var vol = Shell.volumeControl();
     var filterRow = h('div', { class: 'os-filters' },
       h('span', { class: 'os-filter-label', 'aria-hidden': 'true', text: 'Sources' }), chipsBox,
-      h('span', { class: 'grow' }), selLicence.wrap, selLength.wrap, selOrientation.wrap);
+      h('span', { class: 'grow' }), selLicence.wrap, selLength.wrap, selOrientation.wrap, vol.el);
 
     function fill(sel, options, value) {
       Shell.clear(sel);
@@ -96,6 +98,7 @@
 
     function renderFilters() {
       var opts = L.filterOptions(category);
+      vol.el.hidden = !L.isAudio(category);
       fill(selLicence.el, opts.licences, choice.licence);
       selLength.wrap.hidden = !opts.lengths;
       if (opts.lengths) fill(selLength.el, opts.lengths, choice.length);
@@ -408,6 +411,7 @@
       dispose: function () {
         disposed = true;
         OS.stopPreview();
+        vol.dispose();
         resetGrid(null);
         if (sc) sc.removeEventListener('scroll', queueCheck);
         window.removeEventListener('resize', queueCheck);

@@ -108,7 +108,7 @@ Open Shelf searches free sources, shows each result with a **licence badge**, an
 
 1. **Pick a category** (Music, SFX, Videos, Images, GIFs, Stickers), type a query and press Enter. Source chips narrow the search to one source, and the Licence filter limits results by badge. A source with no key is greyed out with "Add a key in Settings". Results carry duration (audio and video), a hover preview where the source offers one, and the source name.
 2. **Open a result** for its renditions, the licence summary and the credit line it needs, then **Download** with the Project/Global toggle.
-3. **Players.** Videos, images, GIFs and stickers use Clip Grabber's player (slot mode, free mode, drag window, shortcuts); an image shows as a still with a duration field. Music and SFX use an audio player with a waveform and the same window and In/Out handles, **Fade in** and **Fade out** (real Resolve fades you can edit later) and a **Loop** toggle (off by default).
+3. **Players.** Videos, images, GIFs and stickers use Clip Grabber's player (slot mode, free mode, drag window, shortcuts); an image shows as a still with a duration field. Music and SFX use an audio player with a waveform and the same window and In/Out handles, **Fade in** and **Fade out** (real Resolve fades you can edit later) and a **Loop** toggle (off by default). A speaker button and slider set the **preview volume**. They appear on the Music and SFX search tabs, the result page and the audio player, and they share one level that is remembered. It only changes how loud previews play here, never a clip's level in Resolve.
 4. **Placement.** The same three buttons as Clip Grabber: **Place in slot**, **Place at playhead**, **Add to Media Pool**.
 5. **Paste a link.** A direct file link from any site not covered; pick the licence by hand (CC0, CC-BY, CC-BY-SA, CC-BY-NC, Pixabay, Pexels, Other) and enter a credit line.
 6. **Browse sites.** A browser panel for the sites with no usable API (below). While you browse, it can capture a file you find, recording the page URL, title, creator (when shown) and the site's licence.
@@ -199,7 +199,6 @@ Open them with the gear on the rail (also reachable from the Library). It is one
 - Scene detection: on/off and sensitivity Low / Medium / High (thresholds 0.45 / 0.35 / 0.25; default on, Medium).
 - Tags: the suggestion list (add, rename, remove) and the default tag per category (Clip Grabber `B-roll`, Music `BGM`, SFX `SFX`, Videos `Stock Video`, Images `Stock Image`, GIFs `GIF`, Stickers `Sticker`). Tags are also written to the clip's Keywords in Resolve; the suite only ever removes keywords it wrote itself.
 - Watch the clipboard (default on): shows the "Paste link from clipboard" chip when you focus the window with a video link copied. Ctrl+V works either way.
-- Preview volume (default 100%): how loud previews play in the Editing Suite window (search results, the players). It never changes a clip's level in Resolve.
 - Update yt-dlp.
 
 Per-project folders are kept in the same file. The library is in `library.json` beside it.
