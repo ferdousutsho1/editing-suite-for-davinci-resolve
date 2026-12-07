@@ -1,0 +1,147 @@
+'use strict';
+
+// Downloads the installer from a GitHub release, checks it against its published sha256,
+// and runs it elevated. Main process only. Every URL is untrusted: each one, every redirect
+// hop included, must be https on GitHub's own hosts (allowedHost).
+
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
+const os = require('os');
+const path = require('path');
+const { fetchToFile } = require('./tools');
+const { allowedHost } = require('./updates');
+const { parseVersion, compareVersions } = require('./release-info');
+
+const UPDATES_DIR = path.join(os.tmpdir(), 'EditingSuite', 'updates');
+const UNVERIFIED = "This update couldn't be verified.";
+const INSTALLER_NAME = /^EditingSuite-Setup-(\d+\.\d+\.\d+)\.exe$/;
+const MAX_REDIRECTS = 5;
+const DOWNLOAD_TIMEOUT_MS = 15 * 60e3;
+const DOWNLOAD_STALL_MS = 30e3;
+
+const unverified = () => Object.assign(new Error(UNVERIFIED), { code: 'VERIFY_FAILED' });
+
+function sha256File(file, fs = require('fs')) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const input = fs.createReadStream(file);
+    input.on('error', reject);
+    input.on('data', (chunk) => hash.update(chunk));
+    input.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+// An https.get that refuses any hop, redirects included, to a host allowedHost rejects.
+function guardedGet(get) {
+  return (target, opts, cb) => {
+    if (!allowedHost(target)) {
+      const req = new EventEmitter();
+      req.destroy = () => {};
+      process.nextTick(() => req.emit('error', unverified()));
+      return req;
+    }
+    return get(target, opts, cb);
+  };
+}
+
+function removeQuietly(fs, file) {
+  try { fs.rmSync(file, { force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* best effort */ }
+}
+
+// Resolves to the path of the downloaded installer once its size and sha256 match.
+async function downloadInstaller({
+  asset, sha256Url, dir = UPDATES_DIR, get = require('https').get, fetchText, fs = require('fs'), onProgress, signal,
+}) {
+  const { name, url, size } = asset || {};
+  if (typeof name !== 'string' || !INSTALLER_NAME.test(name) || !allowedHost(url) || !allowedHost(sha256Url)
+    || !Number.isSafeInteger(size) || size <= 0) {
+    throw unverified();
+  }
+  const expected = String(await fetchText(sha256Url)).trim().split(/\s+/)[0];
+  if (!/^[0-9a-f]{64}$/i.test(expected)) throw unverified();
+
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  const part = `${file}.part`;
+  try {
+    await fetchToFile(url, part, {
+      get: guardedGet(get), timeoutMs: DOWNLOAD_TIMEOUT_MS, stallMs: DOWNLOAD_STALL_MS, maxRedirects: MAX_REDIRECTS,
+      name: 'the update', httpsOnly: true, maxBytes: size + 1024, onProgress, signal,
+    });
+    fs.renameSync(part, file);
+  } catch (err) {
+    removeQuietly(fs, part);
+    throw err;
+  }
+
+  let ok = false;
+  try {
+    ok = fs.statSync(file).size === size && (await sha256File(file, fs)).toLowerCase() === expected.toLowerCase();
+  } catch { /* unreadable: not verified */ }
+  if (!ok) {
+    removeQuietly(fs, file);
+    throw unverified();
+  }
+  return file;
+}
+
+// Constant text: the installer path arrives only through $env:ES_INSTALLER.
+// A declined UAC prompt throws ("The operation was canceled by the user").
+const LAUNCH_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  'try {',
+  "  $p = Start-Process -FilePath $env:ES_INSTALLER -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs -Wait -PassThru",
+  "  Write-Output ('EXIT:' + $p.ExitCode)",
+  '} catch {',
+  "  Write-Output 'CANCELLED'",
+  '}',
+].join('\n');
+
+function launchInstaller(file, { spawn = require('child_process').spawn } = {}) {
+  return new Promise((resolve) => {
+    const failed = { ok: false, code: 'FAILED' };
+    let settled = false;
+    const done = (r) => { if (!settled) { settled = true; resolve(r); } };
+    let child;
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', LAUNCH_SCRIPT], {
+        windowsHide: true,
+        env: { ...process.env, ES_INSTALLER: file },
+      });
+    } catch {
+      done(failed);
+      return;
+    }
+    let out = '';
+    if (child.stdout) {
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (s) => { out += s; });
+    }
+    child.on('error', () => done(failed));
+    child.on('close', () => {
+      const exit = /^EXIT:(-?\d+)\s*$/m.exec(out);
+      if (exit) {
+        const exitCode = Number(exit[1]);
+        done(exitCode === 0 ? { ok: true } : { ok: false, code: 'FAILED', exitCode });
+      } else if (/^CANCELLED\s*$/m.test(out)) {
+        done({ ok: false, code: 'CANCELLED' });
+      } else {
+        done(failed);
+      }
+    });
+  });
+}
+
+// Deletes installers for this version or older, and every unfinished download.
+function cleanupOld(dir, currentVersion, fs = require('fs')) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  const current = parseVersion(currentVersion) ? currentVersion : null;
+  for (const n of names) {
+    const m = INSTALLER_NAME.exec(n);
+    const old = m && current && parseVersion(m[1]) && compareVersions(m[1], current) <= 0;
+    if (old || n.endsWith('.part')) removeQuietly(fs, path.join(dir, n));
+  }
+}
+
+module.exports = { UPDATES_DIR, downloadInstaller, sha256File, launchInstaller, cleanupOld };
