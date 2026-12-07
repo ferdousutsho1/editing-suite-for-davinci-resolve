@@ -124,3 +124,7 @@
 .set-login { display: flex; align-items: center; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-sm); }
 .set-login-text { flex: 1 1 auto; min-width: 0; }
 .set-login .btn--sm { height: 30px; flex-shrink: 0; }
+
+/* Updates box: Update now beside Check for updates */
+.set-update-actions { display: inline-flex; align-items: center; gap: var(--sp-4); flex-shrink: 0; }
+.set-update-actions [hidden] { display: none; }

@@ -160,6 +160,15 @@
     var updStartup = toggleRow('set-update-startup', 'Check for updates on startup');
     updStartup.box.addEventListener('change', function () { save({ updateCheckOnStartup: updStartup.box.checked }, 'the setting'); });
     var isDev = true;
+    var available = null; // the last 'available' result from Check for updates
+    // Update now: runs in the update bar (progress and the result show there), so the sheet closes.
+    var updNow = h('button', { class: 'btn btn--md btn--primary', type: 'button', text: 'Update now', hidden: true });
+    updNow.addEventListener('click', function () {
+      var r = available;
+      if (!r) return;
+      Shell.closeSettings();
+      globalThis.Updates.install(r);
+    });
     function setUpdStatus(text, error) {
       updStatus.textContent = text;
       updStatus.classList.toggle('is-error', !!error);
@@ -174,9 +183,15 @@
       updBtn.disabled = true;
       updBtn.textContent = 'Checking…';
       setUpdStatus('');
+      available = null;
+      updNow.hidden = true;
       globalThis.Updates.checkNow().then(function (r) {
         if (r && r.status === 'available') globalThis.Updates.show(r);
         if (disposed || !r) return;
+        if (r.status === 'available') {
+          available = r;
+          updNow.hidden = false;
+        }
         if (r.status === 'up-to-date') setUpdStatus("You're up to date.");
         else if (r.status === 'available') setUpdStatus('Version ' + r.latest + ' is available.');
         else if (r.status === 'error') setUpdStatus(r.message || "Couldn't check for updates.", true);
@@ -203,7 +218,8 @@
       h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text' }, ytTitle, ytDesc), ytBtn),
       ytOut));
     el.appendChild(h('div', { class: 'tool-box' },
-      h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text' }, updTitle, updStatus), updBtn),
+      h('div', { class: 'tool-head' }, h('span', { class: 'toggle-text' }, updTitle, updStatus),
+        h('span', { class: 'set-update-actions' }, updNow, updBtn)),
       updStartup.row));
 
     function fill(s) {

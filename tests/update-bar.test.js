@@ -309,3 +309,23 @@ test("What's new: the notes go in a <pre> as text; View on GitHub opens the page
   els.find((e) => e.tag === 'button' && e.textContent === 'Close').click();
   assert.equal(t.doc.body.children.includes(layer), false);
 });
+
+test('Updates.install (Settings Update now): shows the bar and starts the update there', async () => {
+  const t = await load({ check: { status: 'up-to-date' } });
+  t.Updates.install(AVAILABLE);
+  await flush();
+  assert.equal(t.log.installs, 1);
+  assert.match(t.text(), /^Downloading update… 0%/);
+  // A second click while it runs does not start another install.
+  t.Updates.install(AVAILABLE);
+  await flush();
+  assert.equal(t.log.installs, 1);
+});
+
+test('Updates.install ignores anything but an available result', async () => {
+  const t = await load({ check: { status: 'up-to-date' } });
+  t.Updates.install({ status: 'up-to-date' });
+  t.Updates.install(null);
+  await flush();
+  assert.equal(t.log.installs, 0);
+});

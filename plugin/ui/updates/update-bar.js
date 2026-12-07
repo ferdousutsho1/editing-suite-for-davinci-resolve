@@ -6,6 +6,7 @@
 //
 //   Updates.checkNow() -> Promise<Result>   a manual check (suite.updates.check(true))
 //   Updates.show(result)                    shows the bar for an 'available' result, skipped or not
+//   Updates.install(result)                 shows the bar and starts the update there (Settings)
 //
 // On start it asks suite.updates.info() and, unless this is a developer install, runs the
 // startup check (check(false)); an available, not skipped version shows the bar. Errors,
@@ -289,5 +290,11 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else setTimeout(start, 0);
 
-  globalThis.Updates = { checkNow: checkNow, show: show };
+  // Shows the bar for an available result and starts the install there (Settings' Update now).
+  function installNow(result) {
+    show(result);
+    if (release && result && release.latest === result.latest) install();
+  }
+
+  globalThis.Updates = { checkNow: checkNow, show: show, install: installNow };
 })();
