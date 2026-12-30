@@ -137,7 +137,7 @@
       ytBtn.disabled = true;
       ytBtn.textContent = 'Updating…';
       ytOut.hidden = false;
-      ytOut.textContent = 'Running yt-dlp -U…';
+      ytOut.textContent = 'Checking for a new version…';
       suite.tools.updateYtDlp().then(function (out) {
         if (!disposed) ytOut.textContent = String(out || '').trim() || 'Done.';
       }, function (err) {

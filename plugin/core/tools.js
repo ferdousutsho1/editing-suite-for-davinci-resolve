@@ -4,15 +4,17 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const https = require('https');
 const proc = require('./proc');
 const { videoEncodeArgs } = require('../apps/clip-grabber/ytdlp');
 
 const YTDLP_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
+const YTDLP_SUMS_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS';
 const MAX_REDIRECTS = 5;
 const INSTALL_TIMEOUT_MS = 120000; // the whole yt-dlp download
 const INSTALL_STALL_MS = 30000; // no bytes for this long
-const UPDATE_TIMEOUT_MS = 120000;
+const VERIFY_TIMEOUT_MS = 60000; // the new yt-dlp's first start (antivirus scans it)
 
 // First <dir>\<name>.exe on PATH (Windows: ';'-separated, entries may be quoted).
 // Replaces where.exe: no process, and only .exe files count.
@@ -169,24 +171,73 @@ async function installYtDlp(localBinDir, {
   return final;
 }
 
-async function updateYtDlp(ytdlpPath, { run = proc.run, timeoutMs = UPDATE_TIMEOUT_MS } = {}) {
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    fs.createReadStream(file).on('error', reject).on('data', (c) => hash.update(c)).on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+// The version a yt-dlp.exe reports, or null when it does not run.
+async function versionOf(exe, run) {
   const ac = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs);
-  let r;
+  const timer = setTimeout(() => ac.abort(), VERIFY_TIMEOUT_MS);
   try {
-    r = await run(ytdlpPath, ['-U'], { signal: ac.signal });
-  } catch (err) {
-    if (timedOut) throw new Error('Updating yt-dlp took too long. Check your connection and try again.');
-    throw err;
+    const r = await run(exe, ['--version'], { signal: ac.signal });
+    return (r.code === 0 && String(r.stdout).trim()) || null;
+  } catch {
+    return null;
   } finally {
     clearTimeout(timer);
   }
-  if (r.code !== 0) {
-    const last = String(r.stderr || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop();
-    throw new Error(last || 'yt-dlp update failed.');
+}
+
+// Updates yt-dlp from its GitHub release downloads. Not `yt-dlp -U`: that asks
+// GitHub's API, whose 60 requests an hour per IP address run out on shared addresses.
+// The new file is checked and test-run before it replaces the app's own copy in
+// localBinDir. A yt-dlp from PATH is never touched: the app's copy wins from then on.
+async function updateYtDlp(ytdlpPath, localBinDir, {
+  get = https.get, run = proc.run, rename = fs.renameSync, timeoutMs = INSTALL_TIMEOUT_MS, stallMs = INSTALL_STALL_MS,
+} = {}) {
+  fs.mkdirSync(localBinDir, { recursive: true });
+  const final = path.join(localBinDir, 'yt-dlp.exe');
+  const sums = path.join(localBinDir, 'yt-dlp.sums');
+  const fresh = path.join(localBinDir, 'yt-dlp.new.exe');
+  const old = path.join(localBinDir, 'yt-dlp.old.exe');
+  const remove = (file) => {
+    try { fs.rmSync(file, { force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* best effort */ }
+  };
+  const opts = { get, timeoutMs, stallMs, maxRedirects: MAX_REDIRECTS, httpsOnly: true };
+  try {
+    await fetchToFile(YTDLP_SUMS_URL, sums, { ...opts, maxBytes: 1024 * 1024 });
+    const line = /^([0-9a-f]{64})[ \t]+\*?yt-dlp\.exe[ \t]*$/im.exec(fs.readFileSync(sums, 'utf8'));
+    if (!line) throw new Error('Could not read the yt-dlp checksum. Try again later.');
+    const expected = line[1].toLowerCase();
+    if (await sha256File(ytdlpPath) === expected) return 'yt-dlp is already up to date.';
+
+    await fetchToFile(YTDLP_URL, fresh, opts);
+    if (await sha256File(fresh) !== expected) {
+      throw new Error('The yt-dlp download did not match its checksum. Try again.');
+    }
+    const version = await versionOf(fresh, run);
+    if (!version) throw new Error('The new yt-dlp did not start, so the old one was kept.');
+
+    // Windows lets a running .exe be renamed but not overwritten, so move the old one aside.
+    remove(old);
+    const had = fs.existsSync(final);
+    if (had) rename(final, old);
+    try {
+      rename(fresh, final);
+    } catch (err) {
+      if (had) rename(old, final);
+      throw err;
+    }
+    return `Updated yt-dlp to ${version}.`;
+  } finally {
+    remove(sums);
+    remove(fresh);
+    if (fs.existsSync(final)) remove(old); // still running: the next update removes it
   }
-  return r.stdout;
 }
 
 const encoderCache = new Map();

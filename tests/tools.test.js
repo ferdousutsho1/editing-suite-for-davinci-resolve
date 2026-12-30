@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { PassThrough } = require('stream');
 const { EventEmitter } = require('events');
 const { detectEncoder, locateTools, findOnPath, fetchToFile, installYtDlp, updateYtDlp } = require('../plugin/core/tools');
@@ -118,18 +119,95 @@ test('installYtDlp rejects a download that trickles past the overall timeout', a
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('updateYtDlp rejects with a friendly message after its timeout and stops yt-dlp', async () => {
-  let aborted = false;
-  const run = (cmd, args, { signal }) => new Promise((resolve, reject) => {
-    signal.addEventListener('abort', () => { aborted = true; reject(new Error('CANCELLED')); });
-  });
-  await assert.rejects(updateYtDlp('Y.exe', { run, timeoutMs: 20 }), /took too long/);
-  assert.equal(aborted, true);
+// ---- updating yt-dlp: release downloads only, never GitHub's rate-limited API
+
+const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
+const okRun = async () => ({ code: 0, stdout: '2026.12.12\n', stderr: '' });
+
+// Serves the checksum file (listing `listed`) and the exe (`body`).
+function release({ body = 'NEW', listed = sha(body), status = 200 } = {}) {
+  const urls = [];
+  const get = (url, opts, cb) => {
+    urls.push(url);
+    const sums = url.endsWith('/SHA2-256SUMS');
+    const text = sums ? `${sha('other')}  yt-dlp\n${listed}  yt-dlp.exe\n${sha('x86')}  yt-dlp_x86.exe\n` : body;
+    return fakeGet((n, res) => { setImmediate(() => res.end(text)); return { status }; }).get(url, opts, cb);
+  };
+  return { get, urls };
+}
+
+function installed(text = 'OLD') {
+  const dir = tmpBin();
+  const exe = path.join(dir, 'yt-dlp.exe');
+  fs.writeFileSync(exe, text);
+  return { dir, exe, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('updateYtDlp downloads, checks and swaps in the new version without the GitHub API', async () => {
+  const { dir, exe, done } = installed();
+  const { get, urls } = release();
+  assert.equal(await updateYtDlp(exe, dir, { get, run: okRun }), 'Updated yt-dlp to 2026.12.12.');
+  assert.equal(fs.readFileSync(exe, 'utf8'), 'NEW');
+  assert.deepEqual(fs.readdirSync(dir), ['yt-dlp.exe'], 'no leftovers');
+  assert.equal(urls.length, 2);
+  for (const u of urls) assert.match(u, /^https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/latest\/download\//);
+  done();
 });
 
-test('updateYtDlp returns stdout, and the last stderr line on failure', async () => {
-  assert.equal(await updateYtDlp('Y.exe', { run: async () => ({ code: 0, stdout: 'Updated', stderr: '' }) }), 'Updated');
-  await assert.rejects(updateYtDlp('Y.exe', { run: async () => ({ code: 1, stdout: '', stderr: 'a\nERROR: no\n' }) }), /ERROR: no/);
+test('updateYtDlp does not download when the installed copy is already the latest', async () => {
+  const { dir, exe, done } = installed('NEW');
+  const { get, urls } = release();
+  assert.equal(await updateYtDlp(exe, dir, { get, run: okRun }), 'yt-dlp is already up to date.');
+  assert.equal(urls.length, 1);
+  done();
+});
+
+test('updateYtDlp keeps the old copy when the checksum is wrong, missing, or the new file will not run', async () => {
+  const cases = [
+    [release({ listed: sha('something else') }), okRun, /did not match its checksum/],
+    [release({ listed: 'nonsense' }), okRun, /checksum/],
+    [release({ status: 503 }), okRun, /HTTP 503/],
+    [release(), async () => ({ code: 1, stdout: '', stderr: '' }), /did not start/],
+    [release(), async () => { throw new Error('spawn EACCES'); }, /did not start/],
+  ];
+  for (const [{ get }, run, message] of cases) {
+    const { dir, exe, done } = installed();
+    await assert.rejects(updateYtDlp(exe, dir, { get, run }), message);
+    assert.equal(fs.readFileSync(exe, 'utf8'), 'OLD');
+    assert.deepEqual(fs.readdirSync(dir), ['yt-dlp.exe'], 'no leftovers');
+    done();
+  }
+});
+
+test('updateYtDlp puts the old copy back when the new one cannot be moved into place', async () => {
+  const { dir, exe, done } = installed();
+  const { get } = release();
+  const rename = (from, to) => {
+    if (from.endsWith('.new.exe')) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    fs.renameSync(from, to);
+  };
+  await assert.rejects(updateYtDlp(exe, dir, { get, run: okRun, rename }), /EPERM/);
+  assert.equal(fs.readFileSync(exe, 'utf8'), 'OLD');
+  done();
+});
+
+test('updateYtDlp leaves a yt-dlp found on PATH alone and installs the app’s own copy', async () => {
+  const other = installed();
+  const dir = path.join(tmpBin(), 'bin');
+  const { get } = release();
+  await updateYtDlp(other.exe, dir, { get, run: okRun });
+  assert.equal(fs.readFileSync(other.exe, 'utf8'), 'OLD');
+  assert.equal(fs.readFileSync(path.join(dir, 'yt-dlp.exe'), 'utf8'), 'NEW');
+  other.done();
+  fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+});
+
+test('updateYtDlp gives up with a friendly message when the connection stalls', async () => {
+  const { dir, exe, done } = installed();
+  const { get } = fakeGet(() => ({}));
+  await assert.rejects(updateYtDlp(exe, dir, { get, run: okRun, stallMs: 30, timeoutMs: 5000 }), /stalled/);
+  assert.equal(fs.readFileSync(exe, 'utf8'), 'OLD');
+  done();
 });
 
 // ---- fetchToFile options for Open Shelf downloads (Task 11)

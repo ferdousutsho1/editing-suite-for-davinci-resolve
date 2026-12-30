@@ -342,14 +342,23 @@ function registerClipGrabberIpc(rawIpcMain, deps) {
     await refreshTools();
     return { ...getTools(), ytdlpVersion: await ytdlpVersion({ refresh: true }) };
   });
+  let updating = null;
   ipcMain.handle('tools:updateYtDlp', async () => {
     const tools = getTools();
     if (!tools || !tools.ytdlp) throw new Error('yt-dlp is not installed.');
-    try {
-      return await updateYtDlp(tools.ytdlp);
-    } finally {
-      ytdlpVersion({ refresh: true });
+    // Settings and the link card both have the button: a second click joins the first.
+    if (!updating) {
+      updating = (async () => {
+        try {
+          return await updateYtDlp(tools.ytdlp, localBinDir);
+        } finally {
+          updating = null;
+          await refreshTools();
+          ytdlpVersion({ refresh: true });
+        }
+      })();
     }
+    return updating;
   });
 
   // Only files in the library: a path (the v1 Recent strip) or {entryId}. Every
