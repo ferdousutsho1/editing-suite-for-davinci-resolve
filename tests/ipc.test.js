@@ -825,8 +825,8 @@ test('every invoke channel preload.js exposes is registered, and it exposes no r
   const fs = require('fs');
   const src = fs.readFileSync(path.join(__dirname, '..', 'plugin', 'preload.js'), 'utf8');
   // Open Shelf's channels (openshelf:, secrets:, freesound:) are checked in os-ipc.test.js,
-  // the updates: channels in updates-ipc.test.js.
-  const invoked = [...src.matchAll(/invoke\('([^']+)'\)/g)].map((m) => m[1]).filter((ch) => !/^(openshelf|secrets|freesound|updates):/.test(ch));
+  // the updates: channels in updates-ipc.test.js, projectMusic: in project-music.test.js.
+  const invoked = [...src.matchAll(/invoke\('([^']+)'\)/g)].map((m) => m[1]).filter((ch) => !/^(openshelf|secrets|freesound|updates|projectMusic):/.test(ch));
   const { handlers } = setup();
   assert.ok(invoked.length >= 25);
   for (const ch of invoked) assert.equal(typeof handlers[ch], 'function', ch);

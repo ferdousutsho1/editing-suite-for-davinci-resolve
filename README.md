@@ -5,6 +5,7 @@ A DaVinci Resolve Studio Workflow Integration plugin that hosts a set of small e
 - **Clip Grabber** finds and downloads B-roll from YouTube, lets you watch it in a built-in player, and places exactly the part you choose on the timeline.
 - **Open Shelf** searches free stock sources for music, sound effects, videos, images, GIFs and stickers, shows the licence of every result, and places the file on the timeline like Clip Grabber does.
 - **Library** lists every clip you have downloaded with either app, in any project, so you can find it, tag it and reuse it.
+- **Project Music** lists the audio files in the open Resolve project and finds their key and tempo. Music saved with Open Shelf gets both on its own, shown in the player and the Library (with a key filter). They are estimates: the percentage is how likely the key is right. Nothing is changed in the project.
 
 The workflow is marks-first: set In and Out on the timeline to mark a slot, find footage, drag a window of the exact slot length over the source, and place it. With no marks you choose a free In/Out in the player instead.
 

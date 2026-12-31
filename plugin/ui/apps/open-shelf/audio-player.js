@@ -58,7 +58,8 @@
     var source = o.sourceName ? o.sourceName(entry.source) : entry.source;
     var meta = h('p', { class: 'pl-meta' });
     function renderMeta() {
-      meta.textContent = [entry.creator ? 'by ' + entry.creator : '', source || '', F.clock(dur) || ''].filter(Boolean).join(' · ');
+      meta.textContent = [entry.creator ? 'by ' + entry.creator : '', source || '', F.clock(dur) || '', F.musicLabel(entry)].filter(Boolean).join(' · ');
+      meta.title = F.musicDetail(entry);
     }
     var vol = Shell.volumeControl();
     disposers.push(vol.dispose);
@@ -352,6 +353,7 @@
 
     function applyAnalysis(a) {
       if (!a || disposed) return;
+      if (a.music) { entry.music = a.music; renderMeta(); }
       if (a.status === 'ready' && a.waveformId) { waveUrl = CG.mediaUrl(a.waveformId); waveState = 'ready'; }
       else waveState = a.status === 'failed' || a.status === 'ready' ? 'failed' : 'analysing';
       renderScrub();
@@ -359,7 +361,7 @@
     if (entry.cache && entry.cache.waveform) applyAnalysis({ status: 'ready', waveformId: entry.cache.waveform });
     var unsubReady = suite.analysis.onReady(function (p) { if (p && p.entryId === entryId) applyAnalysis(p); });
     if (typeof unsubReady === 'function') disposers.push(unsubReady);
-    if (!waveUrl) {
+    if (!waveUrl || (entry.kind === 'music' && !entry.music)) {
       suite.analysis.get(entryId).then(applyAnalysis, function (err) {
         console.error('analysis.get failed', err);
         applyAnalysis({ status: 'failed' });

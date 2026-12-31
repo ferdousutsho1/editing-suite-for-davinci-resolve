@@ -61,6 +61,7 @@
     var selProject = sel('lib-project', 'Project');
     var selHeight = sel('lib-height', 'Quality');
     var selTag = sel('lib-tag', 'Tag');
+    var selKey = sel('lib-key', 'Key'); // hidden until some music has one
     // Type (the suite's categories) and Licence (the badges): fixed options.
     var selType = sel('lib-type', 'Type');
     selType.appendChild(h('option', { value: '', text: 'All types' }));
@@ -72,7 +73,7 @@
     var selDuration = sel('lib-duration', 'Length');
     F.LENGTHS.forEach(function (l) { selDuration.appendChild(h('option', { value: l[0] === 'any' ? '' : l[0], text: l[1] })); });
     var toolbar = h('div', { class: 'lib-toolbar' }, searchBox,
-      h('div', { class: 'lib-filters' }, selProject, selType, selLicence, selHeight, selDuration, selTag));
+      h('div', { class: 'lib-filters' }, selProject, selType, selLicence, selHeight, selDuration, selKey, selTag));
 
     var grid = h('div', { class: 'lib-grid', role: 'list', 'aria-label': 'Clips' });
     var empty = h('div', { class: 'lib-empty', hidden: true });
@@ -94,7 +95,7 @@
 
     function values() {
       return { query: search.value, project: selProject.value, type: selType.value, licence: selLicence.value,
-        height: selHeight.value, tag: selTag.value, duration: selDuration.value };
+        height: selHeight.value, tag: selTag.value, duration: selDuration.value, key: selKey.value };
     }
 
     // ---- Data -------------------------------------------------------------
@@ -131,7 +132,7 @@
     function renderOptions() {
       var o = F.libraryOptions(all);
       var reset = false;
-      [[selProject, 'All projects', o.projects], [selHeight, 'Any quality', o.heights], [selTag, 'All tags', o.tags]].forEach(function (x) {
+      [[selProject, 'All projects', o.projects], [selHeight, 'Any quality', o.heights], [selKey, 'Any key', o.keys], [selTag, 'All tags', o.tags]].forEach(function (x) {
         var el = x[0];
         var keep = el.value;
         Shell.clear(el);
@@ -141,6 +142,7 @@
         el.value = has ? keep : '';
         if (keep && !has) reset = true;
       });
+      selKey.hidden = !o.keys.length;
       summary.textContent = F.librarySummary(all);
       return reset;
     }
@@ -194,6 +196,7 @@
       if (e.height && !isShelf(e)) thumb.appendChild(h('span', { class: 'lib-q', text: e.height + 'p' }));
       if (e.missing) thumb.appendChild(h('span', { class: 'lib-missing', text: 'Missing' }));
       var meta = F.libraryMeta(e);
+      var music = F.musicLabel(e);
       var tags = (e.tags || []).join(' · ');
       var who = e.channel || e.creator || '';
       var badge = F.libraryBadge(e);
@@ -201,7 +204,7 @@
       var mainBtn = h('button', {
         class: 'lib-card-main', type: 'button', tabindex: e.id === focusId ? '0' : '-1',
         title: title + '\nClick for details · double-click to open in the player',
-        'aria-label': title + ', ' + [type, who, meta, e.height && !isShelf(e) ? e.height + 'p' : null, badge.label,
+        'aria-label': title + ', ' + [type, who, meta, music, e.height && !isShelf(e) ? e.height + 'p' : null, badge.label,
           e.missing ? 'file missing' : null, tags ? 'tags ' + tags : null].filter(Boolean).join(', '),
       },
       thumb,
@@ -210,6 +213,7 @@
       h('span', { class: 'lib-card-row' },
         h('span', { class: 'lib-card-meta', text: [type, meta].filter(Boolean).join(' · ') }),
         h('span', { class: 'os-badge os-badge--' + badge.badge, title: badge.label, 'aria-hidden': 'true', text: badge.short })),
+      music ? h('span', { class: 'lib-card-meta', text: music }) : null,
       tags ? h('span', { class: 'lib-card-tags', text: tags }) : null);
       mainBtn.addEventListener('click', function () { focusId = e.id; select(e); });
       mainBtn.addEventListener('dblclick', function () { openInPlayer(e); });
@@ -408,6 +412,7 @@
       selProject.value = '';
       selHeight.value = '';
       selTag.value = '';
+      selKey.value = '';
       selDuration.value = '';
       selType.value = '';
       selLicence.value = '';
@@ -425,9 +430,12 @@
       if (ev.key === 'Escape' && search.value) { ev.preventDefault(); search.value = ''; refreshShown(); }
     });
     disposers.push(function () { clearTimeout(debounce); });
-    [selProject, selType, selLicence, selHeight, selDuration, selTag].forEach(function (s) { s.addEventListener('change', refreshShown); });
+    [selProject, selType, selLicence, selHeight, selDuration, selKey, selTag].forEach(function (s) { s.addEventListener('change', refreshShown); });
 
     disposers.push(Shell.on('library:changed', function () { load(); }));
+    // A song's key and tempo arrive when its analysis ends.
+    var offReady = suite.analysis.onReady(function (p) { if (p && p.music) load(); });
+    if (typeof offReady === 'function') disposers.push(offReady);
     // Esc closes the drawer from anywhere in the Library (a focused card, the toolbar),
     // after the search field, the ⋯ menu and the drawer itself had their turn.
     wrap.addEventListener('keydown', function (ev) {

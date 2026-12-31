@@ -19,6 +19,8 @@ const FIELDS = [
   // commercialOk, derivativesOk, creditLine} or null; `location` is 'project' or 'global'.
   'app', 'kind', 'source', 'sourceId', 'rendition', 'sourceUrl', 'creator', 'licence',
   'hasAlpha', 'width', 'location', 'suiteTagHistory',
+  // Music only, from the analysis: {v, key: {name, camelot, percent, confidence, alt} | null, bpm | null}.
+  'music',
 ];
 
 // An entry saved before the suite had other apps is a Clip Grabber B-roll download
@@ -258,6 +260,15 @@ function createLibrary(dir, {
       e.tags = cleaned;
       save();
       return view(e);
+    },
+
+    // The key and tempo the analysis heard. Writes only when they changed; true if so.
+    setMusic(id, music) {
+      const e = entries.find((x) => x.id === id);
+      if (!e || !music || JSON.stringify(e.music) === JSON.stringify(music)) return false;
+      e.music = clone(music);
+      save();
+      return true;
     },
 
     remove(id) {

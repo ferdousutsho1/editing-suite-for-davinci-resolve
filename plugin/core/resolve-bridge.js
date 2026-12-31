@@ -1,8 +1,11 @@
 'use strict';
 
+const path = require('path');
 const {
   markRange, sourceRange, freeRange, pickTrack, pickTopTrack, timecodeToFrames, loopPieces, stillPieces, secondsToTlFrames,
 } = require('./timeline-math');
+
+const AUDIO_FILE = /\.(mp3|wav|wave|bwf|flac|m4a|aac|ogg|opus|wma|aif|aiff|aifc|ac3)$/i;
 
 const DISCONNECTED = Object.freeze({
   connected: false,
@@ -390,6 +393,33 @@ function createBridge(getResolve, {
     return folder ? collectClips(folder, []) : [];
   }
 
+  /**
+   * The audio files in the whole Media Pool of the open project. Told apart by their file
+   * extension: the clip's Type is in the language Resolve is set to. Reads only.
+   * @returns {Promise<{projectName: string, clips: Array<{filePath, name, bin, durationSec}>}|null>}
+   *   null with no project (or no Resolve)
+   */
+  async function listAudio() {
+    const project = await getProject();
+    if (!project) return null;
+    const clips = [];
+    const walk = async (folder, bin) => {
+      for (const item of (await folder.GetClipList()) || []) {
+        const filePath = await soft(() => item.GetClipProperty('File Path'));
+        if (!filePath || !AUDIO_FILE.test(filePath)) continue;
+        const [name, duration, fpsText] = await Promise.all([
+          soft(() => item.GetName()), soft(() => item.GetClipProperty('Duration')), soft(() => item.GetClipProperty('FPS')),
+        ]);
+        const fps = parseFloat(fpsText);
+        const frames = framesFrom('', duration, fps);
+        clips.push({ filePath, name: name || path.basename(filePath), bin: bin.join(' / '), durationSec: frames ? frames / fps : null });
+      }
+      for (const sub of (await folder.GetSubFolderList()) || []) await walk(sub, [...bin, await sub.GetName()]);
+    };
+    await walk(await (await project.GetMediaPool()).GetRootFolder(), []);
+    return { projectName: (await project.GetName()) || 'Untitled Project', clips };
+  }
+
   // The root-level bin `name` and its top-level clips (clips of its sub-bins are not counted).
   async function legacyBin(name) {
     const project = await getProject();
@@ -757,7 +787,7 @@ function createBridge(getResolve, {
   }
 
   return {
-    getContext, getProjectName, importFile, syncKeywords, findClipsUnder, legacyBinState, moveLegacyBin,
+    getContext, getProjectName, importFile, syncKeywords, findClipsUnder, listAudio, legacyBinState, moveLegacyBin,
     placeRange, placeMedia, clipInfo, addToMediaPool,
   };
 }

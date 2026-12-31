@@ -1410,3 +1410,21 @@ test('placeMedia: a missing first item moves the forced marker and the fade-in t
     [['SetFades', { FadeIn: 0, FadeOut: 15 }]],
   ]);
 });
+
+// ---------------------------------------------------------------- listAudio
+
+test('listAudio finds audio files in every bin by extension, with bin and length', async () => {
+  const clip = (props, name) => ({ GetName: async () => name, GetClipProperty: async (k) => props[k] });
+  const env = makeEnv();
+  seedTree(env, ['Audio', 'Beds'], [
+    [clip({ 'File Path': 'C:/m/a.MP3', Duration: '00:01:48:12', FPS: 24 }, 'a.MP3'), clip({ 'File Path': 'C:/v/b.mp4' }, 'b')],
+    [clip({ 'File Path': 'C:/m/c.wav', Duration: '', FPS: 24 }, 'c'), clip({ 'File Path': '' }, 'Timeline 1')],
+  ]);
+  const r = await createBridge(async () => env.resolve).listAudio();
+  assert.deepEqual(r, { projectName: 'Editing Suite', clips: [
+    { filePath: 'C:/m/a.MP3', name: 'a.MP3', bin: 'Audio', durationSec: 108.5 },
+    { filePath: 'C:/m/c.wav', name: 'c', bin: 'Audio / Beds', durationSec: null },
+  ] });
+  assert.equal(await createBridge(async () => makeEnv({ project: false }).resolve).listAudio(), null);
+  assert.equal(await createBridge(async () => null).listAudio(), null);
+});

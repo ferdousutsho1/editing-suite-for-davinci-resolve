@@ -1017,10 +1017,38 @@
       id: 'mock-shelf-seed-' + i, app: 'open-shelf', kind: d[0], title: d[1], creator: d[2], source: d[3], sourceId: String(900 + i),
       licence: lic, duration: d[5], width: d[0] === 'gif' ? 480 : null, height: d[0] === 'gif' ? 270 : null, fps: null,
       project: 'Editing Suite', location: 'project', tags: [d[0] === 'gif' ? 'GIF' : 'BGM'], addedAt: '2026-11-20T10:00:00Z', lastUsedAt: null,
+      music: d[0] === 'music' ? { key: { name: 'A minor', camelot: '8A', percent: 72, confidence: 'medium', alt: { name: 'C major', camelot: '8B', percent: 14 } }, bpm: 96 } : null,
       missing: false, mediaId: 'shelf-media-' + d[0] + '-' + (900 + i), cache: { filmstrip: null, waveform: null },
     });
   });
   library.sort(function (a, b) { return a.addedAt < b.addedAt ? 1 : a.addedAt > b.addedAt ? -1 : 0; });
+
+  // Project Music: ?ctx=off has no project; every file takes 0.6 s.
+  var pmKey = function (name, camelot, percent, alt) { return { name: name, camelot: camelot, percent: percent, alt: { name: alt, camelot: '', percent: Math.round((100 - percent) / 2) } }; };
+  var pmItems = [
+    ['Opening theme.mp3', 'Music', 161, 'ready', { key: pmKey('A minor', '8A', 91, 'C major'), bpm: 120 }], ['Interview bed.wav', 'Music / Beds', 214, 'none'],
+    ['Whoosh 04.wav', 'SFX', 1.6, 'none'], ['Old client track.mp3', 'Music', 95, 'missing'], ['Closing credits.flac', '', 188, 'none'],
+  ].map(function (d, i) { return { id: String(i), name: d[0], bin: d[1], durationSec: d[2], status: d[3], music: d[4] || null, error: null }; });
+  var pmListeners = [];
+  var pmTimers = [];
+  var pmSet = function (i, patch) { Object.assign(i, patch); pmListeners.forEach(function (fn) { fn(clone(i)); }); };
+  window.suite.projectMusic = {
+    list: function () { return wait(100, ctxMode === 'off' ? { project: null, items: [] } : { project: projectName, items: clone(pmItems) }); },
+    detect: function (ids) {
+      ids.forEach(function (id, n) {
+        var i = pmItems[Number(id)];
+        pmSet(i, { status: 'queued' });
+        pmTimers.push(setTimeout(function () { pmSet(i, { status: 'ready', music: { key: pmKey('E♭ major', '5B', n ? 41 : 84, 'C minor'), bpm: n ? null : 92 } }); }, 600 * (n + 1)));
+      });
+      return wait(10, ids.length);
+    },
+    stop: function () {
+      pmTimers.forEach(clearTimeout);
+      pmItems.forEach(function (i) { if (i.status === 'queued') pmSet(i, { status: 'none' }); });
+      return wait(10);
+    },
+    onChanged: function (fn) { pmListeners.push(fn); return function () { pmListeners.splice(pmListeners.indexOf(fn), 1); }; },
+  };
 
   window.suite.freesound = {
     login: function () { SHELF_SOURCES[4].loggedIn = true; return wait(600, { loggedIn: true }); },

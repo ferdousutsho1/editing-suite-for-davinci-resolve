@@ -530,3 +530,15 @@ test('migrateBrollTag never pushes an entry past 20 tags and writes nothing when
   assert.deepEqual(lib.get(a.id).tags, full);
   assert.equal(saves(), 0);
 }));
+
+test('setMusic stores the key and tempo, survives a reload and a second add, and writes only changes', () => withDir((dir) => {
+  const lib = make(dir);
+  const music = { key: { name: 'A minor', camelot: '8A', confidence: 'high', alt: null }, bpm: 120 };
+  const e = lib.add(fields(1, { kind: 'music' }));
+  assert.equal(e.music, null);
+  assert.equal(lib.setMusic(e.id, music), true);
+  assert.equal(lib.setMusic(e.id, music), false);
+  assert.equal(lib.setMusic('nope', music), false);
+  lib.add(fields(1, { kind: 'music' }));
+  assert.deepEqual(make(dir).get(e.id).music, music);
+}));

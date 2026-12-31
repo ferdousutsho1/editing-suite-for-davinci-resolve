@@ -364,11 +364,13 @@
     var noProject = false;
     var heights = {};
     var tags = {};
+    var keys = {};
     list.forEach(function (e) {
       if (!e) return;
       if (typeof e.project === 'string' && e.project) projects[e.project] = true;
       else noProject = true;
       if (typeof e.height === 'number' && isFinite(e.height) && e.height > 0) heights[e.height] = true;
+      if (musicKeyOf(e)) keys[musicKeyOf(e).name] = musicKeyOf(e);
       (Array.isArray(e.tags) ? e.tags : []).forEach(function (t) {
         if (typeof t !== 'string' || !t.trim()) return;
         var key = t.trim().toLowerCase();
@@ -381,6 +383,7 @@
       projects: p,
       heights: Object.keys(heights).map(Number).sort(function (a, b) { return b - a; })
         .map(function (n) { return { value: String(n), label: n + 'p' }; }),
+      keys: Object.keys(keys).map(function (k) { return { value: k, label: k + ' (' + keys[k].camelot + ')' }; }).sort(byLabel),
       tags: Object.keys(tags).map(function (k) { return { value: tags[k], label: tags[k] }; }).sort(byLabel),
     };
   }
@@ -430,17 +433,61 @@
   // The duration filter options, shared by Search and the Library toolbar.
   var LENGTHS = [['any', 'Any length'], ['short', 'Under 4 min'], ['medium', '4–20 min'], ['long', 'Over 20 min']];
 
-  // The Library's duration filter runs here, on the listed entries, so its
+  function musicKeyOf(e) {
+    var k = e && e.music && e.music.key;
+    return k && typeof k.name === 'string' ? k : null;
+  }
+
+  // "A minor 82% · 120 BPM" for a piece of music ('' when neither was heard): the percentage
+  // is how likely the key is right. musicDetail says it in full, for the drawer and the player's tooltip.
+  function musicLabel(e) {
+    var k = musicKeyOf(e);
+    var bpm = e && e.music && e.music.bpm;
+    return [k ? k.name + percentText(k, ' ') : '', bpm ? bpm + ' BPM' : ''].filter(Boolean).join(' · ');
+  }
+  function percentText(k, before, after) {
+    return k.percent ? before + k.percent + '%' + (after || '') : '';
+  }
+  function musicDetail(e) {
+    if (!e || !e.music) return '';
+    var k = musicKeyOf(e);
+    var text = k ? 'Key: ' + k.name + ' (Camelot ' + k.camelot + ')' : 'No clear key';
+    if (k && k.percent) text += ', ' + k.percent + '% sure';
+    if (k && k.alt && k.alt.percent >= 5) text += ', could also be ' + k.alt.name + percentText(k.alt, ' (', ')');
+    return text + ' · ' + (e.music.bpm ? 'about ' + e.music.bpm + ' BPM' : 'no steady beat');
+  }
+
+  // Project Music: files at least this long are taken for music, not sound effects.
+  var MUSIC_MIN_SEC = 20;
+  // The files "Find key and BPM" still has to do (an unknown length counts as music).
+  function musicToFind(items) {
+    return items.filter(function (i) { return i.status === 'none' && !(i.durationSec < MUSIC_MIN_SEC && i.durationSec !== null); });
+  }
+  // Every word must be found in the name, the bin or the key and tempo.
+  function filterProjectMusic(items, query) {
+    var words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+    return items.filter(function (i) {
+      var k = musicKeyOf(i);
+      var text = [i.name, i.bin, musicLabel(i), k ? k.camelot : ''].join(' ').toLowerCase();
+      return words.every(function (w) { return text.indexOf(w) !== -1; });
+    });
+  }
+
+  // The Library's duration and key filters run here, on the listed entries, so the length
   // buckets are exactly Search's (filterByDuration); library:list has no limit,
   // so nothing is cut off before it. Unknown durations show only under Any.
   function filterLibrary(entries, v) {
     var bucket = v && typeof v.duration === 'string' ? v.duration : '';
-    return filterByDuration(Array.isArray(entries) ? entries : [], bucket || 'any');
+    var key = v && typeof v.key === 'string' ? v.key : '';
+    var list = (Array.isArray(entries) ? entries : []).filter(function (e) {
+      return !key || (musicKeyOf(e) || {}).name === key;
+    });
+    return filterByDuration(list, bucket || 'any');
   }
 
   function hasLibraryFilters(v) {
     var d = v && v.duration;
-    return Object.keys(libraryFilters(v)).length > 0 || (typeof d === 'string' && d !== '' && d !== 'any');
+    return Object.keys(libraryFilters(v)).length > 0 || !!(v && v.key) || (typeof d === 'string' && d !== '' && d !== 'any');
   }
 
   // "8 clips across 3 projects" (projects with a name).
@@ -533,6 +580,10 @@
     libraryBadge: libraryBadge,
     librarySummary: librarySummary,
     libraryMeta: libraryMeta,
+    musicLabel: musicLabel,
+    musicDetail: musicDetail,
+    musicToFind: musicToFind,
+    filterProjectMusic: filterProjectMusic,
     addedDate: addedDate,
     gridMove: gridMove,
     CLIP_COLORS: CLIP_COLORS,

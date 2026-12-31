@@ -19,6 +19,9 @@ const ytdlp = require('./apps/clip-grabber/ytdlp');
 const { createQueue } = require('./apps/clip-grabber/queue');
 const { createGrabberService } = require('./apps/clip-grabber/service');
 const { createAnalyzer } = require('./apps/clip-grabber/analysis');
+const { isCurrent } = require('./core/music-key');
+const { createProjectMusic } = require('./apps/project-music/service');
+const { registerProjectMusicIpc } = require('./apps/project-music/ipc');
 const { registerClipGrabberIpc } = require('./apps/clip-grabber/ipc');
 const { isAllowedUrl } = require('./core/ipc-guard');
 const { createKeywordSync } = require('./core/keyword-sync');
@@ -56,6 +59,7 @@ const cleanupResolveInterface = () => resolveConnection.cleanup();
 // Stops background analysis: the running ffmpeg is killed (with its tree) and the
 // queue dropped, so no ffmpeg outlives the plugin. Safe to call more than once.
 function disposeAnalyzer() {
+  if (projectMusic) projectMusic.dispose();
   if (!analyzer) return;
   try {
     analyzer.dispose();
@@ -82,6 +86,7 @@ let queue = null; // Clip Grabber downloads
 let shelfQueue = null; // Open Shelf downloads
 let captures = null;
 let analyzer = null;
+let projectMusic = null;
 let closing = false;
 let guardOpen = false;
 
@@ -331,6 +336,23 @@ app.whenReady().then(async () => {
     getWindow: () => mainWindow,
     allowedSenderUrl: UI_URL,
   });
+
+  // ---- Project Music: the key and tempo of the audio already in the Resolve project.
+  projectMusic = createProjectMusic({
+    bridge,
+    getFfmpeg: async () => tools.ffmpeg,
+    cacheFile: path.join(dataDir, 'project-music.json'),
+    tempDir: path.join(app.getPath('temp'), 'EditingSuite', 'music'),
+  });
+  registerProjectMusicIpc(ipcMain, { service: projectMusic, getWindow: () => mainWindow, allowedSenderUrl: UI_URL });
+
+  // Music with no key and tempo yet, or from an older detector: analyzed now, one at a
+  // time in the background (after the IPC above, which stores the result).
+  if (libraryStatus.ok) {
+    for (const e of library.entries()) {
+      if (e.kind === 'music' && !isCurrent(e.music) && fs.existsSync(e.path)) analyzer.enqueue(e);
+    }
+  }
 
   // ---- Updates: GitHub's latest release, then download, verify and run the installer.
   const version = currentVersion();

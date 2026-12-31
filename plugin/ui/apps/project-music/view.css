@@ -1,0 +1,24 @@
+/* Project Music. The page frame, header and search field are the Library's (library.css). */
+
+.pm-toolbar { display: flex; align-items: center; gap: var(--sp-4); }
+.pm-search { flex: 1 1 auto; min-width: 0; }
+.pm-toolbar .btn { flex: none; }
+
+.pm-list { display: flex; flex-direction: column; gap: var(--sp-3); }
+.pm-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-height: 52px;
+  padding: var(--sp-4) var(--sp-6);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+}
+.pm-row > svg { flex: none; color: var(--thumb-icon); }
+.pm-titles { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-meta { color: var(--text-faint); font-size: var(--fs-sm); }
+.pm-result { flex: none; max-width: 45%; color: var(--text-muted); text-align: right; }
+.pm-result.is-found { color: var(--accent-soft-text); font-weight: var(--fw-semibold); }
+.pm-row .btn { flex: none; }

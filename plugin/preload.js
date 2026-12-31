@@ -43,6 +43,13 @@ contextBridge.exposeInMainWorld('suite', {
     proxy: invoke('analysis:proxy'),
     onReady: subscribe('analysis:ready'),
   },
+  // The open Resolve project's audio files, named by the ids main hands out.
+  projectMusic: {
+    list: invoke('projectMusic:list'),
+    detect: invoke('projectMusic:detect'),
+    stop: invoke('projectMusic:stop'),
+    onChanged: subscribe('projectMusic:changed'),
+  },
   settings: {
     get: invoke('settings:get'),
     update: invoke('settings:update'),

@@ -2,7 +2,7 @@
 
 // Background analysis of a downloaded clip: a thumbnail filmstrip, shot-change times and an
 // on-demand preview proxy, all built with ffmpeg beside the clip. Music and SFX get a
-// waveform picture instead; images need nothing. Main process only.
+// waveform picture instead (and music its key and tempo); images need nothing. Main process only.
 
 const fs = require('fs');
 const os = require('os');
@@ -11,6 +11,8 @@ const { EventEmitter } = require('events');
 const proc = require('../../core/proc');
 const { entryKey } = require('../../core/library');
 const { sanitizeFilename } = require('../../core/paths');
+const { hearFile } = require('../../core/music-file');
+const { isCurrent } = require('../../core/music-key');
 
 const SENSITIVITY = { low: 0.45, medium: 0.35, high: 0.25 };
 const FRAME_WIDTH = 160;
@@ -21,6 +23,8 @@ const FILMSTRIP_PART = 'filmstrip.part.jpg';
 const PROXY_PART = 'proxy.part.mp4';
 const WAVEFORM_FILE = 'waveform.png';
 const WAVEFORM_PART = 'waveform.part.png';
+const MUSIC_FILE = 'music.json';
+const PCM_PART = 'music.part.pcm';
 const AUDIO_KINDS = new Set(['music', 'sfx']);
 // Background passes stay light: two decoder threads (with below-normal priority),
 // and the scene score is computed on a 320 px wide picture, which finds the same
@@ -158,6 +162,7 @@ function createAnalyzer({
   mkdir = (dir) => fs.mkdirSync(dir, { recursive: true }),
   writeFile = fs.writeFileSync,
   readFile = (file) => fs.readFileSync(file, 'utf8'),
+  analyzeMusic, // core/music-key.js unless a test gives its own
   rename = fs.renameSync,
   unlink = fs.unlinkSync,
   lowPriority = true,
@@ -226,7 +231,11 @@ function createAnalyzer({
       const waveform = path.join(dir, WAVEFORM_FILE);
       try {
         if (!exists(waveform) || !exists(scenesFile)) return null;
-        return { status: 'ready', filmstrip: null, waveform, frames: 0, scenes: [], video: null };
+        const state = { status: 'ready', filmstrip: null, waveform, frames: 0, scenes: [], video: null };
+        if (entry.kind !== 'music') return state;
+        // No music.json, or one from an older detector: analyze it.
+        const music = JSON.parse(readFile(path.join(dir, MUSIC_FILE)));
+        return isCurrent(music) ? { ...state, music } : null;
       } catch {
         return null;
       }
@@ -254,21 +263,40 @@ function createAnalyzer({
     return (r && r.stderr) || '';
   }
 
-  // Music and SFX: the waveform picture only (no filmstrip or scene cuts).
+  // {key, bpm} of a piece of music, kept in music.json. The waveform matters more, so a
+  // failure here is logged and gives null (it is tried again next session).
+  async function detectMusic(ffmpeg, entry, dir, signal) {
+    try {
+      const decode = (args) => runFfmpeg(ffmpeg, args, 'music', signal);
+      const music = await hearFile(entry.path, path.join(dir, PCM_PART), { decode, signal, analyzeMusic });
+      throwIfAborted(signal);
+      writeFile(path.join(dir, MUSIC_FILE), JSON.stringify(music));
+      return music;
+    } catch (err) {
+      throwIfAborted(signal);
+      console.error('analysis: finding the key and tempo failed', err);
+      return null;
+    }
+  }
+
+  // Music and SFX: the waveform picture (no filmstrip or scene cuts), and music's key and tempo.
   async function analyzeAudio(ffmpeg, entry, dir, signal) {
     const waveform = path.join(dir, WAVEFORM_FILE);
     const part = path.join(dir, WAVEFORM_PART);
     try {
-      await runFfmpeg(ffmpeg, buildWaveformArgs(entry.path, part), 'waveform', signal);
-      if (!exists(part)) throw new Error('ANALYSIS_FAILED: waveform');
-      rename(part, waveform);
+      if (!exists(waveform)) {
+        await runFfmpeg(ffmpeg, buildWaveformArgs(entry.path, part), 'waveform', signal);
+        if (!exists(part)) throw new Error('ANALYSIS_FAILED: waveform');
+        rename(part, waveform);
+      }
     } catch (err) {
       removeQuietly(part);
       throw err;
     }
     const durationSec = Number(entry.duration) > 0 ? Number(entry.duration) : null;
     writeFile(path.join(dir, SCENES_FILE), JSON.stringify({ scenes: [], frames: 0, durationSec, video: null }));
-    return { status: 'ready', filmstrip: null, waveform, frames: 0, scenes: [], video: null };
+    const state = { status: 'ready', filmstrip: null, waveform, frames: 0, scenes: [], video: null };
+    return entry.kind === 'music' ? { ...state, music: await detectMusic(ffmpeg, entry, dir, signal) } : state;
   }
 
   async function analyze(entry, signal) {

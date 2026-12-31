@@ -1,5 +1,6 @@
 'use strict';
 
+const { VERSION } = require('../plugin/core/music-key');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -599,7 +600,8 @@ test('analyzer: a music or SFX entry gets waveform.png and no filmstrip or scene
     const ready = waitReady(analyzer, entry.id);
     analyzer.enqueue(entry);
     const st = await ready;
-    assert.equal(calls.length, 1, kind);
+    // Music is also decoded once, to hear its key and tempo.
+    assert.equal(calls.length, kind === 'music' ? 2 : 1, kind);
     const a = calls[0].args;
     assert.equal(a[a.indexOf('-filter_complex') + 1], 'aformat=channel_layouts=mono,showwavespic=s=1600x120:colors=#f0a24a');
     assert.equal(a[a.indexOf('-i') + 1], entry.path);
@@ -644,4 +646,56 @@ test('analyzer: a GIF or sticker entry still gets its filmstrip and scenes', asy
   assert.equal(st.status, 'ready');
   assert.equal(calls.length, 2);
   assert.equal(st.filmstrip, path.join(cacheDirFor(entry), 'filmstrip.jpg'));
+});
+
+const MUSIC = { v: VERSION, key: { name: 'A minor', camelot: '8A', confidence: 'high', alt: { name: 'C major', camelot: '8B' } }, bpm: 120 };
+function musicSetup(analyzeMusic, runOptions) {
+  const root = tmpRoot();
+  const calls = [];
+  const analyzer = createAnalyzer({ run: fakeRun(calls, runOptions), getFfmpeg: () => 'ffmpeg', lowPriority: false, analyzeMusic });
+  const entry = { id: 'm1', app: 'open-shelf', kind: 'music', source: 's', sourceId: '1', rendition: 'r', path: path.join(root, 'a.mp3'), duration: 3 };
+  return { analyzer, calls, entry, dir: cacheDirFor(entry) };
+}
+
+test('analyzer: music gets its key and tempo, kept in music.json, and no samples are left behind', async () => {
+  const { analyzer, entry, dir } = musicSetup(async (samples) => { assert.ok(samples instanceof Int16Array); return MUSIC; });
+  const ready = waitReady(analyzer, entry.id);
+  analyzer.enqueue(entry);
+  assert.deepEqual((await ready).music, MUSIC);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['music.json', 'scenes.json', 'waveform.png']);
+  assert.deepEqual(make(fakeRun([])).status(entry).music, MUSIC);
+});
+
+test('analyzer: music cached before key detection is analyzed without redrawing its waveform', async () => {
+  const { analyzer, calls, entry, dir } = musicSetup(async () => MUSIC);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'waveform.png'), 'old');
+  fs.writeFileSync(path.join(dir, 'scenes.json'), '{"scenes":[],"frames":0}');
+  assert.equal(analyzer.status(entry).status, 'none');
+  const ready = waitReady(analyzer, entry.id);
+  analyzer.enqueue(entry);
+  assert.deepEqual((await ready).music, MUSIC);
+  assert.equal(calls.length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, 'waveform.png'), 'utf8'), 'old');
+});
+
+test('analyzer: a music.json from an older detector is worked out again', async () => {
+  const { analyzer, entry, dir } = musicSetup(async () => MUSIC);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [f, text] of [['waveform.png', 'x'], ['scenes.json', '{}'], ['music.json', '{"key":null,"bpm":90}']]) fs.writeFileSync(path.join(dir, f), text);
+  const ready = waitReady(analyzer, entry.id);
+  analyzer.enqueue(entry);
+  assert.deepEqual((await ready).music, MUSIC);
+});
+
+test('analyzer: a failed key detection still gives the waveform, and is not cached', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const { analyzer, entry, dir } = musicSetup(async () => { throw new Error('boom'); });
+  const ready = waitReady(analyzer, entry.id);
+  analyzer.enqueue(entry);
+  const st = await ready;
+  assert.equal(st.status, 'ready');
+  assert.equal(st.music, null);
+  assert.ok(!fs.existsSync(path.join(dir, 'music.json')));
+  assert.ok(!fs.existsSync(path.join(dir, 'music.part.pcm')));
 });

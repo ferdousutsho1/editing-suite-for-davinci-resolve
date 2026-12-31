@@ -28,6 +28,7 @@
     var thumbSlot = h('div', { class: 'lib-drawer-thumb-slot' });
     var title = h('h2', { class: 'lib-drawer-title', id: 'lib-drawer-title' });
     var meta = h('p', { class: 'lib-drawer-meta' });
+    var music = h('p', { class: 'lib-drawer-meta', hidden: true });
     var missing = h('p', { class: 'lib-drawer-missing', role: 'status', hidden: true });
     var licenceSlot = h('div', { class: 'lib-drawer-licence' });
     var tags = CG.createTagEditor({
@@ -46,7 +47,7 @@
     var revealBtn = h('button', { class: 'btn btn--md', type: 'button', text: 'Reveal file' });
     var deleteBtn = h('button', { class: 'btn btn--md lib-drawer-delete', type: 'button', text: 'Delete…' });
     var el = h('aside', { class: 'lib-drawer', 'aria-labelledby': 'lib-drawer-title', hidden: true },
-      close, thumbSlot, title, meta, missing, licenceSlot, tags.el, h('div', { class: 'grow' }), primary,
+      close, thumbSlot, title, meta, music, missing, licenceSlot, tags.el, h('div', { class: 'grow' }), primary,
       h('div', { class: 'lib-drawer-row' }, revealBtn, deleteBtn));
 
     // other: a different clip than the one shown (its tags replace the editor's, even if equal).
@@ -60,6 +61,8 @@
       var shelf = LIB.isShelf(e);
       meta.textContent = [F.libraryTypeLabel(e.kind), e.channel || e.creator, F.libraryMeta(e), e.height && !shelf ? e.height + 'p' : null,
         added ? (shelf ? 'saved ' : 'downloaded ') + added : null].filter(Boolean).join(' · ');
+      music.textContent = F.musicDetail(e);
+      music.hidden = !music.textContent;
       missing.hidden = !e.missing;
       missing.textContent = shelf ? 'The file is no longer on disk. Find it again in Open Shelf to use it.'
         : 'The file is no longer on disk. Download it again to use it.';

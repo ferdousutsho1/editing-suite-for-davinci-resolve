@@ -422,7 +422,7 @@ test('libraryOptions: projects, heights and tags from the full list', () => {
     { value: 'City', label: 'City' }, { value: 'drone', label: 'drone' },
     { value: 'Night', label: 'Night' }, { value: 'rain', label: 'rain' },
   ]);
-  assert.deepEqual(F.libraryOptions(null), { projects: [], heights: [], tags: [] });
+  assert.deepEqual(F.libraryOptions(null), { projects: [], heights: [], keys: [], tags: [] });
   assert.deepEqual(F.libraryOptions([{ id: 'x', height: null, tags: null }]).heights, []);
 });
 
@@ -685,4 +685,25 @@ test('createLegacyChecker: one answer per project; another project is checked on
   // While a dialog is open nothing is asked.
   const busy = LB.createLegacyChecker({ legacyState: async () => assert.fail('asked'), onState() {}, onGiveUp() {}, isBusy: () => true });
   await busy('C');
+});
+
+const SONG = { id: 's', kind: 'music', duration: 100, music: { key: { name: 'A minor', camelot: '8A', percent: 48, alt: { name: 'C major', camelot: '8B', percent: 31 } }, bpm: 120 } };
+
+test('musicLabel and musicDetail say the key and tempo, and how sure they are', () => {
+  assert.equal(F.musicLabel(SONG), 'A minor 48% · 120 BPM');
+  assert.equal(F.musicDetail(SONG), 'Key: A minor (Camelot 8A), 48% sure, could also be C major (31%) · about 120 BPM');
+  const sure = { music: { key: { ...SONG.music.key, percent: 95, alt: { name: 'C major', percent: 2 } }, bpm: null } };
+  assert.equal(F.musicLabel(sure), 'A minor 95%');
+  assert.equal(F.musicDetail(sure), 'Key: A minor (Camelot 8A), 95% sure · no steady beat');
+  assert.equal(F.musicDetail({ music: { key: null, bpm: null } }), 'No clear key · no steady beat');
+  assert.equal(F.musicLabel({ music: null }), '');
+  assert.equal(F.musicDetail(null), '');
+});
+
+test('the Library key filter lists the keys heard and keeps matching music', () => {
+  const list = [SONG, { id: 'x', music: null }, { id: 'y' }];
+  assert.deepEqual(F.libraryOptions(list).keys, [{ value: 'A minor', label: 'A minor (8A)' }]);
+  assert.deepEqual(F.filterLibrary(list, { key: 'A minor' }), [SONG]);
+  assert.equal(F.filterLibrary(list, { key: '' }).length, 3);
+  assert.equal(F.hasLibraryFilters({ key: 'A minor' }), true);
 });

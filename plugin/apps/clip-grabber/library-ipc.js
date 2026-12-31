@@ -87,6 +87,7 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
       video: ready && s.video && s.video.fps > 0 && Number.isInteger(s.video.frames)
         ? { fps: s.video.fps, frames: s.video.frames } : null,
     };
+    if (ready && s.music) out.music = s.music; // {key, bpm}
     if (s.error) out.error = String(s.error);
     return out;
   }
@@ -180,6 +181,15 @@ function registerLibraryIpc(ipcMain, { library, analyzer, mediaRegistry, library
   });
 
   analyzer.on('ready', (entryId, state) => {
+    // Stored with the entry, so the Library can show and filter by it. Before the event:
+    // the window reads the library again when it hears it.
+    if (state && state.music) {
+      try {
+        library.setMusic(entryId, state.music);
+      } catch (err) {
+        console.error('Editing Suite: saving the key and tempo failed', err);
+      }
+    }
     const win = getWindow();
     if (win && !win.isDestroyed()) win.webContents.send('analysis:ready', { entryId, ...analysisView(state) });
   });
